@@ -43,7 +43,8 @@
 Linux 官方 AppImage 与 Android 官方 0.7.0 → 0.7.1 的服务器 OTA 安装已完成；
 Android GitHub 兜底另以修复源码的本地 0.7.0 QA 包验证两次主源失败、真实下载、
 系统安装与冷启动。正式 0.7.1 的现有密码 UI 登录也已验证。完整来源、网络条件与
-平台边界见 `docs/RELEASE_VALIDATION.md`，不外推 Windows/macOS、Deb/RPM 或 ARM 实机安装。
+平台边界见 `docs/superpowers/plans/2026-10-11-tray-palette-ota.md` 的执行记录，
+不外推 Windows/macOS、Deb/RPM 或 ARM 实机安装。
 用户最新安排：后续只改文档并本地提交，不追加远端推送；手机目录加载/附件定位、
 按 ABI 选包、更新说明 Markdown 与溢出三类问题仅登记为 🟡 债，后续会话处理。
 这些条目已在 MASTER_PLAN“未做清单总览”，不新增到核心功能清单。

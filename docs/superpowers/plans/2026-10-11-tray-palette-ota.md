@@ -14,9 +14,47 @@
 
 ### v0.7.1 正式发行与部署
 
-正式 tag、完整本地 CI、远端 CI/打包、生产部署与原生安装证据统一见
-[发版验收](../../RELEASE_VALIDATION.md)。下方保留各日期的功能验证历史，不作为后来
-发版或推送的授权限制；最新用户安排及文档提交约定见 AGENTS.md。
+2026-11-07 通过 release-it 发布 [v0.7.1](https://github.com/liaojie1314/yuanchat/releases/tag/v0.7.1)，
+tag 提交 `60a8151`。[GitHub 打包](https://github.com/liaojie1314/yuanchat/actions/runs/42350964884)
+的 Web、Linux、Windows、macOS、Android 五个作业全部通过，20 个资产的大小与 SHA-256
+已核对；Android 包含 arm64、arm、x86、x86_64 四个分包和通用包，实际 ABI 已核对。
+发布前完整本地打包使用修复源码 `333dcf0`、包内版本 0.7.0；正式 0.7.1 安装包由该
+GitHub 作业生成，Docker 镜像从正式 tag 的干净归档在本机构建。
+
+`dev` 提交 `f3df364` 在完整本地 CI 通过后推送，
+[远端 CI](https://github.com/liaojie1314/yuanchat/actions/runs/42354854423) 的前端、后端及
+Chromium E2E 全部通过。本地前端测试 / 覆盖率为 1,449 / 1,439 项，使用 C.UTF-8 与默认
+Turbo 包并发；E2E 121 项、四语 889 个 key 和 Web/Desktop 类型检查通过。Go build/vet
+通过，测试 579 项通过、12 项外部集成预期跳过，覆盖率 49.29%，WebSocket race 62 项通过。
+
+生产三类应用镜像已更新到 0.7.1、数据库迁移到 023；部署前已备份配置及 PostgreSQL、
+MinIO 数据。容器健康、真实登录、WSS 握手及公网前端资源与镜像一致性均已验证。
+20 个正式资产已镜像到私有 MinIO 并完整读回校验，发布 6 条安装格式变体与 4 条基础记录，
+均为 stable、100% 灰度、非强制更新；签名保留、匿名对象访问仍为 403。
+
+| 安装环境与基线                                               | 实际结果                                                                            |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| Linux x86_64，官方 0.7.0 AppImage                            | 应用内更新、安装后重启为 0.7.1，再查为最新版本                                      |
+| Android 35 / x86_64 模拟器，官方 0.7.0 / 7000                | 服务器源下载、校验及系统安装完成，冷启动为 0.7.1 / 7001，再查为最新版本             |
+| 同一 Android 平台，修复源码 `333dcf0` 的本地签名 0.7.0 QA 包 | 两次主源失败后使用真实 GitHub Release，原生下载、系统安装及冷启动完成，版本为 0.7.1 |
+
+GitHub 兜底的基线含本轮修复，不能称为官方 0.7.0。故障仅在独立 QA 网络制造，网络
+记录确认两次主源失败后才访问 GitHub；临时路由与 TLS 透传不改 APK、URL、证书信任或
+安装逻辑。公网下载较慢时使用专用 SSH CONNECT 路径，不能据此推断普通网络下载速度。
+正式 0.7.1 的真实密码 UI 登录另已通过；目标应用无新增 OOM 或崩溃。
+未实测 Windows/macOS、Linux Deb/RPM 或 ARM 手机安装，不将模拟器结果外推到这些平台。
+
+本机、registry 及服务器的旧应用镜像、本轮 `<none>` 镜像、重复安装包与临时 QA 环境
+已清理；用户原有 Android 环境、业务数据、MinIO 正式更新对象及最新部署备份保留。
+详细运行、资产校验、安装与清理记录保留在本地
+`.superpowers/sdd/2026-10-11-tray-palette-ota/release-20261107/`，主要索引为
+`dev-push-local-gate.json`、`remote-dev-ci.json`、`deployment-v0.7.1.json`、
+`server-mirror-validation-v0.7.1.json`、`server-ota-publish-v0.7.1.json`、
+`linux-release-ota-v0.7.1.json` 和 `android-release-ota-v0.7.1.json`。
+用户反馈的 Android 目录、ABI 选包与更新说明问题仅在 MASTER_PLAN 的未做清单分级登记。
+
+下方保留各日期的功能验证历史，不作为后来发版或推送的授权限制；最新用户安排及文档
+提交约定见 AGENTS.md。
 
 ### 2026-11-07 功能核对与验收记录
 
