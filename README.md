@@ -2,9 +2,9 @@
 
 即时通讯软件 — 从零构建的现代 IM 解决方案。
 
-**正式安装包**：[GitHub Releases](https://github.com/liaojie1314/yuanchat/releases/latest)（Web + Desktop 三平台 + Android APK 由 GitHub Actions 自动打包）。
+**正式安装包**：[GitHub Releases](https://github.com/liaojie1314/yuanchat/releases/latest)（Web、Desktop 三平台，以及 Android 的 arm64 / arm / x86 / x86_64 四种分架构 APK 和通用 APK，由 GitHub Actions 自动打包）。
 
-功能清单见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)，验证记录见[实施计划](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)。
+功能清单见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)，正式发行与安装结果见[发版验收](docs/RELEASE_VALIDATION.md)，功能验证历史见[实施计划](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)。
 
 ## 在线体验
 
