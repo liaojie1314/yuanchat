@@ -172,7 +172,7 @@ function setNativeVaultProvider(provider: NativeVaultProvider): void;
 
 **Interfaces:** 产出全部共用接口及 `VaultError`；额外提供 runtime 的 `openVaultSession(scope, sessionId, password?) → Promise<VaultPhase>`、`getVaultSnapshot() → {phase,context?:VaultContext,error?:VaultErrorCode}`，仅供后续 UI store 封装；nativeProvider 在组 2 注入。fixture 的 `makeTestVault({userId?,serverBase?,sessionId?}) → Promise<VaultContext>` 创建独立 fake-indexeddb 和测试 master；`readRawRow(ctx,store,key)` 仅测试读原始封套；`expireTestLease(ctx)` 只推进测试时钟，不绕过提交逻辑。
 
-- [ ] **Step 1：先写真实断言，再运行失败测试。** 每个 fixture 清自己的 IDB，使用当前 WebCrypto 和 noble，不 mock encrypt/decrypt。以下代表性测试必须实际落在 writer.test.ts，补同服务器不同账号/同账号不同服务器、交换 key/index/revision、错密钥、nonce/tag/长度/版本损坏的参数化用例。
+- [x] **Step 1：先写真实断言，再运行失败测试。** 每个 fixture 清自己的 IDB，使用当前 WebCrypto 和 noble，不 mock encrypt/decrypt。以下代表性测试必须实际落在 writer.test.ts，补同服务器不同账号/同账号不同服务器、交换 key/index/revision、错密钥、nonce/tag/长度/版本损坏的参数化用例。
 
 ```ts
 it("同一 revision 的两个提交只有一个成功", async () => {
@@ -191,12 +191,12 @@ it("同一 revision 的两个提交只有一个成功", async () => {
 
 Run：`LANG=C.UTF-8 pnpm --filter @yuanchat/shared exec vitest run src/vault/__tests__/codec.test.ts src/vault/__tests__/webKey.test.ts src/vault/__tests__/writer.test.ts`。初次应因模块不存在失败，不能把坏 import 当最终测试。
 
-- [ ] **Step 2：实现有边界的格式和密码包裹。** scope 用 `new URL(API_BASE || location.origin)`，拒绝用户名/密码/query/hash，规范化默认端口与尾 `/`，保留 path；SHA-256 UTF-8 URL 得 64 位十六进制 serverScope。随机 vaultId 为 16 字节十六进制，master=32、nonce=12。AAD 用稳定 JSON 数组 `["yuanchat-vault",1,serverScope,userId,vaultId,store,key,sortedIndexPairs,revision]`，不用对象任意插入顺序。noble 的既有 encrypt/decrypt 已接收 AAD，直接复用；未通过结构和认证不得 JSON.parse/deserializeSession。
-- [ ] **Step 3：实现新库 schema。** 新库名 `yuanchat-vault-v1:<serverScope>:<userId>`；IDB version=1。消息/conversations/outbox/media 保留原索引，行值由公开索引、revision、sealed 组成；新增 keys、vaultControl、vaultChunks、legacyArchive、capabilities。control 只存 vaultId、phase、owner/fence/expiresAt、activeSessionId、projectionEpoch、lockEpoch、迁移游标摘要。最大 JSON 行 4 MiB、控制行 16 KiB、ID/string 索引 1024 UTF-8 字节，超限拒绝且保留源；媒体走 chunks。`onversionchange` 关闭旧句柄，blocked/VersionError 抛类型化错误，绝不 deleteDatabase。
+- [x] **Step 2：实现有边界的格式和密码包裹。** scope 用 `new URL(API_BASE || location.origin)`，拒绝用户名/密码/query/hash，规范化默认端口与尾 `/`，保留 path；SHA-256 UTF-8 URL 得 64 位十六进制 serverScope。随机 vaultId 为 16 字节十六进制，master=32、nonce=12。AAD 用稳定 JSON 数组 `["yuanchat-vault",1,serverScope,userId,vaultId,store,key,sortedIndexPairs,revision]`，不用对象任意插入顺序。noble 的既有 encrypt/decrypt 已接收 AAD，直接复用；未通过结构和认证不得 JSON.parse/deserializeSession。
+- [x] **Step 3：实现新库 schema。** 新库名 `yuanchat-vault-v1:<serverScope>:<userId>`；IDB version=1。消息/conversations/outbox/media 保留原索引，行值由公开索引、revision、sealed 组成；新增 keys、vaultControl、vaultChunks、legacyArchive、capabilities。control 只存 vaultId、phase、owner/fence/expiresAt、activeSessionId、projectionEpoch、lockEpoch、迁移游标摘要。最大 JSON 行 4 MiB、控制行 16 KiB、ID/string 索引 1024 UTF-8 字节，超限拒绝且保留源；媒体走 chunks。`onversionchange` 关闭旧句柄，blocked/VersionError 抛类型化错误，绝不 deleteDatabase。
 
 activeSessionId/projectionEpoch/lockEpoch 另在 `meta:lifecycle` 认证保存，公开control仅是查询镜像。解锁/接管/删内容前必须解密该行并比对镜像；commit包含该行的读revision校验，改变epoch时认证副本与镜像同事务更新。坏镜像不得触发自动清理。lease字段仅作有界并发协调，不用其值决定需要删除哪些消息。
 
-- [ ] **Step 4：实现单一 lease 与事务提交。** 所有端只拿 IDB lease：15 秒租期、5 秒续租；只有原 owner/fence 可续租，过期后新 owner 在同一控制事务递增 fence。保险库不调用navigator.locks.request，也不按Web Locks可用性分支；删除这项可选外层锁即可让冻结但仍打开的标签不阻挡接管。回调前后与每次 await 后 assertVaultCurrent；同页 FIFO，不递归取锁。提交按以下骨架执行，txDone 必须在可能完成前安装。
+- [x] **Step 4：实现单一 lease 与事务提交。** 所有端只拿 IDB lease：15 秒租期、5 秒续租；只有原 owner/fence 可续租，过期后新 owner 在同一控制事务递增 fence。保险库不调用navigator.locks.request，也不按Web Locks可用性分支；删除这项可选外层锁即可让冻结但仍打开的标签不阻挡接管。回调前后与每次 await 后 assertVaultCurrent；同页 FIFO，不递归取锁。提交按以下骨架执行，txDone 必须在可能完成前安装。
 
 ```ts
 // commitVaultBatch 内：所有非 IDB 异步工作此前完成。
@@ -210,8 +210,8 @@ await done;
 
 加密计算放在 lease 内、事务外；网络 fetch 放 lease 外，取回后重读 session/outbox，不能用 fetch 前的状态。提交 conflict/stale 后丢工作副本，不自动无限重试；业务可在新 lease 下重试一次，再返回可见 busy/conflict。
 
-- [ ] **Step 5：补并发、冻结、锁定测试并跑组门禁。** 两个独立runtime/IDB连接同时更新同peer，测试环境两者均提供Web Locks API，单独spy断言保险库操作从未调用request。A取得租约并在事务外暂停未完成的工作Promise，保持连接与页面打开；推进时钟超过15秒，B取得新fence并提交，随后恢复A，断言其续租/提交都拒绝且B的数据仍在。再覆盖API不存在时相同流程；不能通过关闭A或让fake自动结束A工作来模拟冻结。锁定令runtimeEpoch和持久lockEpoch变化，未完成密码派生不能再次发布master；时钟跳变最多影响可用性，旧fence永不恢复。错密码保留wrapper，改密码失败保留旧wrapper，同一master可用新密码解开原消息。
-- [ ] **Step 6：完整基础模块通过后提交。** 运行上面组测试及 `pnpm --filter @yuanchat/shared typecheck`；只 stage 本组明确文件，由主 agent 集成审查后统一提交 `feat(vault): add authenticated storage and fenced writes`。此时仅内部能力通过，不能开始用户数据迁移。
+- [x] **Step 5：补并发、冻结、锁定测试并跑组门禁。** 两个独立runtime/IDB连接同时更新同peer，测试环境两者均提供Web Locks API，单独spy断言保险库操作从未调用request。A取得租约并在事务外暂停未完成的工作Promise，保持连接与页面打开；推进时钟超过15秒，B取得新fence并提交，随后恢复A，断言其续租/提交都拒绝且B的数据仍在。再覆盖API不存在时相同流程；不能通过关闭A或让fake自动结束A工作来模拟冻结。锁定令runtimeEpoch和持久lockEpoch变化，未完成密码派生不能再次发布master；时钟跳变最多影响可用性，旧fence永不恢复。错密码保留wrapper，改密码失败保留旧wrapper，同一master可用新密码解开原消息。
+- [x] **Step 6：完整基础模块通过后提交。** 运行上面组测试及 `pnpm --filter @yuanchat/shared typecheck`；只 stage 本组明确文件，由主 agent 集成审查后统一提交 `feat(vault): add authenticated storage and fenced writes`。此时仅内部能力通过，不能开始用户数据迁移。
 
 ## Task 2：原生系统密钥与认证分块文件
 
@@ -500,3 +500,5 @@ go test -race ./internal/ws/ -count=1
 - 2026-11-08：按独立审阅关闭两处计划阻断：区分旧明文源与目标受保护内容，允许首次迁移创建master；删除保险库外层Web Locks，只用IDB lease/fence。补齐原生首次升级/丢目标钥匙、双标签冻结未关闭时接管的验收断言。此次仅修文档，未执行测试或平台验收；仍待认证组验收后再进入实现。
 
 - 2026-11-08：认证组在 `516ba4e` 收口，进入本计划第一组。主 agent 负责共用类型、记录封套与 Web 口令包裹，子 agent 负责新 IDB schema、运行时与 fenced writer；第一组联合测试/审阅通过后再接原生能力与迁移。
+
+- 2026-11-08：第一组内部基础层完成。记录封套与 Web 口令保护、原子读写、控制镜像认证、fence/CAS、锁定和旧会话清理联合 80 项通过，shared 类型、整组 lint/格式通过。原生作用域散列使用现有 noble SHA-256，Web 口令保护仍要求 WebCrypto。新增真实红绿覆盖身份隐式转换、排序索引更新、KDF 迟到、初始化计数溢出及清理超时；隔离突变确认缺 AAD 和错误 KDF 工作量被阻断。独立审阅发现的“过期后墙钟回拨复活租约”已永久 abort 修复，并经范围复核，Spec/Quality 均通过。当前没有生产入口，旧库/用户数据未迁移，本地保险库产品尚未交付。
