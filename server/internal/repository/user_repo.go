@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // UserRepository 负责 users 表的数据库读写。
@@ -77,19 +78,28 @@ func (r *UserRepository) ExistsByEmail(ctx context.Context, email string) (bool,
 	return count > 0, err
 }
 
-// Update 更新已有用户的字段。
+// Update 只更新已有账号的资料，不能用旧快照覆盖密码、令牌版本、身份或权限。
 func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
-	return r.db.WithContext(ctx).Save(user).Error
+	res := r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", user.ID).
+		Select("nickname", "avatar_url", "bio", "gender", "status_emoji", "status_text", "status_expires_at").
+		Updates(user)
+	if res.Error != nil {
+		return res.Error
+	}
+	// 不用 Save 的零行插入兜底：迟到资料请求不得复活已软删除的账号。
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // TokenVersion 只取该用户的 token_version 字段。
 //
-// WS 建连时校验令牌是否已被吊销，只需要这一个整数，故不走 FindByID 拉整行。
-// 用户不存在时返回 ErrRecordNotFound，由调用方按「拒绝连接」处理。
+// REST 与 WS 只需这个整数；未知、软删除或封禁账号均返回 ErrRecordNotFound。
 func (r *UserRepository) TokenVersion(ctx context.Context, id uuid.UUID) (int, error) {
 	var versions []int
 	err := r.db.WithContext(ctx).Model(&model.User{}).
-		Where("id = ?", id).
+		Where("id = ? AND status = ?", id, model.UserStatusNormal).
 		Pluck("token_version", &versions).Error
 	if err != nil {
 		return 0, err
@@ -104,15 +114,24 @@ func (r *UserRepository) TokenVersion(ctx context.Context, id uuid.UUID) (int, e
 // 使该用户全部既有令牌立即失效。
 //
 // token_version 交给数据库自增而非「读出来 +1 再写回」：后者在并发改密下会丢掉一次递增，
-// 让本该被吊销的令牌继续可用。
-func (r *UserRepository) UpdatePasswordAndBumpTokenVersion(ctx context.Context, id string, passwordHash string) error {
-	return r.db.WithContext(ctx).Model(&model.User{}).
+// 让本该被吊销的令牌继续可用。返回本次实际写入的版本，零行更新按不存在处理。
+func (r *UserRepository) UpdatePasswordAndBumpTokenVersion(ctx context.Context, id string, passwordHash string) (int, error) {
+	var user model.User
+	res := r.db.WithContext(ctx).Model(&user).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "token_version"}}}).
 		Where("id = ?", id).
 		Updates(map[string]any{
 			"password_hash": passwordHash,
 			"token_version": gorm.Expr("token_version + 1"),
 			"updated_at":    time.Now(),
-		}).Error
+		})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return 0, gorm.ErrRecordNotFound
+	}
+	return user.TokenVersion, nil
 }
 
 // TouchLastLogin 把用户的 last_login_at 更新为当前时间。

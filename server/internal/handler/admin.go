@@ -93,7 +93,8 @@ func (h *AdminHandler) BanUser(c *gin.Context) {
 		BadRequest(c, "invalid user id")
 		return
 	}
-	if err := h.svc.BanUser(c.Request.Context(), actorID, targetID); err != nil {
+	kicked, err := h.svc.BanUser(c.Request.Context(), actorID, targetID)
+	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrAdminSelfBan):
 			Error(c, http.StatusBadRequest, 400, "cannot ban yourself")
@@ -105,7 +106,6 @@ func (h *AdminHandler) BanUser(c *gin.Context) {
 		}
 		return
 	}
-	kicked := h.hub.DisconnectUser(targetID)
 	Success(c, gin.H{"banned": true, "kicked_connections": kicked})
 }
 

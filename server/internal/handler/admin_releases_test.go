@@ -28,6 +28,7 @@ func newAdminReleaseRouter(t *testing.T, db *gorm.DB) (*gin.Engine, uuid.UUID) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	adminSvc.SetReleaseRepo(repository.NewReleaseRepository(db))
 	h := NewAdminHandler(adminSvc, nil, nil, nil, zap.NewNop())

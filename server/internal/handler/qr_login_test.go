@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/yuanchat/server/internal/pkg/jwt"
 	"github.com/yuanchat/server/internal/repository"
@@ -30,6 +31,7 @@ func newQRLoginEngine(t *testing.T) (*gin.Engine, *redis.Client) {
 		rdb, noopSender{},
 		jwt.NewGenerator("handler-qr-test-secret", time.Hour, 24*time.Hour),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	h := NewAuthHandler(svc, zap.NewNop())
 

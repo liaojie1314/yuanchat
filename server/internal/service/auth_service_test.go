@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/pkg/jwt"
@@ -47,26 +48,100 @@ func (f *fakeSender) count() int {
 
 // authFixture 聚合改密链路所需的真实依赖：dev 库 + 进程内 redis + 假下发通道。
 type authFixture struct {
-	svc    *AuthService
-	rdb    *redis.Client
-	mr     *miniredis.Miniredis
-	db     *gorm.DB
-	sender *fakeSender
+	svc     *AuthService
+	rdb     *redis.Client
+	mr      *miniredis.Miniredis
+	db      *gorm.DB
+	sender  *fakeSender
+	revoked chan sessionRevocation
+}
+
+// sessionRevocation 保存服务成功提交后要求关闭的账号及版本边界。
+type sessionRevocation struct {
+	userID  uuid.UUID
+	version int
 }
 
 func newAuthFixture(t *testing.T) *authFixture {
 	t.Helper()
-	db := testDB(t)
+	return newAuthFixtureDB(t, testDB(t))
+}
+
+// newAuthFixtureDB 共用服务接线；竞争用例显式传入 NewPooledDB，不能并打一个事务。
+func newAuthFixtureDB(t *testing.T, db *gorm.DB) *authFixture {
+	t.Helper()
 	rdb, mr := testutil.NewRedis(t)
 	sender := &fakeSender{}
+	revoked := make(chan sessionRevocation, 8)
 	svc := NewAuthService(
 		repository.NewUserRepository(db),
 		repository.NewVerificationCodeRepository(db),
 		rdb, sender,
 		jwt.NewGenerator("auth-fixture-secret", time.Hour, 24*time.Hour),
 		zap.NewNop(),
+		func(uid uuid.UUID, version int) int { revoked <- sessionRevocation{uid, version}; return 0 },
 	)
-	return &authFixture{svc: svc, rdb: rdb, mr: mr, db: db, sender: sender}
+	return &authFixture{svc: svc, rdb: rdb, mr: mr, db: db, sender: sender, revoked: revoked}
+}
+
+// TestPasswordRevocationUsesUpdatedVersion 改密与找回均使用写库返回的新版本关闭旧会话。
+func TestPasswordRevocationUsesUpdatedVersion(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		t.Run(map[bool]string{false: "change", true: "reset"}[reset], func(t *testing.T) {
+			f := newAuthFixture(t)
+			user, _ := f.seedResetUser(t, "revoke-password")
+			f.setKnownPassword(t, user)
+			if err := f.db.Model(user).Update("token_version", 4).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			var err error
+			if reset {
+				if err := f.rdb.Set(ctx, resetTicketKey("version-ticket"), user.ID.String(), resetTicketTTL).Err(); err != nil {
+					t.Fatal(err)
+				}
+				err = f.svc.ResetPassword(ctx, "version-ticket", "NewPassword12")
+			} else {
+				err = f.svc.ChangePassword(ctx, user.ID.String(), knownPassword, "NewPassword12")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case rev := <-f.revoked:
+				if rev.userID != user.ID || rev.version != 5 {
+					t.Fatalf("错误吊销边界: %+v", rev)
+				}
+			default:
+				t.Fatal("密码修改未吊销旧会话")
+			}
+		})
+	}
+}
+
+// TestPasswordFailureDoesNotRevoke 不正确密码、弱密码及零行更新不能关闭仍有效会话。
+func TestPasswordFailureDoesNotRevoke(t *testing.T) {
+	f := newAuthFixture(t)
+	user, _ := f.seedResetUser(t, "no-revoke")
+	f.setKnownPassword(t, user)
+	ctx := context.Background()
+	if err := f.svc.ChangePassword(ctx, user.ID.String(), "wrong", "NewPassword12"); !errors.Is(err, ErrOldPasswordWrong) {
+		t.Fatal("旧密码错误应拒绝")
+	}
+	if err := f.svc.ChangePassword(ctx, user.ID.String(), knownPassword, "weak"); err == nil {
+		t.Fatal("弱密码应拒绝")
+	}
+	if err := f.rdb.Set(ctx, resetTicketKey("missing-user"), uuid.NewString(), resetTicketTTL).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.ResetPassword(ctx, "missing-user", "NewPassword12"); err == nil {
+		t.Fatal("不存在账号不能改密成功")
+	}
+	select {
+	case <-f.revoked:
+		t.Fatal("失败的改密不应吊销会话")
+	default:
+	}
 }
 
 // seedResetUser 建一个可用于改密的用户并绑定邮箱，返回该邮箱，同时清理其审计行。
@@ -169,21 +244,20 @@ func TestSendResetCodeWritesAuditRow(t *testing.T) {
 	}
 }
 
-// TestSendResetCodeRollsBackWhenSenderFails 下发失败必须回滚验证码与冷却键，
-// 否则用户被冷却期锁住却永远收不到码。
-func TestSendResetCodeRollsBackWhenSenderFails(t *testing.T) {
+// TestSendResetCodeClearsFailedCodeButKeepsCooldown 下发失败统一接受并保留匿名冷却。
+func TestSendResetCodeClearsFailedCodeButKeepsCooldown(t *testing.T) {
 	f := newAuthFixture(t)
 	_, email := f.seedResetUser(t, "otp-rollback")
 	f.sender.err = errors.New("下发通道故障")
 
-	if err := f.svc.SendResetCode(context.Background(), email); err == nil {
-		t.Fatal("下发失败必须返回错误")
+	if err := f.svc.SendResetCode(context.Background(), email); err != nil {
+		t.Fatal("下发错误不能暴露账号存在性")
 	}
 	if f.exists(t, "auth:pwd:otp:"+email) {
 		t.Fatal("下发失败后 otp 键未回滚")
 	}
-	if f.exists(t, "auth:pwd:otp:cd:"+email) {
-		t.Fatal("下发失败后冷却键未回滚，用户会被锁在冷却里")
+	if !f.exists(t, "auth:pwd:otp:cd:"+email) {
+		t.Fatal("下发失败后应保留同样的冷却，避免匿名响应差异")
 	}
 }
 
@@ -199,11 +273,11 @@ func TestVerifyResetCodeWrongCodeKeepsCodeAlive(t *testing.T) {
 	}
 	want := f.currentOTP(t, email)
 
-	if _, _, err := f.svc.VerifyResetCode(ctx, email, "000000"); !errors.Is(err, ErrCodeInvalid) {
+	if _, _, err := f.svc.VerifyResetCode(ctx, email, wrongOTP(f.currentOTP(t, email))); !errors.Is(err, ErrCodeInvalid) {
 		t.Fatalf("err = %v, want ErrCodeInvalid", err)
 	}
 	if got := f.currentOTP(t, email); got != want {
-		t.Fatalf("输错验证码后码被改动或删除: got %q want %q", got, want)
+		t.Fatal("输错验证码后码被改动或删除")
 	}
 	if n, _ := f.rdb.Get(ctx, "auth:pwd:otp:fail:"+email).Int(); n != 1 {
 		t.Fatalf("失败计数 = %d, want 1", n)
@@ -226,7 +300,7 @@ func TestVerifyResetCodeLocksAfterFiveFailures(t *testing.T) {
 	want := f.currentOTP(t, email)
 
 	for i := 0; i < 5; i++ {
-		if _, _, err := f.svc.VerifyResetCode(ctx, email, "000000"); !errors.Is(err, ErrCodeInvalid) {
+		if _, _, err := f.svc.VerifyResetCode(ctx, email, wrongOTP(f.currentOTP(t, email))); !errors.Is(err, ErrCodeInvalid) {
 			t.Fatalf("第 %d 次 err = %v, want ErrCodeInvalid", i+1, err)
 		}
 	}
@@ -244,7 +318,7 @@ func TestVerifyResetCodeSuccessConsumesOTP(t *testing.T) {
 	if err := f.svc.SendResetCode(ctx, email); err != nil {
 		t.Fatalf("发码: %v", err)
 	}
-	_, _, _ = f.svc.VerifyResetCode(ctx, email, "000000") // 先留一个失败计数
+	_, _, _ = f.svc.VerifyResetCode(ctx, email, wrongOTP(f.currentOTP(t, email))) // 先留一个失败计数
 
 	ticket, expiresIn, err := f.svc.VerifyResetCode(ctx, email, f.currentOTP(t, email))
 	if err != nil {

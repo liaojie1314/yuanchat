@@ -28,16 +28,23 @@ type AdminService struct {
 	// releaseRepo OTA 版本仓储（SetReleaseRepo 注入，可为 nil）：版本分发页用
 	releaseRepo *repository.ReleaseRepository
 	logger      *zap.Logger
+	// revokeSessions 放在共享服务层，直接封禁与举报封禁都必须关闭旧版本连接。
+	revokeSessions func(uuid.UUID, int) int
 }
 
+// NewAdminService 装配管理操作与必需的会话吊销回调。
 func NewAdminService(
 	repo *repository.AdminRepository,
 	convRepo *repository.ConversationRepository,
 	userRepo *repository.UserRepository,
 	ugcRepo *repository.FlaggedUGCRepository,
 	logger *zap.Logger,
+	revokeSessions func(uuid.UUID, int) int,
 ) *AdminService {
-	return &AdminService{repo: repo, convRepo: convRepo, userRepo: userRepo, ugcRepo: ugcRepo, logger: logger}
+	if revokeSessions == nil {
+		panic("NewAdminService requires session revocation")
+	}
+	return &AdminService{repo: repo, convRepo: convRepo, userRepo: userRepo, ugcRepo: ugcRepo, logger: logger, revokeSessions: revokeSessions}
 }
 
 // audit 写审计日志；失败不阻断主流程（主操作已提交，回滚代价更大）。
@@ -64,25 +71,26 @@ func (s *AdminService) SearchUsers(ctx context.Context, q string, page, size int
 	return s.repo.SearchUsers(ctx, q, (page-1)*size, size)
 }
 
-// BanUser 封禁用户（status=2）。被封用户无法登录，已登录的由 handler 层踢下线。
-func (s *AdminService) BanUser(ctx context.Context, actorID, targetID uuid.UUID) error {
+// BanUser 封禁并吊销旧令牌及连接，返回实际关闭连接数；举报入口复用此路径。
+func (s *AdminService) BanUser(ctx context.Context, actorID, targetID uuid.UUID) (int, error) {
 	if actorID == targetID {
-		return ErrAdminSelfBan
+		return 0, ErrAdminSelfBan
 	}
-	ok, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusDisabled)
+	ok, version, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusDisabled)
 	if err != nil {
-		return fmt.Errorf("ban user: %w", err)
+		return 0, fmt.Errorf("ban user: %w", err)
 	}
 	if !ok {
-		return ErrUserNotFound
+		return 0, ErrUserNotFound
 	}
+	closed := s.revokeSessions(targetID, version)
 	s.audit(ctx, actorID, model.AdminActionBanUser, "user", targetID.String(), nil)
-	return nil
+	return closed, nil
 }
 
 // UnbanUser 解封用户（status=1）。
 func (s *AdminService) UnbanUser(ctx context.Context, actorID, targetID uuid.UUID) error {
-	ok, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusNormal)
+	ok, _, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusNormal)
 	if err != nil {
 		return fmt.Errorf("unban user: %w", err)
 	}
@@ -209,7 +217,7 @@ func (s *AdminService) ListReports(ctx context.Context, status int16, page, size
 // HandleReport 处理举报：keep=保留（status=1），delete=处置目标（status=2）。
 // 目标为消息且选择删除时软删该消息；目标为表情包且选择删除时下架
 // （taken_down=true：商城不再展示，已添加者保留）；目标为用户且选择删除时
-// 复用 BanUser 封禁（调用方负责踢下线）。处置动作写审计。
+// 复用 BanUser 封禁并关闭旧连接。处置动作写审计。
 func (s *AdminService) HandleReport(ctx context.Context, actorID, reportID uuid.UUID, deleteTarget bool) error {
 	report, err := s.repo.FindReport(ctx, reportID)
 	if err != nil {
@@ -233,7 +241,7 @@ func (s *AdminService) HandleReport(ctx context.Context, actorID, reportID uuid.
 		case model.ReportTargetUser:
 			// 封禁复用 BanUser：自封禁 / 目标不存在等错误原样上抛给 handler 映射；
 			// BanUser 内部已写审计，此处不再重复记一条
-			if err := s.BanUser(ctx, actorID, report.TargetID); err != nil {
+			if _, err := s.BanUser(ctx, actorID, report.TargetID); err != nil {
 				return fmt.Errorf("ban reported user: %w", err)
 			}
 		}

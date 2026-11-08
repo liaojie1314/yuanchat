@@ -101,6 +101,20 @@ describe("SettingsScreen", () => {
     expect(screen.queryByText("Phone")).toBeNull();
   });
 
+  it.each(["desktop", "tablet", "mobile"] as const)("%s 账号页可以打开并取消修改密码", (layout) => {
+    vi.mocked(useBreakpoint).mockReturnValue(layout);
+    render(
+      <MemoryRouter>
+        <SettingsScreen />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Account & Security/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Change password/i }));
+    expect(screen.getByRole("dialog", { name: /Change password/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: /Change password/i })).toBeNull();
+  });
+
   it("桌面端不渲染退出登录（登出唯一入口在左侧导航栏）", () => {
     render(
       <MemoryRouter>

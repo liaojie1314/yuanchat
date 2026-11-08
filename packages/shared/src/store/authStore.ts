@@ -30,6 +30,7 @@ import { setRefreshHandler } from "../api/tokenManager";
 import { sendRegisterCode } from "../api/auth";
 import { updateMyProfile } from "../api/users";
 import type { ProfilePatch } from "../api/users";
+import { chatSocket } from "../ws/chatSocket";
 
 // ========================================
 // 类型定义
@@ -114,6 +115,8 @@ function mapUser(dto: UserDTO): User {
 
 interface AuthState {
   user: User | null;
+  /** 每次登录独立的身份；令牌刷新不改变，用于拒绝旧窗口的迟到操作。 */
+  sessionId: string | null;
   accessToken: string | null;
   refreshToken: string | null;
   /** access token 过期时刻（Unix ms），静默刷新判据 */
@@ -134,25 +137,83 @@ interface AuthState {
   /** 登出（异步：先调 API 再清本地状态） */
   logout: () => Promise<void>;
   /** 只清本地登录态，不调服务端；用于服务端令牌已失效的场景（如改密后 token_version 递增） */
-  clearSession: () => void;
+  clearSession: (expectedSessionId?: string | null) => void;
   /** 用已经签发好的令牌对建立登录态（扫码登录换出的令牌走这里，不带用户资料） */
   sessionFromTokens: (tokens: TokenPair) => Promise<void>;
   /** 更新我的资料并同步本地 user（设置页保存用） */
   updateProfile: (patch: ProfilePatch) => Promise<void>;
+  /** 判断异步动作是否仍属于当前有效会话；共享登录已变更时结束旧承载。 */
+  isCurrentSession: (expectedSessionId?: string | null) => boolean;
+}
+
+// 退役只属于当前 JS 上下文，不能持久化或把另一窗口的新凭据载入旧聊天数据。
+let retired = false;
+let retirementHandler = () => {
+  if (typeof window !== "undefined") window.location.reload();
+};
+
+/** 注入旧承载的退出动作；默认重载主页面，原生子窗口由桌面入口关闭。 */
+export function setSessionRetirementHandler(handler: () => void): void {
+  retirementHandler = handler;
+}
+
+/** 退出动作完成前，已退役上下文不能继续发请求或建立另一登录。 */
+function assertNotRetired(): void {
+  if (retired) throw new DOMException("", "AbortError");
+}
+
+/** 旧持久化没有 sessionId 时，以最初 access token 作为兼容身份。 */
+function sessionIdentity(state: Pick<AuthState, "sessionId" | "accessToken">): string | null {
+  return state.sessionId ?? state.accessToken;
+}
+
+/** getRandomValues 在旧 WebView 也可用，无需依赖较新的 randomUUID。 */
+function newSessionId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/** 只有内存和共享存储仍属于发起会话时才能写入；失配时结束旧承载，不切换其账号。 */
+function ownsSession(expectedSessionId: string | null): boolean {
+  if (retired || sessionIdentity(useAuthStore.getState()) !== expectedSessionId) return false;
+  const persistence = useAuthStore.persist;
+  const options = persistence?.getOptions();
+  if (!options?.storage) return true;
+  if (!options.name) return false;
+  try {
+    const persisted = options.storage.getItem(options.name);
+    // 当前使用同步 localStorage；读取未完成或失败时不能覆盖共享凭据。
+    if (persisted instanceof Promise) return false;
+    if (persisted && sessionIdentity(persisted.state) !== expectedSessionId) {
+      // 先阻断所有后续动作再退出；不能 clearSession，否则会覆盖新凭据并删除同账号本地库。
+      retired = true;
+      chatSocket.disconnect();
+      retirementHandler();
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ========================================
 // Store 定义
 // ========================================
 
+/** 当前窗口的认证状态；跨窗口迟到写入必须先校验会话归属。 */
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
       user: null,
+      sessionId: null,
       accessToken: null,
       refreshToken: null,
       expiresAt: null,
       isAuthenticated: false,
+      isCurrentSession: (expectedSessionId = sessionIdentity(get())) =>
+        ownsSession(expectedSessionId),
 
       /**
        * 账号 + 密码登录
@@ -160,12 +221,16 @@ export const useAuthStore = create<AuthState>()(
        * 纯数字按元聊号解析；手机号已于迁移 021 移除）
        */
       loginWithPassword: async (account: string, password: string) => {
+        const sessionId = sessionIdentity(get());
+        if (!ownsSession(sessionId)) throw new DOMException("", "AbortError");
         const data = await apiPost<LoginResponse>("/api/v1/auth/login", {
           account,
           password,
         });
+        if (!ownsSession(sessionId)) throw new DOMException("", "AbortError");
         set({
           user: mapUser(data.user),
+          sessionId: newSessionId(),
           accessToken: data.access_token,
           refreshToken: data.refresh_token,
           expiresAt: expiryOf(data.expires_in),
@@ -194,14 +259,18 @@ export const useAuthStore = create<AuthState>()(
         password: string,
         nickname: string,
       ) => {
+        const sessionId = sessionIdentity(get());
+        if (!ownsSession(sessionId)) throw new DOMException("", "AbortError");
         const data = await apiPost<LoginResponse>("/api/v1/auth/register", {
           email,
           code,
           password,
           nickname,
         });
+        if (!ownsSession(sessionId)) throw new DOMException("", "AbortError");
         set({
           user: mapUser(data.user),
+          sessionId: newSessionId(),
           accessToken: data.access_token,
           refreshToken: data.refresh_token,
           expiresAt: expiryOf(data.expires_in),
@@ -216,12 +285,13 @@ export const useAuthStore = create<AuthState>()(
        * 无论服务端是否成功都清除本地登录态。
        */
       logout: async () => {
+        const sessionId = sessionIdentity(get());
         try {
           await apiPost("/api/v1/auth/logout", {});
         } catch {
           // 即使服务端调用失败也清除本地状态
         }
-        get().clearSession();
+        get().clearSession(sessionId);
       },
 
       /**
@@ -230,9 +300,11 @@ export const useAuthStore = create<AuthState>()(
        * 服务端已经让令牌失效的场景用它：改密会把 token_version +1，
        * 此时再调 logout 只会拿 401，本地状态却必须立刻清干净。
        */
-      clearSession: () => {
+      clearSession: (expectedSessionId = sessionIdentity(get())) => {
+        if (!ownsSession(expectedSessionId)) return;
         set({
           user: null,
+          sessionId: null,
           accessToken: null,
           refreshToken: null,
           expiresAt: null,
@@ -249,23 +321,28 @@ export const useAuthStore = create<AuthState>()(
        * 清干净并把错误抛给调用方，否则界面会顶着一个没有昵称头像的空账号。
        */
       sessionFromTokens: async (tokens: TokenPair) => {
+        if (!ownsSession(sessionIdentity(get()))) throw new DOMException("", "AbortError");
+        const sessionId = newSessionId();
         set({
+          sessionId,
           accessToken: tokens.accessToken,
           refreshToken: tokens.refreshToken,
           expiresAt: expiryOf(tokens.expiresIn),
         });
         try {
           const dto = await apiGet<UserDTO>("/api/v1/users/me");
-          set({ user: mapUser(dto), isAuthenticated: true });
+          if (ownsSession(sessionId)) set({ user: mapUser(dto), isAuthenticated: true });
         } catch (e) {
-          get().clearSession();
+          get().clearSession(sessionId);
           throw e;
         }
       },
 
       /** 更新我的资料并同步本地 user（设置页保存用） */
       updateProfile: async (patch) => {
+        const sessionId = sessionIdentity(get());
         const updated = await updateMyProfile(patch);
+        if (!ownsSession(sessionId)) return;
         set((s) => ({
           user: s.user
             ? {
@@ -290,7 +367,16 @@ export const useAuthStore = create<AuthState>()(
 // 直接刷新进 /contacts 等非聊天页时 REST 也能带上 Authorization）
 // ========================================
 
-setTokenProvider(() => useAuthStore.getState().accessToken);
+setTokenProvider(
+  () => {
+    assertNotRetired();
+    return useAuthStore.getState().accessToken;
+  },
+  () => {
+    assertNotRetired();
+    return sessionIdentity(useAuthStore.getState());
+  },
+);
 
 setRefreshHandler({
   getExpiresAt: () => {
@@ -301,13 +387,18 @@ setRefreshHandler({
   },
 
   refresh: async () => {
-    const { refreshToken } = useAuthStore.getState();
-    if (!refreshToken) return null;
+    const state = useAuthStore.getState();
+    const { refreshToken } = state;
+    const sessionId = sessionIdentity(state);
+    if (!refreshToken || !ownsSession(sessionId)) return null;
     try {
       const data = await apiPost<RefreshResponse>("/api/v1/auth/refresh", {
         refresh_token: refreshToken,
       });
+      if (!ownsSession(sessionId)) return null;
       useAuthStore.setState({
+        // 旧会话首次刷新时固化原 access 身份，已建立的连接不会因换 token 失去归属。
+        sessionId,
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
         expiresAt: expiryOf(data.expires_in),
@@ -315,7 +406,7 @@ setRefreshHandler({
       return data.access_token;
     } catch {
       // refresh 也失效：清登录态，路由守卫自动回登录页
-      useAuthStore.getState().clearSession();
+      useAuthStore.getState().clearSession(sessionId);
       return null;
     }
   },

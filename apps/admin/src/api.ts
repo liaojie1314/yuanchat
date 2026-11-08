@@ -35,6 +35,13 @@ export function takeSessionExpired(): boolean {
   return was;
 }
 
+/** 旧请求失去登录归属后只按取消处理，不能交付结果或处置新会话的 401。 */
+function assertSession(sessionId: string | null): void {
+  if (!useAuthStore.getState().isCurrentSession(sessionId)) {
+    throw new DOMException("", "AbortError");
+  }
+}
+
 /**
  * 登录态失效（HTTP 401）的统一处置。
  *
@@ -47,17 +54,20 @@ export function takeSessionExpired(): boolean {
  * 登录接口不走本模块（authStore 直接调 shared 的 apiPost），
  * 所以密码输错拿到的 401 不会把人踢走，错误提示照常显示。
  */
-function onUnauthorized(): void {
+function onUnauthorized(sessionId: string | null): void {
+  assertSession(sessionId);
   sessionExpired = true;
-  useAuthStore.getState().clearSession();
+  useAuthStore.getState().clearSession(sessionId);
 }
 
-/** 把 401 接到 onUnauthorized 上，其余错误原样抛出。 */
+/** 保留 shared 请求保护，并在后台写出口交付结果/处置 401 前复核原登录。 */
 async function guard<T>(call: Promise<T>): Promise<T> {
+  const auth = useAuthStore.getState();
+  const sessionId = auth.sessionId ?? auth.accessToken;
   try {
-    return await call;
+    return await call.finally(() => assertSession(sessionId));
   } catch (err) {
-    if (err instanceof ApiError && err.code === 401) onUnauthorized();
+    if (err instanceof ApiError && err.code === 401) onUnauthorized(sessionId);
     throw err;
   }
 }
@@ -160,15 +170,21 @@ async function fetchEnvelope<T>(path: string, token: string | null): Promise<Env
  * 登录页，等于把 15 分钟的 access 寿命变成了会话寿命。
  */
 async function envelopeGet<T>(path: string): Promise<Envelope<T>> {
-  const fresh = await ensureFreshToken();
+  const auth = useAuthStore.getState();
+  const sessionId = auth.sessionId ?? auth.accessToken;
+  const assertCurrent = () => assertSession(sessionId);
+  assertCurrent();
+  // 每段异步动作无论成功或失败都复核，旧请求不能借随后登录的令牌继续。
+  const fresh = await ensureFreshToken().finally(assertCurrent);
   const token = fresh ?? getAccessToken();
 
-  let json = await fetchEnvelope<T>(path, token);
+  let json = await fetchEnvelope<T>(path, token).finally(assertCurrent);
   if (json.code === 401 && token) {
-    const renewed = await forceRefresh();
-    if (renewed) json = await fetchEnvelope<T>(path, renewed);
+    const renewed = await forceRefresh().finally(assertCurrent);
+    if (renewed) json = await fetchEnvelope<T>(path, renewed).finally(assertCurrent);
   }
-  if (json.code === 401) onUnauthorized();
+  // 最终 401 在归属校验之后清理，不让清理自身的身份变化覆盖原 ApiError。
+  if (json.code === 401) onUnauthorized(sessionId);
   if (json.code !== 0) {
     throw new ApiError(json.code, json.message || "Request failed");
   }

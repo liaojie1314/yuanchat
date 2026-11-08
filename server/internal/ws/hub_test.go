@@ -1,11 +1,16 @@
 package ws
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 )
 
@@ -16,6 +21,71 @@ func newTestClient(userID uuid.UUID) *Client {
 		// 全部留零值会让多条测试连接互相覆盖同一个索引项。
 		connID: uuid.New(),
 		send:   make(chan []byte, sendBufferSize),
+	}
+}
+
+// TestDisconnectUserBeforeVersion 保留同用户重新登录的新版本连接以及其他用户连接。
+func TestDisconnectUserBeforeVersion(t *testing.T) {
+	hub := NewHub(0, zap.NewNop())
+	uid := uuid.New()
+	upgraded := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			upgraded <- conn
+		}
+	}))
+	defer srv.Close()
+	closed := make(chan uuid.UUID, 3)
+	hub.SetDisconnectNotifier(func(_, connID uuid.UUID) { closed <- connID })
+	var clients []*Client
+	var remotes []*websocket.Conn
+	for i, version := range []int{1, 2, 0} {
+		remote, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer remote.Close()
+		userID := uid
+		if i == 2 {
+			userID = uuid.New()
+		}
+		client := &Client{userID: userID, tokenVersion: version, connID: uuid.New(), conn: <-upgraded, send: make(chan []byte, 4), hub: hub, logger: zap.NewNop()}
+		hub.Register(client)
+		clients = append(clients, client)
+		remotes = append(remotes, remote)
+		go client.readPump(4096, time.Minute)
+	}
+	if n := hub.DisconnectUserBeforeVersion(uid, 2); n != 1 {
+		t.Fatalf("closed=%d, want 1", n)
+	}
+	select {
+	case got := <-closed:
+		if got != clients[0].connID {
+			t.Fatal("吊销关闭了错误连接")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("旧连接未退出 readPump")
+	}
+	if hub.OnlineCount(uid) != 1 {
+		t.Fatal("同账号新版本连接应保留")
+	}
+	_ = remotes[0].SetReadDeadline(time.Now().Add(time.Second))
+	_, _, err := remotes[0].ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != 4401 {
+		t.Fatalf("旧连接应收到 4401 控制帧，err=%v", err)
+	}
+	for _, i := range []int{1, 2} {
+		if err := clients[i].conn.WriteMessage(websocket.TextMessage, []byte("still connected")); err != nil {
+			t.Fatal(err)
+		}
+		_ = remotes[i].SetReadDeadline(time.Now().Add(time.Second))
+		_, data, err := remotes[i].ReadMessage()
+		if err != nil || string(data) != "still connected" {
+			t.Fatal("当前版本或其他账号连接失效")
+		}
 	}
 }
 

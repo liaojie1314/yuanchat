@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -11,15 +12,23 @@ import (
 	"github.com/yuanchat/server/internal/pkg/jwt"
 )
 
+// TokenVersionReader 读取仍可登录账号的权威令牌版本；未知或封禁账号返回错误。
+type TokenVersionReader interface {
+	TokenVersion(context.Context, uuid.UUID) (int, error)
+}
+
 // AuthRequired JWT 认证中间件
 //
 // 从 Authorization Header 提取 Bearer Token，解析 JWT 后将 user_id 和 device_id
 // 注入到 Gin Context 中（通过 c.Set），后续 handler 可通过 GetUserID 获取。
-// Token 无效、缺失或非 access 用途时返回 401。
+// Token 无效、缺失、非 access 用途或版本已吊销时返回 401；读取失败同样拒绝。
 //
 // Claims 结构复用 pkg/jwt.Claims（uid/did/use JSON tag），
 // 必须与 jwt.Generator 生成端一致，否则解析出的 UserID 恒为零值。
-func AuthRequired(cfg config.JWTConfig) gin.HandlerFunc {
+func AuthRequired(cfg config.JWTConfig, versions TokenVersionReader) gin.HandlerFunc {
+	if versions == nil {
+		panic("AuthRequired requires a token version reader")
+	}
 	return func(c *gin.Context) {
 		tokenString := extractToken(c)
 		if tokenString == "" {
@@ -42,6 +51,15 @@ func AuthRequired(cfg config.JWTConfig) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "invalid or expired token",
+			})
+			return
+		}
+
+		// 每次请求读取权威版本，避免改密/封禁后的旧令牌继续进入业务处理器。
+		current, err := versions.TokenVersion(c.Request.Context(), claims.UserID)
+		if err != nil || current != claims.TokenVersion {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"code": 401, "message": "invalid or expired token",
 			})
 			return
 		}

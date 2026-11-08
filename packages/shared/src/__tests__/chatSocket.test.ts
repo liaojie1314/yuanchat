@@ -20,7 +20,7 @@ class MockWebSocket {
   readyState = 0;
   sent: string[] = [];
   onopen: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event?: { code?: number }) => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
 
@@ -48,9 +48,9 @@ class MockWebSocket {
     if (this.onmessage) this.onmessage({ data: JSON.stringify(frame) });
   }
 
-  simulateDrop() {
+  simulateDrop(code?: number) {
     this.readyState = MockWebSocket.CLOSED;
-    if (this.onclose) this.onclose();
+    if (this.onclose) this.onclose({ code });
   }
 }
 
@@ -66,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   chatSocket.disconnect();
   chatSocket.onReconnect = null;
+  chatSocket.onSessionRevoked = null;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -81,6 +82,55 @@ describe("chatSocket", () => {
     chatSocket.setTokenProvider(() => null);
     chatSocket.connect();
     expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it("stops reconnecting and clears the session after an explicit revocation", () => {
+    const networkEvents = new EventTarget();
+    vi.stubGlobal("window", networkEvents);
+    const revoked = vi.fn();
+    chatSocket.onSessionRevoked = revoked;
+    chatSocket.connect();
+    latest().simulateOpen();
+    latest().simulateDrop(4401);
+
+    expect(revoked).toHaveBeenCalledTimes(1);
+    expect(chatSocket.isOpen()).toBe(false);
+    networkEvents.dispatchEvent(new Event("online"));
+    vi.advanceTimersByTime(90_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it("ignores a revoked close event from a previous connection", () => {
+    const revoked = vi.fn();
+    chatSocket.onSessionRevoked = revoked;
+    chatSocket.connect();
+    latest().simulateOpen();
+    const oldClose = latest().onclose;
+    chatSocket.disconnect();
+    chatSocket.setTokenProvider(() => "new-session-token");
+    chatSocket.connect();
+    latest().simulateOpen();
+
+    oldClose?.({ code: 4401 });
+    expect(revoked).not.toHaveBeenCalled();
+    expect(chatSocket.isOpen()).toBe(true);
+    expect(latest().url).toContain("token=new-session-token");
+  });
+
+  it("reports the session captured by the connection instead of a newer login", () => {
+    let sessionId = "original-session";
+    const revoked = vi.fn();
+    chatSocket.setTokenProvider(
+      () => "test-token",
+      () => sessionId,
+    );
+    chatSocket.onSessionRevoked = revoked;
+    chatSocket.connect();
+    latest().simulateOpen();
+
+    sessionId = "new-login-session";
+    latest().simulateDrop(4401);
+    expect(revoked).toHaveBeenCalledWith("original-session");
   });
 
   it("queues frames before open and flushes in order after open", () => {

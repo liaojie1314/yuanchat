@@ -147,7 +147,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 改密后 token_version 递增，早先签发的 access 令牌不得再建立连接。
-	// 建连是低频动作，这一次查库可接受；REST 侧不做同样校验（见迁移 014 的说明）。
+	// 与 REST 共用同一权威来源，未知/封禁账号也会被读取器拒绝。
 	// 读不到版本号时一律拒绝，不放行。
 	current, err := h.versions.TokenVersion(r.Context(), claims.UserID)
 	if err != nil {
@@ -172,8 +172,9 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := &Client{
-		userID:   claims.UserID,
-		deviceID: claims.DeviceID,
+		userID:       claims.UserID,
+		deviceID:     claims.DeviceID,
+		tokenVersion: claims.TokenVersion,
 		// 连接级唯一标识：通话信令按它点对点定址（device_id 是平台标签，多设备同值）
 		connID:  uuid.New(),
 		conn:    conn,
@@ -188,6 +189,15 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "too many connections"))
 		_ = conn.Close()
+		return
+	}
+
+	// 首次查版本与注册之间可能发生改密；注册后再检查，失败时主动清理未启动 pump 的连接。
+	current, err = h.versions.TokenVersion(r.Context(), claims.UserID)
+	if err != nil || current != claims.TokenVersion {
+		h.hub.Unregister(client)
+		close(client.send)
+		client.closeRevoked()
 		return
 	}
 

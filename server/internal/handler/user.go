@@ -36,7 +36,8 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 
-	if err := h.authSvc.ConsumeRegisterCode(c.Request.Context(), req.Email, req.Code); err != nil {
+	owner, err := h.authSvc.ConsumeRegisterCode(c.Request.Context(), req.Email, req.Code)
+	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrTooManyTries):
 			Error(c, http.StatusTooManyRequests, 429, "auth.accountLocked")
@@ -72,7 +73,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 
 	// 只有真的建成账号才作废验证码：码对了但昵称/密码不合规时让用户直接重填，
 	// 不必从「重新收一封邮件」开始
-	h.authSvc.ClearRegisterCode(c.Request.Context(), req.Email)
+	h.authSvc.ClearRegisterCode(c.Request.Context(), req.Email, owner)
 
 	Created(c, gin.H{
 		"user":          result.User,

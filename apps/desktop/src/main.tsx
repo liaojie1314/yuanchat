@@ -43,6 +43,8 @@ if ("__TAURI_INTERNALS__" in window) {
 async function bootstrap() {
   // 设置页首屏与下载记录恢复都要读取落盘能力，必须在挂载 React 前完成注入。
   if ("__TAURI_INTERNALS__" in window) {
+    const { installSessionRetirement } = await import("./auth/sessionRetirement");
+    installSessionRetirement();
     const { installFileSink } = await import("./fileSink");
     installFileSink();
   }

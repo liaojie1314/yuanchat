@@ -2,12 +2,14 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
+	"gorm.io/gorm"
 )
 
 // TestUserRepo_ExistsByEmail 钉住注册查重的唯一入口。
@@ -47,5 +49,73 @@ func TestUserRepo_ExistsByEmail(t *testing.T) {
 	}
 	if got {
 		t.Fatal("未注册邮箱不应判为已存在")
+	}
+}
+
+// TestTokenVersionRejectsDisabledUser 阻止封禁账号用未过期的令牌恢复 REST/WS 能力。
+func TestTokenVersionRejectsDisabledUser(t *testing.T) {
+	db := testDB(t)
+	user := newTestUser(t, db, "version-disabled")
+	if err := db.Model(user).Update("status", model.UserStatusDisabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewUserRepository(db).TokenVersion(context.Background(), user.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("封禁用户的版本查询应拒绝，err=%v", err)
+	}
+}
+
+// TestPasswordVersionUpdateReturnsStoredVersion 零行更新不能伪报改密成功。
+func TestPasswordVersionUpdateReturnsStoredVersion(t *testing.T) {
+	db := testDB(t)
+	repo := NewUserRepository(db)
+	user := newTestUser(t, db, "version-update")
+	if err := db.Model(user).Update("token_version", 7).Error; err != nil {
+		t.Fatal(err)
+	}
+	version, err := repo.UpdatePasswordAndBumpTokenVersion(context.Background(), user.ID.String(), "new-hash")
+	if err != nil || version != 8 {
+		t.Fatalf("version=%d err=%v", version, err)
+	}
+	var stored model.User
+	if err := db.First(&stored, "id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.TokenVersion != 8 || stored.PasswordHash != "new-hash" {
+		t.Fatal("密码与版本未同时写入")
+	}
+	if _, err := repo.UpdatePasswordAndBumpTokenVersion(context.Background(), uuid.NewString(), "unused"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("不存在用户应拒绝改密，err=%v", err)
+	}
+}
+
+// TestProfileUpdatePreservesAuthenticationState 防止迟到资料写入撤销已经生效的改密或封禁。
+func TestProfileUpdatePreservesAuthenticationState(t *testing.T) {
+	db := testDB(t)
+	repo := NewUserRepository(db)
+	user := newTestUser(t, db, "stale-profile")
+	if err := db.Model(&model.User{}).Where("id = ?", user.ID).Updates(map[string]any{
+		"token_version": 8, "password_hash": "changed-hash", "status": model.UserStatusDisabled, "role": model.RoleAdmin,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	user.Nickname = "updated nickname"
+	if err := repo.Update(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.User
+	if err := db.First(&stored, "id = ?", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.TokenVersion != 8 || stored.PasswordHash != "changed-hash" || stored.Status != model.UserStatusDisabled || stored.Role != model.RoleAdmin {
+		t.Fatal("资料保存覆盖了已提交的认证状态")
+	}
+	if stored.Nickname != user.Nickname {
+		t.Fatal("资料字段没有保存")
+	}
+	if err := db.Delete(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Update(context.Background(), user); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("已删除账号不能被资料写入复活: %v", err)
 	}
 }

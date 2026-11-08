@@ -65,6 +65,7 @@ func TestAdminListStickerPacksFlagged(t *testing.T) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	r := newAdminPackTestRouter(t, db, NewAdminHandler(adminSvc, nil, nil, nil, zap.NewNop()))
 
@@ -108,6 +109,7 @@ func TestAdminTakeDownStickerPack(t *testing.T) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	r := newAdminPackTestRouter(t, db, NewAdminHandler(adminSvc, nil, nil, nil, zap.NewNop()))
 
@@ -140,6 +142,7 @@ func TestAdminClearStickerPackFlag(t *testing.T) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	r := newAdminPackTestRouter(t, db, NewAdminHandler(adminSvc, nil, nil, nil, zap.NewNop()))
 

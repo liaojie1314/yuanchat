@@ -22,7 +22,6 @@ import {
   conversationUpdatePatch,
   pseudoWave,
 } from "../api/chat";
-import { setTokenProvider } from "../api/client";
 import { fetchPresence } from "../api/presence";
 import { notifyIncoming } from "../notify";
 import {
@@ -93,8 +92,11 @@ function wireSocket() {
   if (wired) return;
   wired = true;
 
-  setTokenProvider(() => useAuthStore.getState().accessToken);
-  chatSocket.setTokenProvider(() => useAuthStore.getState().accessToken);
+  chatSocket.setTokenProvider(
+    () => (useAuthStore.getState().isCurrentSession() ? useAuthStore.getState().accessToken : null),
+    () => useAuthStore.getState().sessionId ?? useAuthStore.getState().accessToken,
+  );
+  chatSocket.onSessionRevoked = (sessionId) => useAuthStore.getState().clearSession(sessionId);
 
   // E2EE 上下文：仅单聊有对端 id，群聊返回 undefined 即整体走明文
   //（群聊 E2EE 需 Sender Key 方案，v1.1 再做）

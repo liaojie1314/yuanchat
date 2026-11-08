@@ -58,7 +58,15 @@ export const callFrameHandlers: FrameHandler = {
 /** 通话窗口的数据源接线：建连 + 只注册通话帧；卸载时断开。 */
 export function useCallSocket(): void {
   useEffect(() => {
-    chatSocket.setTokenProvider(() => useAuthStore.getState().accessToken);
+    chatSocket.setTokenProvider(
+      () =>
+        useAuthStore.getState().isCurrentSession() ? useAuthStore.getState().accessToken : null,
+      () => useAuthStore.getState().sessionId ?? useAuthStore.getState().accessToken,
+    );
+    chatSocket.onSessionRevoked = (sessionId) => {
+      useAuthStore.getState().clearSession(sessionId);
+      useCallStore.getState().reset();
+    };
     chatSocket.setHandlers(callFrameHandlers);
     chatSocket.connect();
     return () => {

@@ -325,11 +325,16 @@ class ChatSocket {
   private queue: string[] = [];
   private handlers: FrameHandler = {};
   private retries = 0;
+  /** 主动断开后，网络恢复事件不能重新唤起旧会话。 */
+  private reconnectEnabled = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private tokenProvider: () => string | null = () => null;
+  private sessionIdProvider: (() => string | null) | null = null;
   private lastErrorReport = 0;
   /** 重连成功后的回调（bootstrap 用来拉增量数据） */
   onReconnect: (() => void) | null = null;
+  /** 服务端明确吊销会话时由上层清理登录态，避免反向依赖 auth store。 */
+  onSessionRevoked: ((sessionId: string | null) => void) | null = null;
   /**
    * 回到前台时的回调（bootstrap 用来静默对账）。
    *
@@ -395,7 +400,7 @@ class ChatSocket {
     if (typeof window !== "undefined") {
       // 网络恢复：跳过退避立即重连
       window.addEventListener("online", () => {
-        if (this.state === "closed" || this.state === "idle") {
+        if (this.reconnectEnabled && (this.state === "closed" || this.state === "idle")) {
           if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -443,8 +448,9 @@ class ChatSocket {
   }
 
   /** 注册 token 读取函数（bootstrap 时由 authStore 提供） */
-  setTokenProvider(provider: () => string | null) {
+  setTokenProvider(provider: () => string | null, sessionIdProvider?: () => string | null) {
     this.tokenProvider = provider;
+    this.sessionIdProvider = sessionIdProvider ?? null;
   }
 
   /** 注册服务端帧处理器（覆盖式合并） */
@@ -480,6 +486,8 @@ class ChatSocket {
   }
 
   connect() {
+    if (!this.tokenProvider()) return;
+    this.reconnectEnabled = true;
     if (this.state === "connecting" || this.state === "open") return;
 
     // token 临近过期：先静默刷新再拨号，避免注定 401 的握手
@@ -504,6 +512,7 @@ class ChatSocket {
     if (this.state === "connecting" || this.state === "open") return;
     const token = this.tokenProvider();
     if (!token) return;
+    const sessionId = this.sessionIdProvider ? this.sessionIdProvider() : token;
 
     this.setState("connecting");
     const isRetry = this.retries > 0;
@@ -530,6 +539,7 @@ class ChatSocket {
     };
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       this.handleFrame(typeof event.data === "string" ? event.data : "");
     };
 
@@ -540,6 +550,12 @@ class ChatSocket {
       if (this.state === "closed") return; // 主动断开，不重连
       this.setState("closed");
       const code = event && event.code;
+      if (code === 4401) {
+        // 已吊销令牌不能靠重连恢复，关闭自动重连后由上层清除登录态。
+        this.disconnect();
+        this.onSessionRevoked?.(sessionId);
+        return;
+      }
       if (code && code !== 1000 && code !== 1001) {
         const now = Date.now();
         if (now - this.lastErrorReport > 30000) {
@@ -567,6 +583,7 @@ class ChatSocket {
 
   /** 主动断开（登出/卸载时调用），不触发重连 */
   disconnect() {
+    this.reconnectEnabled = false;
     this.setState("closed");
     this.retries = 0;
     this.stopHeartbeat();
@@ -591,6 +608,8 @@ class ChatSocket {
    * content 与 type 不匹配都在编译期报错，不再等服务端回 400。
    */
   send<K extends keyof ClientFrames>(type: K, payload: ClientFrames[K]) {
+    // 旧承载退役后不会写入队列，也不能被迟到的媒体探测重新唤起。
+    if (!this.tokenProvider()) return;
     const frame = JSON.stringify({ type, payload });
     if (this.state === "open" && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(frame);
