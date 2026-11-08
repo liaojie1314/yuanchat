@@ -621,6 +621,9 @@ npx tauri android build --aab --split-per-abi --target aarch64
 | `pnpm clean:rust`  | 清 Tauri Rust 编译产物（`src-tauri/target`，**数十 GB**） |
 | `pnpm clean:all`   | 上面两条 + 删除全部 `node_modules`（需重新 install）      |
 
+ESLint 与 Prettier 均排除 `.superpowers/` 本地验收证据目录，其中的 Frida 等专用运行时脚本
+不属于应用源码。可复用的产品回归测试仍放在正常测试目录并接受门禁检查。
+
 ### 清理命令怎么选
 
 磁盘吃紧或构建结果可疑时按需要的力度往下选，**越往下重建代价越大**：
