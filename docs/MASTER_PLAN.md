@@ -1337,6 +1337,7 @@ OTA版本优先级已按标准SemVer修复：预发布可升级到同号稳定�
 | 🟡   | 贴纸分页仅以 created_at 为游标，同时间戳跨页可能漏包（`StickerRepository.ListVisible`）                                                                        | 稳定复合游标，保留官方包顺序；同时间戳跨页无漏无重，消费端续页失败可重试                        |
 | 🟡   | themeStore 把 normal/large 等字符串写进数值 CSS 变量，字号 calc 无效；现有测试只验 Store（`themeStore.ts`、tokens.fontScale）                                  | 复用数值表，实际 computed font-size 正确，刷新持久化、200% 缩放和 Android 大字体无关键操作越界  |
 | 🟡   | 会话列表循环执行 GetPeerUser/GetLastMessage，额外 SQL 随会话数增长（`ConversationService.List`）                                                               | 固定数据先测量，再批量查询；SQL 数量不随 N 增长，清空水位/软删/未读语义不变，记录延迟与执行计划 |
+| ✅   | Linux 首次 Opus SDP 缺少声道参数导致 Chrome 拒绝音频通道；已在首帧前声明 OPUS/48000/2，保留单声道采集                                                          | 新构建 Tauri 与 Chrome 双向 RTP 增长、有效解码样本及挂断资源释放已验；未外推人工听感与其他平台  |
 
 用户已确认原生系统安全存储与 Web 独立本地密码；Android 按推荐同时提供“另存为”及
 应用内已下载入口，默认私有目录不变，导出保留源文件。E2EE 本地安全、原有三项 Android

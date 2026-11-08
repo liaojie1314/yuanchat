@@ -492,6 +492,12 @@ WebKitGTK 对 `multipart/x-mixed-replace` 的支持是**实测确认**的（同�
 
 音频不走这条路：直接进系统默认输出即可，回传 WebView 只会增加延迟。
 
+Opus 的 RTP caps 必须在首帧流动前声明 `encoding-params=2`，使首份 SDP 包含
+`OPUS/48000/2`；RFC 7587 要求该格式，即使实际采集为单声道。不能依赖首帧补齐 caps，
+否则对端可能拒绝音频 m-line。2026-11-08 已通过真实 GStreamer 首份 SDP/单声道回归，
+以及新构建 Linux Tauri 与 Chrome 的双向 RTP 增长、解码输出和挂断释放验收。Chrome 输入
+使用生成音频，未做人工听感或其他平台验收；房间 active 和界面计时不能代替媒体统计。
+
 #### 摄像头必须共享采集
 
 V4L2 设备**只允许一个打开者**（实测第二个打开 `/dev/video0` 的直接 `not-negotiated`），

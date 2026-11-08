@@ -199,6 +199,10 @@ const REMOTE_CAPS: &str = "video/x-raw,width=640,height=480";
 /// 本端自视流在 MJPEG 服务里的固定 id（对端流用各自的 peer_id）
 const SELF_STREAM: &str = "self";
 
+/// RFC 7587 要求单声道也宣告 OPUS/48000/2；首帧前的能力查询不能等待 payloader 补声道数。
+const AUDIO_RTP_CAPS: &str =
+    "application/x-rtp,media=audio,encoding-name=OPUS,payload=111,encoding-params=(string)2";
+
 /// 按名字取一个请求 pad（`input-selector` 的 sink_%u 不是 static pad，
 /// `static_pad()` 取不到，只能遍历）
 fn find_pad(element: &gst::Element, name: &str) -> Option<gst::Pad> {
@@ -435,7 +439,7 @@ fn create_peer(peer_id: &str, ice_servers: &[IceServer], video: bool) -> Result<
         "webrtcbin name=wb{seq} bundle-policy=max-bundle latency=100 \
          pulsesrc ! audioconvert ! audioresample ! volume name=vol{seq} ! queue ! \
          opusenc ! rtpopuspay ! \
-         application/x-rtp,media=audio,encoding-name=OPUS,payload=111 ! wb{seq}."
+         {AUDIO_RTP_CAPS} ! wb{seq}."
     );
     if video {
         // 帧由共享采集推进来，故这里是 appsrc 而不是 v4l2src。
@@ -730,7 +734,8 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_encode;
+    use super::{gst, percent_encode, AUDIO_RTP_CAPS};
+    use gst::prelude::*;
 
     /// base64 凭据里的 `+` `/` `=` 必须转义 —— 不转义会让 TURN 静默 401，
     /// 表现为「只有同网段能通」，是最难查的那类故障
@@ -739,5 +744,86 @@ mod tests {
         assert_eq!(percent_encode("ab+/c="), "ab%2B%2Fc%3D");
         assert_eq!(percent_encode("1700000000:u1"), "1700000000%3Au1");
         assert_eq!(percent_encode("aZ0-._~"), "aZ0-._~");
+    }
+
+    /// 实际生成首份 SDP；活源尚未出帧时，单声道采样也必须宣告 RFC 7587 的 OPUS/48000/2。
+    #[test]
+    fn opus_offer_declares_two_rtp_channels_before_audio_flows() {
+        gst::init().expect("GStreamer 初始化失败");
+        let pipeline = gst::parse::launch(&format!(
+            "webrtcbin name=wb bundle-policy=max-bundle \
+             audiotestsrc is-live=true ! audio/x-raw,rate=48000,channels=1 ! \
+             audioconvert ! audioresample ! opusenc ! rtpopuspay ! {AUDIO_RTP_CAPS} ! wb."
+        ))
+        .expect("测试音频管线创建失败")
+        .downcast::<gst::Pipeline>()
+        .expect("测试管线类型错误");
+        // READY 不启动采样，重现 create_peer 后尚未收到首个 RTP caps 事件就生成 offer。
+        pipeline.set_state(gst::State::Ready).expect("管线未就绪");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let promise = gst::Promise::with_change_func(move |reply| {
+            let sdp = reply.ok().flatten().and_then(|reply| {
+                reply
+                    .value("offer")
+                    .ok()?
+                    .get::<gstreamer_webrtc::WebRTCSessionDescription>()
+                    .ok()?
+                    .sdp()
+                    .as_text()
+                    .ok()
+            });
+            let _ = tx.send(sdp);
+        });
+        pipeline
+            .by_name("wb")
+            .expect("缺少 webrtcbin")
+            .emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &promise]);
+        let generated = rx.recv_timeout(std::time::Duration::from_secs(10));
+        pipeline
+            .set_state(gst::State::Null)
+            .expect("测试管线未关闭");
+        let sdp = generated.expect("生成 offer 超时").expect("未生成 SDP");
+        assert_eq!(
+            sdp.lines().find(|line| line.starts_with("a=rtpmap:111 ")),
+            Some("a=rtpmap:111 OPUS/48000/2"),
+        );
+    }
+
+    /// RTP 声道声明不能把真实单声道输入改成双声道，也不能导致 payloader 协商失败。
+    #[test]
+    fn opus_rtp_caps_preserve_mono_capture() {
+        gst::init().expect("GStreamer 初始化失败");
+        let pipeline = gst::parse::launch(&format!(
+            "audiotestsrc num-buffers=8 ! audio/x-raw,rate=48000,channels=1 ! \
+             opusenc name=encoder ! rtpopuspay ! {AUDIO_RTP_CAPS} ! fakesink sync=false"
+        ))
+        .expect("测试音频管线创建失败")
+        .downcast::<gst::Pipeline>()
+        .expect("测试管线类型错误");
+        pipeline
+            .set_state(gst::State::Playing)
+            .expect("测试管线未启动");
+        let message = pipeline.bus().expect("缺少管线总线").timed_pop_filtered(
+            gst::ClockTime::from_seconds(10),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
+        let channels = pipeline
+            .by_name("encoder")
+            .expect("缺少 Opus 编码器")
+            .static_pad("sink")
+            .expect("缺少编码器输入端")
+            .current_caps()
+            .and_then(|caps| caps.structure(0)?.get::<i32>("channels").ok());
+        pipeline
+            .set_state(gst::State::Null)
+            .expect("测试管线未关闭");
+        assert!(
+            matches!(
+                message.as_ref().map(|m| m.view()),
+                Some(gst::MessageView::Eos(_))
+            ),
+            "音频 RTP 协商失败或未完成测试音频流"
+        );
+        assert_eq!(channels, Some(1));
     }
 }
