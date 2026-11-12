@@ -100,6 +100,8 @@ WebCrypto、可靠随机数或 IDB 不可用时不给持久化明文后门。普
 - 原生获取/创建/包裹入口仅 main 可调用，Rust 后端校验窗口和作用域，不依赖前端自报权限；搜索/通话/登录辅助窗不获 master。阻塞的系统凭据调用离开 UI 线程。
 - 初始化先固定 vaultId 并保存 preparing 控制记录。首次创建 master 的条件是同一目标 vaultId 尚未完成 master 初始化、没有目标受保护内容；已经 claim 且旧写者已关闭的旧明文消息、传输身份/棘轮和附件不构成建 master 的阻碍，旧源保留到目标认证验证成功。preparing 中断恢复先按同一 vaultId 读回系统条目和已存 wrapper，不覆盖已建钥匙、不因旧源仍在另换 vaultId；已有目标密文或已完成初始化而系统钥匙缺失时返回 unavailable，绝不重建。初始化验证完成后，有旧源则继续 migrating，全部迁移完成才 ready。
 
+原生创建结果还需一份固定 appLocalData/vault-meta 范围内的初始化记录，只保存 scope/vaultId、provider、状态及 Android wrapped master，不保存明文 master。系统条目读回和初始化记录落盘后才返回创建结果；响应丢失时复用同一材料。已有初始化记录但系统 key 丢失时拒绝重建；Android 复用保存的封套，不在重试中换 master。跨进程文件锁保护检查/创建/记录提交，进程退出自动释放。共享运行时负责 IDB 目标状态与来源 claim，原生层用自己的记录区分首次创建和系统材料丢失，不把前端传入的“可创建”布尔值当授权。
+
 依赖核实：仓库及本机 Cargo 缓存没有 keyring；11 月 8 日仅从 [crates.io 3.6.3 元数据](https://crates.io/api/v1/crates/keyring/3.6.3) 与该版本公开源码核实 feature、`Entry::new/set_secret/get_secret` 和 Rust 1.75 最低版本（项目声明 1.77.2）。本机 `pkg-config --modversion dbus-1` 为 1.12.20；该同步后端使用 libdbus，不需要 libsecret 开发包。实施时把解析结果提交 Cargo.lock，实际 MSRV/平台构建以完整依赖图为准，不能把顶层 rust-version 当成全图验证。未修改或安装依赖。
 
 此前只读 DBus 检查确认 `org.freedesktop.secrets` 存在，未证明 collection 已解锁或写入成功。Android minSdk=24/targetSdk=36；未启动设备验证 Keystore。Windows/macOS 无本机验收条件。Tauri 的应用命令权限由本地 `tauri-build` 的 `AppManifest::commands` 生成，新增命令只进入 main 专用 capability，并在 Rust 再验窗口 label；不能猜插件权限名或只靠前端隐藏按钮。
@@ -183,7 +185,7 @@ E2EE开启但vault锁定、key损坏、key存在却无法解包时是失败，�
 
 文件系统和IDB不能跨介质原子提交：先写加密操作意图，写临时密文并关闭/验证，再提交draft对正式文件的引用；失败与重启按意图重试/收尾。只有draft和可读密文都提交后才开始上传。ACK先提交messages/outbox，再清理自有副本。Web当前appdata no-op语义保留，不顺带引入新附件跨重启保存功能。
 
-媒体缓存复用同一分块封套，增设只保存密文的 `vaultChunks` store，最后原子提交已完成manifest和配额；读取只认可完整认证manifest。原生每块**密文及其封套序列化后**的 IPC 字节也不得超过 1 MiB，不能令 1 MiB 明文再加 GCM tag 后超限。迁移旧单一ArrayBuffer最多一次处理一条旧记录，不同时保留全库或多份完整加密副本。当前上传器/read API 仍可能拼接整文件；本组只承诺加密处理及 IPC 分块，完整下载有界内存由后续下载组完成。
+媒体缓存复用同一分块封套，增设只保存密文的 `vaultChunks` store，最后原子提交已完成manifest和配额；读取只认可完整认证manifest。 原生桥固定使用最多512 KiB明文块、Base64传封套，请求和响应均检查含元数据与包装余量的1 MiB上限；Android的Tauri IPC固定使用JSON，不能仅按裸字节计算。原生每块**密文及其封套序列化后**的 IPC 字节也不得超过 1 MiB，不能令 1 MiB 明文再加 GCM tag 后超限。迁移旧单一ArrayBuffer最多一次处理一条旧记录，不同时保留全库或多份完整加密副本。当前上传器/read API 仍可能拼接整文件；本组只承诺加密处理及 IPC 分块，完整下载有界内存由后续下载组完成。
 
 删除消息引用的媒体前，须在同一提交视图中确认没有其他可见消息引用相同 objectKey（例如转发）；不能为一条撤回删掉另一条仍可见消息的缓存。取消或锁定先失效文件意图，迟到块只可清理自身随机 generation，不触及新作用域或用户下载。
 

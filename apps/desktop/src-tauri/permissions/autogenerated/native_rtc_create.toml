@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-rtc-create"
+description = "Enables the native_rtc_create command without any pre-configured scope."
+commands.allow = ["native_rtc_create"]
+
+[[permission]]
+identifier = "deny-native-rtc-create"
+description = "Denies the native_rtc_create command without any pre-configured scope."
+commands.deny = ["native_rtc_create"]

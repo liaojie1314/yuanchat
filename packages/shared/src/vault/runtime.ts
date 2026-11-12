@@ -1,4 +1,5 @@
 import { reqDone, txDone } from "../localdb/db";
+import { bytesEqual } from "../crypto/primitives";
 import { assertVaultRef, createVaultId, openJson, sealJson } from "./codec";
 import {
   assertVaultCounter,
@@ -12,6 +13,7 @@ import {
   type VaultLifecycle,
 } from "./db";
 import { createWebMaster, rewrapWebMaster, unwrapWebMaster } from "./webKey";
+import { createNativeMaster, getNativeVaultProvider, unwrapNativeMaster } from "./nativeProvider";
 import { readAuthenticatedLifecycle, transitionVaultLifecycle } from "./writer";
 import {
   VaultError,
@@ -20,6 +22,7 @@ import {
   type VaultPhase,
   type VaultRef,
   type VaultScope,
+  type NativeWrapper,
   type WebWrapper,
 } from "./types";
 
@@ -127,7 +130,7 @@ async function prepareControl(
 
 async function initialize(
   handle: VaultHandle,
-  wrapper: WebWrapper,
+  wrapper: WebWrapper | NativeWrapper,
   lifecycle: VaultLifecycle,
 ): Promise<void> {
   const sealed = sealJson(handle.context, handle.master, LIFECYCLE_ADDRESS, 1, lifecycle);
@@ -174,12 +177,14 @@ async function initialize(
 export function createVaultRuntime() {
   let epoch = 0;
   let handle: VaultHandle | undefined;
+  let protection: "web" | "native" | undefined;
   let snapshot: VaultSnapshot = { phase: "unconfigured" };
 
   function invalidate(): VaultHandle | undefined {
     epoch += 1;
     const previous = handle;
     handle = undefined;
+    protection = undefined;
     snapshot = { phase: "locked" };
     return previous;
   }
@@ -226,6 +231,7 @@ export function createVaultRuntime() {
     let db: IDBDatabase | undefined;
     let master: Uint8Array | undefined;
     let accepted = false;
+    const native = getNativeVaultProvider();
     const assertOpening = () => {
       if (epoch !== generation) throw new VaultError("stale");
     };
@@ -247,20 +253,27 @@ export function createVaultRuntime() {
       assertOpening();
       const { ref, control, wrapper } = await prepareControl(db, candidate);
       assertOpening();
-      if (password === undefined) {
+      const wrapperKind =
+        wrapper && typeof wrapper === "object" && "kind" in wrapper ? wrapper.kind : undefined;
+      if (wrapper !== undefined && (native ? wrapperKind !== "native" : wrapperKind === "native"))
+        throw new VaultError("unavailable");
+      if (!native && password === undefined) {
         snapshot = { phase: wrapper === undefined ? "unconfigured" : "locked" };
         return snapshot.phase;
       }
       let lifecycle: VaultLifecycle;
       if (wrapper === undefined) {
-        const created = await createWebMaster(ref, password);
+        const created = native
+          ? await createNativeMaster(native, ref)
+          : await createWebMaster(ref, password!);
         master = created.master;
         assertOpening();
-        const verification = await unwrapWebMaster(ref, password, created.wrapper);
+        const verification = native
+          ? await unwrapNativeMaster(native, ref, created.wrapper)
+          : await unwrapWebMaster(ref, password!, created.wrapper);
         try {
           assertOpening();
-          if (!verification.every((byte, index) => byte === master![index]))
-            throw new VaultError("corrupt");
+          if (!bytesEqual(verification, master)) throw new VaultError("corrupt");
         } finally {
           verification.fill(0);
         }
@@ -276,7 +289,9 @@ export function createVaultRuntime() {
         await readAuthenticatedLifecycle(initializing);
         assertOpening();
       } else {
-        master = await unwrapWebMaster(ref, password, wrapper);
+        master = native
+          ? await unwrapNativeMaster(native, ref, wrapper)
+          : await unwrapWebMaster(ref, password!, wrapper);
         assertOpening();
         const opening = makeHandle(ref, control.activeSessionId, control, db, master, generation);
         const proof = await readAuthenticatedLifecycle(opening);
@@ -306,6 +321,7 @@ export function createVaultRuntime() {
         }
       }
       handle = makeHandle(ref, sessionId, lifecycle, db, master, generation);
+      protection = native ? "native" : "web";
       snapshot = { phase: lifecycle.phase, context: handle.context };
       accepted = true;
       return snapshot.phase;
@@ -398,14 +414,14 @@ export function createVaultRuntime() {
   async function changeVaultPassword(ctx: VaultContext, password: string): Promise<void> {
     const current = getVaultHandle(ctx);
     if (current !== handle) throw new VaultError("stale");
+    if (protection !== "web") throw new VaultError("unavailable");
     const proof = await readAuthenticatedLifecycle(current);
     const wrapper = await rewrapWebMaster(ctx, current.master, password);
     assertVaultCurrent(ctx);
     const verification = await unwrapWebMaster(ctx, password, wrapper);
     try {
       assertVaultCurrent(ctx);
-      if (!verification.every((byte, index) => byte === current.master[index]))
-        throw new VaultError("corrupt");
+      if (!bytesEqual(verification, current.master)) throw new VaultError("corrupt");
       await transitionVaultLifecycle(current, proof.lifecycle, false, wrapper, proof.row);
     } finally {
       verification.fill(0);

@@ -41,6 +41,20 @@ tauri-plugin-notification = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-os = "2"
 time = ">=0.3.35, <0.3.37"
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+fs2 = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
 
 # 自动更新：updater 用 minisign 密钥对签名（自签免费，与 macOS/Windows
 # OS 层代码签名相互独立）。移动端不支持 updater，故按 target 分组引入。
@@ -60,6 +74,7 @@ tauri-plugin-http = { version = "=2.7.0", default-features = false, features = [
 # WebKitGTK 默认不给 media-stream，也不会弹授权框，语音消息要靠它开权限。
 # 版本与 tauri 自身依赖的一致，保证拿到的是同一个 WebView 类型
 [target."cfg(target_os = \"linux\")".dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 webkit2gtk = { version = "2", features = ["v2_40"] }
 # 通话媒体面所需。**只有 call_helper 那个独立进程会用到它们**：
 # webrtcbin 会拽进 libnice → libgupnp-igd → libsoup-2.4，而 WebKitGTK 用的是

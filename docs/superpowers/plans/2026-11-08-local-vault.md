@@ -235,6 +235,7 @@ interface VaultFileStorage {
   create(ref: VaultRef, file: VaultFileRef): Promise<void>;
   write(ref: VaultRef, file: VaultFileRef, index: number, sealed: Uint8Array): Promise<void>;
   read(ref: VaultRef, file: VaultFileRef, index: number): Promise<Uint8Array>;
+  readManifest(ref: VaultRef, file: VaultFileRef): Promise<Uint8Array>;
   finish(ref: VaultRef, file: VaultFileRef, sealedManifest: Uint8Array): Promise<void>;
   remove(ref: VaultRef, file: VaultFileRef): Promise<void>;
 }
@@ -261,7 +262,7 @@ it("交换两块不会向上传器交付任何字节", async () => {
 
 `swapStoredChunks(ctx,file,a,b)` 是同组 `vault/__tests__/fixtures.ts` 的测试 storage 操作，交换已密封的原始块；不改 manifest 或伪造成功认证。
 
-- [ ] **Step 2：固定真实桌面后端。** 在三个 target dependency section 添加以下版本，不启用无持久化的 linux-native。Cargo.lock 正常解析提交，不手写 transitive 版本。
+- [x] **Step 2：固定真实桌面后端。** 在三个 target dependency section 添加以下版本，不启用无持久化的 linux-native。Cargo.lock 正常解析提交，不手写 transitive 版本。
 
 ```toml
 [target.'cfg(target_os = "linux")'.dependencies.keyring]
@@ -280,10 +281,12 @@ features = ["windows-native"]
 
 固定 service=`com.yuanchat.local-vault.v1`，account=`<serverScope>:<userId>:<vaultId>`。create/unlock通过spawn_blocking与进程内mutex访问Entry；读已有secret只能返回同值，NoEntry且preparing、目标从未完成master初始化且无目标密文时才首次创建。已claim的旧明文源保持原位，不参与“目标是否已有密文”的判断；Android沿用同一创建/恢复判据，不覆盖已有Keystore alias。alias不由UI任意指定；错误日志不输出master。没有服务/集合未解锁用应用内说明和重试，不自动用文件/环境变量存key。
 
-- [ ] **Step 3：实现 AndroidKeystore bridge。** Kotlin `KeyGenParameterSpec` 使用 AES/GCM/NoPadding、PURPOSE_ENCRYPT|DECRYPT、随机 IV；alias 由相同固定前缀和 ref 派生。非导出系统 key 只包裹随机 32 字节 master，wrapper AAD 按固定序列编码 ref；解包长度必须恰为32。`containsAlias=false` 在 unlock 路径报 unavailable，不走 create；不要求 StrongBox/生物识别，不申请无关权限。注册模式复用 LocalFilePlugin 的 `register_android_plugin`，Rust 是唯一 main-only入口；iOS 明确返回 unsupported，不能选到 keyring mock。
-- [ ] **Step 4：实现最窄 IPC 权限。** 命令固定为 `local_vault_create`、`local_vault_unlock`、`local_vault_file_create/write/read/finish/remove`；以实际 `WebviewWindow.label()=="main"` 二次校验。build.rs 使用 `AppManifest::new().commands(&[...])` 生成 allow 权限，只在 local-vault.json 的 main 加权限；现有其他 app commands 权限继续完整，不因启用 app manifest 意外拒绝它们。构建后读取生成权限名/平台 schema 校验，禁止手猜插件名。lib.rs 的 Linux/其他两个 invoke_handler 分支同时注册。
-- [ ] **Step 5：实现块和提交协议。** 每块明文最大 1,048,000 字节，二进制封套含 nonce/tag 后仍小于 1,048,576；不用 JSON 数字数组放大 IPC。AAD 为 `[format,ref,fileId,generation,index,count,plainBytes]`；每次写入使用全新 generation 和随机 nonce，认证 manifest 包含总长/块数/摘要。native只允许 appLocalData/vault-files 下随机 id 目录，createNew 不覆盖，拒绝 symlink；finish 关闭并验证临时文件后原子 rename 完成标记。只能按已记录 fileRef 删除，不能接受任意绝对路径。
-- [ ] **Step 6：运行测试和实际构建后提交。** `LANG=C.UTF-8 pnpm --filter @yuanchat/shared exec vitest run src/vault/__tests__/chunks.test.ts`；`LANG=C.UTF-8 pnpm --filter @yuanchat/desktop test -- src/__tests__/vaultProvider.test.ts src/__tests__/vaultFiles.test.ts`；`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml local_vault`；shared/desktop typecheck。Android 通过组5构建命令至少完成新 Kotlin/Rust 编译后，才提交 `feat(vault): protect native keys and staged file chunks`。未运行系统服务读写的结果只能写“单测/构建通过”。
+原生层另在 appLocalData 的固定 vault-meta 范围保存有界初始化记录：只含 ref/provider/状态及 Android 的已包裹 master，不含明文 master。系统写入、读回及此记录持久化都成功才返回创建结果。已存在记录后系统 key 丢失必须 unavailable；Android 重试复用记录中的 wrapped master，不因 IPC 响应丢失重新生成。无记录且系统条目已存在的中断恢复读取/复用原条目。初始化用跨进程文件锁串行化，进程退出自动释放；不能只靠进程内 mutex 防止两份客户端同时覆盖同一系统 key。原生层无法直接读取 WebView IDB，目标无密文和来源 claim 由已认证共享运行时保证，原生记录提供不可混淆的“从未创建/已创建后丢失”边界。
+
+- [x] **Step 3：实现 AndroidKeystore bridge。** Kotlin `KeyGenParameterSpec` 使用 AES/GCM/NoPadding、PURPOSE_ENCRYPT|DECRYPT、随机 IV；alias 由相同固定前缀和 ref 派生。非导出系统 key 只包裹随机 32 字节 master，wrapper AAD 按固定序列编码 ref；解包长度必须恰为32。`containsAlias=false` 在 unlock 路径报 unavailable，不走 create；不要求 StrongBox/生物识别，不申请无关权限。注册模式复用 LocalFilePlugin 的 `register_android_plugin`，Rust 是唯一 main-only入口；iOS 明确返回 unsupported，不能选到 keyring mock。
+- [x] **Step 4：实现最窄 IPC 权限。** 命令固定为 `local_vault_create`、`local_vault_unlock`、`local_vault_file_create/write/read/read_manifest/finish/remove`；以实际 `WebviewWindow.label()=="main"` 二次校验。build.rs 使用 `AppManifest::new().commands(&[...])` 生成 allow 权限，只在 local-vault.json 的 main 加权限；现有其他 app commands 权限继续完整，不因启用 app manifest 意外拒绝它们。构建后读取生成权限名/平台 schema 校验，禁止手猜插件名。lib.rs 的 Linux/其他两个 invoke_handler 分支同时注册。
+- [x] **Step 5：实现块和提交协议。** 每块明文最大 524,288 字节（512 KiB），封套以 Base64 字符串传 IPC，不使用 JSON 数字数组；请求/响应连同元数据与固定包装预留均不得超过 1,048,576 字节。Tauri 2.11.2 的 Android 固定走 JSON postMessage，桌面 custom protocol 失败也会走同一路径，不能按裸二进制长度声称满足上限。AAD 为 `[format,ref,fileId,generation,index,count,plainBytes]`；每次写入使用全新 generation 和随机 nonce，认证 manifest 包含总长/块数/摘要。native只允许 appLocalData/vault-files 下随机 id 目录，createNew 不覆盖，拒绝 symlink；finish 关闭并验证临时文件后原子 rename 完成标记。只能按已记录 fileRef 删除，不能接受任意绝对路径。 `readManifest` 单独读取完成后封存的认证manifest；读文件先解密并核对它，再读取/认证所有块，不能只相信调用方传来的描述或完成标记存在。
+- [x] **Step 6：运行测试和实际构建后提交。** `LANG=C.UTF-8 pnpm --filter @yuanchat/shared exec vitest run src/vault/__tests__/chunks.test.ts`；`LANG=C.UTF-8 pnpm --filter @yuanchat/desktop test -- src/__tests__/vaultProvider.test.ts src/__tests__/vaultFiles.test.ts`；`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml local_vault`；shared/desktop typecheck。Android 通过组5构建命令至少完成新 Kotlin/Rust 编译后，才提交 `feat(vault): protect native keys and staged file chunks`。未运行系统服务读写的结果只能写“单测/构建通过”。
 
 ## Task 3：可恢复迁移、旧缓存保护与旁路关闭
 
@@ -502,3 +505,7 @@ go test -race ./internal/ws/ -count=1
 - 2026-11-08：认证组在 `516ba4e` 收口，进入本计划第一组。主 agent 负责共用类型、记录封套与 Web 口令包裹，子 agent 负责新 IDB schema、运行时与 fenced writer；第一组联合测试/审阅通过后再接原生能力与迁移。
 
 - 2026-11-08：第一组内部基础层完成。记录封套与 Web 口令保护、原子读写、控制镜像认证、fence/CAS、锁定和旧会话清理联合 80 项通过，shared 类型、整组 lint/格式通过。原生作用域散列使用现有 noble SHA-256，Web 口令保护仍要求 WebCrypto。新增真实红绿覆盖身份隐式转换、排序索引更新、KDF 迟到、初始化计数溢出及清理超时；隔离突变确认缺 AAD 和错误 KDF 工作量被阻断。独立审阅发现的“过期后墙钟回拨复活租约”已永久 abort 修复，并经范围复核，Spec/Quality 均通过。当前没有生产入口，旧库/用户数据未迁移，本地保险库产品尚未交付。
+
+- 2026-11-08：Task2 预检读取了锁定版本 Tauri 2.11.2 的 IPC 序列化源码，修正分块为512 KiB与Base64，避免Android JSON通道将数组放大越界；同时明确原生初始化记录和跨进程锁，保证重试/丢系统key时不重生master。相关实现和构建尚未开始。
+
+- 2026-11-12：Task 2 原生系统密钥与认证分块整组独立审查通过（Spec/Quality），共享层 109 项、桌面 IPC 25 项、Rust 18 项在当前源码重新通过；shared/desktop 类型、定向 lint、格式及差异检查通过。此前同源码 Android x86_64 编译已成功，本次 Linux 开发包也完成编译并实际启动。主窗权限、系统钥匙丢失不重生和分块认证为已验证内部能力；完整来源 claim 夹具按 Task 3 建立，真实系统服务和三端产品验收仍由 Task 5 完成，明文存储债未关闭。新 Kotlin 的冗余 Elvis 警告在下次必要 Android 构建时消除。

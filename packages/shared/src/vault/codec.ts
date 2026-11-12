@@ -82,7 +82,7 @@ export async function deriveVaultScope(apiBase: string, userId: string): Promise
     }
     const canonical = url.origin + url.pathname.replace(/\/+$/, "");
     // 公开作用域散列不依赖原生开发 WebView 未必提供的 SubtleCrypto。
-    const digest = sha256(utf8ToBytes(canonical));
+    const digest: Uint8Array = sha256(utf8ToBytes(canonical));
     return {
       serverScope: Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""),
       userId,

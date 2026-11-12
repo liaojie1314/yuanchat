@@ -107,3 +107,13 @@ export { registerBackInterceptor, runBackInterceptors } from "./utils/androidBac
 export type { BackInterceptor } from "./utils/androidBack";
 export type { ActionableMessage } from "./utils/messageActions";
 export type { MessagePreviewKind } from "./utils/messagePreview";
+export { VaultError } from "./vault/types";
+export type {
+  VaultRef,
+  NativeWrapper,
+  NativeVaultProvider,
+  VaultFileRef,
+  VaultFileStorage,
+} from "./vault/types";
+export { setNativeVaultProvider } from "./vault/nativeProvider";
+export { setVaultFileStorage } from "./vault/chunks";

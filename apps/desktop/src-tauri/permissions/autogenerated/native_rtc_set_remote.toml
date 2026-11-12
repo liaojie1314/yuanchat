@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-rtc-set-remote"
+description = "Enables the native_rtc_set_remote command without any pre-configured scope."
+commands.allow = ["native_rtc_set_remote"]
+
+[[permission]]
+identifier = "deny-native-rtc-set-remote"
+description = "Denies the native_rtc_set_remote command without any pre-configured scope."
+commands.deny = ["native_rtc_set_remote"]

@@ -107,3 +107,45 @@ export interface WebWrapper {
   nonce: Uint8Array;
   ciphertext: Uint8Array;
 }
+
+/** 系统服务保管或包裹的主密钥引用；普通文件中不保存可直接解密的秘密。 */
+export type NativeWrapper =
+  | { kind: "native"; provider: "keyring"; format: 1 }
+  | {
+      kind: "native";
+      provider: "android-keystore";
+      format: 1;
+      nonce: Uint8Array;
+      ciphertext: Uint8Array;
+    };
+
+/** 由原生主窗口注入的最窄密钥能力，不能使用任意系统 service 或 account。 */
+export interface NativeVaultProvider {
+  create(ref: VaultRef): Promise<{ master: Uint8Array; wrapper: NativeWrapper }>;
+  unlock(ref: VaultRef, wrapper: NativeWrapper): Promise<Uint8Array>;
+}
+
+/** 随机文件身份和本次写入代次，不能用用户文件名构造本地路径。 */
+export interface VaultFileRef {
+  readonly fileId: string;
+  readonly generation: string;
+}
+
+/** 文件总量与摘要都由认证 manifest 约束，普通调用参数不作为读取依据。 */
+export interface ChunkManifest extends VaultFileRef {
+  readonly format: 1;
+  readonly plainBytes: number;
+  readonly chunkBytes: number;
+  readonly count: number;
+  readonly sha256: string;
+}
+
+/** 存储端只收密文；完成后禁止改写，读取 manifest 时检查缺块及额外文件。 */
+export interface VaultFileStorage {
+  create(ref: VaultRef, file: VaultFileRef): Promise<void>;
+  write(ref: VaultRef, file: VaultFileRef, index: number, sealed: Uint8Array): Promise<void>;
+  read(ref: VaultRef, file: VaultFileRef, index: number): Promise<Uint8Array>;
+  readManifest(ref: VaultRef, file: VaultFileRef): Promise<Uint8Array>;
+  finish(ref: VaultRef, file: VaultFileRef, sealedManifest: Uint8Array): Promise<void>;
+  remove(ref: VaultRef, file: VaultFileRef): Promise<void>;
+}
