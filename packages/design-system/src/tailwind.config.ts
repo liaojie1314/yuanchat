@@ -68,6 +68,8 @@ export const yuanchatPreset: Partial<Config> = {
         },
         // 背景色
         background: "rgb(var(--md-sys-color-background-rgb) / <alpha-value>)",
+        // 遮罩复用主题 token，允许弹窗通过透明度类统一调节背景遮挡。
+        scrim: "rgb(var(--md-sys-color-scrim-rgb) / <alpha-value>)",
       },
       fontSize: {
         // 动态字号 = 基准 × font-scale CSS 变量

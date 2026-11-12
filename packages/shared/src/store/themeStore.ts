@@ -20,7 +20,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { M3ColorScheme } from "@yuanchat/design-system/tokens";
-import { lightScheme, darkScheme, type FontScale } from "@yuanchat/design-system/tokens";
+import { lightScheme, darkScheme, fontScale, type FontScale } from "@yuanchat/design-system/tokens";
 import { findSkin, getDefaultSkin } from "@yuanchat/design-system/skins";
 import i18n, { detectLocale, type SupportedLocale } from "@yuanchat/design-system/i18n";
 
@@ -77,7 +77,7 @@ export const useThemeStore = create<ThemeState>()(
 
         setFontScale: (scale: FontScale) => {
           set({ fontScale: scale });
-          document.documentElement.style.setProperty("--font-scale", String(scale));
+          document.documentElement.style.setProperty("--font-scale", String(fontScale[scale]));
         },
 
         setLocale: (locale: SupportedLocale) => {
@@ -148,6 +148,7 @@ export const useThemeStore = create<ThemeState>()(
             ["surfaceContainerHighest", "surface-container-highest"],
             ["outline", "outline"],
             ["outlineVariant", "outline-variant"],
+            ["scrim", "scrim"],
           ];
 
           colorProps.forEach(([propName, cssName]) => {
@@ -163,7 +164,7 @@ export const useThemeStore = create<ThemeState>()(
           Object.entries(rgbKeys).forEach(([k, v]) => root.style.setProperty(k, v));
 
           root.classList.toggle("dark", get().mode === "dark");
-          root.style.setProperty("--font-scale", String(get().fontScale));
+          root.style.setProperty("--font-scale", String(fontScale[get().fontScale] ?? 1));
         },
       };
     },

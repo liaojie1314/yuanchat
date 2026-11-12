@@ -99,6 +99,9 @@ describe("themeStore", () => {
     it("changes font scale", () => {
       useThemeStore.getState().setFontScale("large");
       expect(useThemeStore.getState().fontScale).toBe("large");
+      expect(cssVars["--font-scale"]).toBe("1.15");
+      useThemeStore.getState().applyTheme();
+      expect(cssVars["--font-scale"]).toBe("1.15");
     });
 
     it("accepts all valid scales", () => {
@@ -153,6 +156,8 @@ describe("themeStore", () => {
       expect(cssVars["--md-sys-color-primary-rgb"]).toMatch(/^\d+ \d+ \d+$/);
       expect(cssVars["--md-sys-color-background"]).toBeDefined();
       expect(cssVars["--md-sys-color-surface"]).toBeDefined();
+      expect(cssVars["--md-sys-color-scrim-rgb"]).toBe("0 0 0");
+      expect(cssVars["--font-scale"]).toBe("1");
     });
 
     it("adds dark class in dark mode", () => {
