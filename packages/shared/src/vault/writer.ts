@@ -1,9 +1,11 @@
+import { sha256 } from "@noble/hashes/sha2.js";
 import { reqDone, txDone } from "../localdb/db";
 import { createVaultId, openJson, sealJson } from "./codec";
 import {
   addressOfRow,
   assertVaultAddress,
   assertVaultCounter,
+  CONTENT_CLEAR_ADDRESS,
   LIFECYCLE_ADDRESS,
   parseVaultControl,
   readVaultSnapshot,
@@ -24,6 +26,7 @@ import {
   type VaultLease,
   type Versioned,
 } from "./types";
+import type { LegacyDeleteGuard } from "./legacySources";
 
 const LEASE_MS = 15_000;
 const HEARTBEAT_MS = 5_000;
@@ -320,6 +323,85 @@ export async function renewVaultLease(lease: VaultLease): Promise<void> {
   }
 }
 
+/** 源删除复用目标写租约；异步适配器不能把早先的认证当作永久删除许可。 */
+export function vaultDeletionGuard(lease: VaultLease): LegacyDeleteGuard {
+  leaseState(lease);
+  return {
+    check: () => renewVaultLease(lease),
+    assertCurrent: () => {
+      leaseState(lease);
+    },
+  };
+}
+
+// CAS 保存密文摘要，避免把所有归档正文同时驻留内存；认证仍先在事务外完成。
+function archiveSnapshot(row: VaultRow): VaultRow {
+  if (!row?.sealed || !(row.sealed.ciphertext instanceof Uint8Array))
+    throw new VaultError("conflict");
+  return { ...row, sealed: { ...row.sealed, ciphertext: sha256(row.sealed.ciphertext) } };
+}
+
+async function archivedChunkProofs(
+  handle: VaultHandle,
+): Promise<{ rows: Map<string, VaultRow>; prefixes: Set<string>; clearRevision: number }> {
+  const rows = new Map<string, VaultRow>();
+  const prefixes = new Set<string>();
+  let after: string | undefined;
+  let clearRevision = 0;
+  const retain = (candidate: unknown) => {
+    if (candidate === undefined) return;
+    if (!candidate || typeof candidate !== "object") throw new VaultError("corrupt");
+    const m = candidate as Record<string, unknown>;
+    if (
+      m.format !== 1 ||
+      typeof m.fileId !== "string" ||
+      !/^[a-f0-9]{32}$/.test(m.fileId) ||
+      typeof m.generation !== "string" ||
+      !/^[a-f0-9]{32}$/.test(m.generation) ||
+      m.chunkBytes !== 512 * 1024 ||
+      typeof m.plainBytes !== "number" ||
+      !Number.isSafeInteger(m.plainBytes) ||
+      m.plainBytes < 0 ||
+      m.count !== Math.ceil(m.plainBytes / (512 * 1024)) ||
+      typeof m.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(m.sha256)
+    )
+      throw new VaultError("corrupt");
+    prefixes.add(`${m.fileId}:${m.generation}:`);
+  };
+  for (;;) {
+    const tx = handle.db.transaction("legacyArchive");
+    const done = txDone(tx);
+    const batch = await reqDone<VaultRow[]>(
+      tx
+        .objectStore("legacyArchive")
+        .getAll(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true), 50),
+    );
+    await done;
+    assertHandle(handle);
+    if (!batch.length) break;
+    for (const row of batch) {
+      const address = addressOfRow("legacyArchive", row);
+      const value = rowValue<Record<string, unknown>>(handle, address, row)!.value;
+      rows.set(address.key, archiveSnapshot(row));
+      if (address.key === CONTENT_CLEAR_ADDRESS.key) clearRevision = row.revision;
+      if (!value || typeof value !== "object") continue;
+      retain(value.manifest);
+      if (value.raw && typeof value.raw === "object")
+        retain((value.raw as Record<string, unknown>).manifest);
+      // 临时文件引用只在源清理尚未完成时存在；完成记录不会保留正常聊天文件。
+      retain(value.projectionFile);
+      retain(value.cleanupFile);
+      if (value.cleanupFiles !== undefined) {
+        if (!Array.isArray(value.cleanupFiles)) throw new VaultError("corrupt");
+        for (const file of value.cleanupFiles) retain(file);
+      }
+    }
+    after = batch[batch.length - 1].key as string;
+  }
+  return { rows, prefixes, clearRevision };
+}
+
 async function release(lease: VaultLease): Promise<void> {
   const state = leases.get(lease)!;
   state.ended = true;
@@ -477,6 +559,12 @@ export async function transitionVaultLifecycle(
     throw new VaultError("conflict");
   const revision = proof.row.revision + 1;
   const sealed = sealJson(handle.context, handle.master, LIFECYCLE_ADDRESS, revision, next);
+  const retained = clearContents ? await archivedChunkProofs(handle) : undefined;
+  const clearSealed = retained
+    ? sealJson(handle.context, handle.master, CONTENT_CLEAR_ADDRESS, retained.clearRevision + 1, {
+        projectionEpoch: proof.lifecycle.projectionEpoch,
+      })
+    : undefined;
   const tx = handle.db.transaction(
     clearContents ? VAULT_STORES : ["vaultControl", "meta"],
     "readwrite",
@@ -495,20 +583,34 @@ export async function transitionVaultLifecycle(
     if (!sameVaultRow(row, proof.row)) throw new VaultError("conflict");
     if (control.phase !== proof.lifecycle.phase) throw new VaultError("corrupt");
     if (clearContents) {
-      for (const store of [
-        "messages",
-        "conversations",
-        "outbox",
-        "media",
-        "vaultChunks",
-        "capabilities",
-      ])
+      const archives = tx.objectStore("legacyArchive");
+      if ((await reqDone(archives.count())) !== retained!.rows.size)
+        throw new VaultError("conflict");
+      for (const [key, before] of retained!.rows) {
+        const current = await reqDone(archives.get(key));
+        assertHandle(handle);
+        if (!sameVaultRow(before, archiveSnapshot(current))) throw new VaultError("conflict");
+      }
+      for (const store of ["messages", "conversations", "outbox", "media", "capabilities"])
         tx.objectStore(store).clear();
+      const chunks = tx.objectStore("vaultChunks");
+      const chunkKeys = await reqDone(chunks.getAllKeys());
+      assertHandle(handle);
+      for (const key of chunkKeys) {
+        const text = String(key);
+        const prefix = text.slice(0, text.lastIndexOf(":") + 1);
+        if (!retained!.prefixes.has(prefix)) chunks.delete(key);
+      }
       const meta = tx.objectStore("meta");
       const keys = await reqDone(meta.getAllKeys());
       assertHandle(handle);
       // cleanup journal 留给后续原生副本收尾；档案与密钥永远不属于会话内容。
       for (const key of keys) if (key !== "lifecycle" && key !== "cleanup") meta.delete(key);
+      archives.put({
+        key: CONTENT_CLEAR_ADDRESS.key,
+        revision: retained!.clearRevision + 1,
+        sealed: clearSealed,
+      });
     }
     const fence = control.fence + 1;
     assertVaultCounter(fence);

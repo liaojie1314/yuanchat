@@ -17,6 +17,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { apiGet, apiPost } from "./client";
 import { localDb, cacheMedia, readMediaBlob } from "../localdb";
+import { VaultError } from "../vault/types";
 
 /** 预签名上传票据：客户端凭 uploadUrl PUT 直传，objectKey 用于后续 message.send / 下载 */
 export interface UploadTicket {
@@ -617,14 +618,16 @@ export async function resolveObjectUrl(
     try {
       const cached = await readMediaBlob(db, objectKey);
       if (cached !== null) return rememberBlobUrl(objectKey, cached);
-    } catch {
+    } catch (error) {
+      // 保护状态失败不是缓存未命中，不能改走网络绕过解锁边界。
+      if (error instanceof VaultError) throw error;
       // 本地读失败就当未命中，继续走网络
     }
     const signed = await getDownloadUrl(objectKey);
     let buf: ArrayBuffer;
     let mime: string;
     try {
-      const res = await fetch(signed);
+      const res = await fetch(signed, { cache: "no-store" });
       if (!res.ok) return signed;
       buf = await res.arrayBuffer();
       mime = res.headers.get("content-type") ?? "application/octet-stream";
@@ -634,7 +637,8 @@ export async function resolveObjectUrl(
     }
     try {
       await cacheMedia(db, objectKey, buf, mime);
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
       // 配额或事务异常：不缓存，但 URL 照给
     }
     return rememberBlobUrl(objectKey, new Blob([buf], { type: mime }));

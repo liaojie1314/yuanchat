@@ -1,6 +1,8 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { initLocalStore, purgeLocalStore, localDb, getMedia } from "../localdb";
+import * as localStore from "../localdb";
+import { VaultError } from "../vault/types";
 import {
   resolveObjectUrl,
   getDownloadUrl,
@@ -41,11 +43,28 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await purgeLocalStore();
   vi.unstubAllGlobals();
 });
 
 describe("resolveObjectUrl —— 本地优先", () => {
+  it("私有对象取字节时强制 no-store", async () => {
+    const privateFetch = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
+    vi.stubGlobal("fetch", privateFetch);
+    await resolveObjectUrl("images/no-store.jpg");
+    expect(privateFetch).toHaveBeenCalledWith(expect.any(String), { cache: "no-store" });
+  });
+
+  it.each(["locked", "corrupt", "stale"] as const)(
+    "保险库 %s 不能当普通缓存未命中",
+    async (code) => {
+      vi.spyOn(localStore, "readMediaBlob").mockRejectedValueOnce(new VaultError(code));
+      await expect(resolveObjectUrl("images/protected.jpg")).rejects.toMatchObject({ code });
+      expect(apiGet).not.toHaveBeenCalled();
+      expect(fetched).toBe(0);
+    },
+  );
   it("首次签 URL 并写入缓存，第二次不再调 download-url", async () => {
     const first = await resolveObjectUrl("images/a.jpg");
     expect(apiGet).toHaveBeenCalledTimes(1);

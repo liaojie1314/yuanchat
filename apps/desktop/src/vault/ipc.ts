@@ -18,7 +18,12 @@ export async function invokeVault(
     | "local_vault_file_read"
     | "local_vault_file_read_manifest"
     | "local_vault_file_finish"
-    | "local_vault_file_remove",
+    | "local_vault_file_remove"
+    | "local_vault_legacy_list"
+    | "local_vault_legacy_read"
+    | "local_vault_legacy_remove"
+    | "local_vault_legacy_quarantine"
+    | "local_vault_quarantine_verify",
   args: Record<string, unknown>,
 ): Promise<unknown> {
   try {

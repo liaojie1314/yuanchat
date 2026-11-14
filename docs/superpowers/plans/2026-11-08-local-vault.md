@@ -294,7 +294,7 @@ features = ["windows-native"]
 
 **Interfaces:** `inspectLegacySources(scope):Promise<LegacySource[]>` 只报告来源类型、记录数和归属状态；`migrateLegacySources(ctx, decisions):Promise<MigrationReport>`；`LegacySource={id:string,kind:"l1"|"e2ee-localStorage"|"api-cache"|"native-outbox",ownership:"verified"|"unclaimed"|"conflict"}`；`decisions:ReadonlyArray<{sourceId:string,action:"import"|"archive"}>`；`MigrationReport={complete:boolean,remainingSourceIds:string[]}`。import 仅接受 verified 或用户明确绑定当前服务器的来源；archive 不使内容进入聊天。元数据不包含原文件名、正文、URL/密钥。
 
-- [ ] **Step 1：建立旧格式夹具和中断断言。** fixtures.ts 用当前 `yuanchat-l1-<userId>` 五个 stores、当前 localStorage identity/session JSON、一个含原名的 native stagedKey、一个旧 API Response 创建最小真实旧源。保留 501 条消息验证迁移不额外 prune，含文本/图片/语音/文件/视频/贴纸、引用、失败 outbox、legacy-unknown E2EE 正文；源只有 userId 时归属必须为 unclaimed。
+- [x] **Step 1：建立旧格式夹具和中断断言。** fixtures.ts 用当前 `yuanchat-l1-<userId>` 五个 stores、当前 localStorage identity/session JSON、一个含原名的 native stagedKey、一个旧 API Response 创建最小真实旧源。保留 501 条消息验证迁移不额外 prune，含文本/图片/语音/文件/视频/贴纸、引用、失败 outbox、legacy-unknown E2EE 正文；源只有 userId 时归属必须为 unclaimed。
 
 ```ts
 it("目标已验证但源清理中断后重入不重生身份", async () => {
@@ -314,18 +314,18 @@ it("目标已验证但源清理中断后重入不重生身份", async () => {
 
 这里的 `seedLegacySources(ctx)` fixture 返回显式 verified 的测试 source；`failMigrationOnce(stage)`、`legacyIdentityExists(source)`、`protectedIdentityBytes(ctx)` 都在本组 fixtures.ts 定义，只改变故障注入点或读测试材料。再参数化在 prepare、target-write、verify、source-delete、file-finish、finalize 中断；损坏 JSON/密钥长度、quota、blocked、源摘要变化时旧源必须保留。
 
-- [ ] **Step 2：实现唯一来源 claim 和旧写者前置。** 新控制库 `yuanchat-vault-migrations-v1`，唯一 key 是源类型+旧库名/key 前缀摘要；短 RW 事务绑定唯一目标 vaultId，跨不同 server 的迁移也争同一 claim。密文目标不可读/claim 冲突时不能转交给另一新 vault。生产 Web SW 提供不含秘密的客户端版本握手；有同 scope 旧版/不响应页面时提示关闭旧标签后重试。没有 SW 的浏览器和原生旧进程靠明确的“已关闭旧版本”迁移前置及源快照变更检测，不能宣称能控制旧代码。
+- [x] **Step 2：实现唯一来源 claim 和旧写者前置。** 新控制库 `yuanchat-vault-migrations-v1`，唯一 key 是源类型+旧库名/key 前缀摘要；短 RW 事务绑定唯一目标 vaultId，跨不同 server 的迁移也争同一 claim。密文目标不可读/claim 冲突时不能转交给另一新 vault。生产 Web SW 提供不含秘密的客户端版本握手；有同 scope 旧版/不响应页面时提示关闭旧标签后重试。没有 SW 的浏览器和原生旧进程靠明确的“已关闭旧版本”迁移前置及源快照变更检测，不能宣称能控制旧代码。
 
 首次迁移在claim成功后创建/验证该目标的首个master，旧L1/localStorage身份/附件此时仍应存在；已有wrapper或系统条目先按固定vaultId恢复，不能因为旧源没删再生成一套。迁移集成fixture补“完全没有vault master但三类旧源齐全”，不用makeTestVault预建好的master绕过真实初始化；断言目标验证前源数量/摘要不变、迁移后字节一致。已有目标密文但key丢失的fixture必须停在unavailable并保留两边数据。
 
-- [ ] **Step 3：实现逐批保护和删除。** 每批最多50个 JSON行或1条媒体，先固定源主键/序列化原始字节摘要，写加密目标及迁移 journal，再用目标解密结果比对原字节和数量；最后旧 IDB 在同一 RW 事务内复查原值未变才删除。localStorage 在同步比较后删除，依赖旧写者已关闭；源变更则中止。新的目标行 CAS 不覆盖已经迁入并使用的身份或棘轮。迁入会话不能设置超过连续已确认 seq 的水位；metadata 中 download records/实际路径/文件名、草稿全部密封，capability 仅保留必要 directory handle 引用。
-- [ ] **Step 4：完整处理坏源和未知旧文件。** 解析不了的原始材料加密存 legacyArchive 并验证，不当空数据重生身份；身份/session 坏源使该账号保持 corrupt。旧原生 outbox 只遍历 canonical 应用私有 outbox 根，拒绝 symlink/逃逸；已知 draft 匹配文件先转新 chunks、原子换指针，才删旧明文。未知归属文件用固定应用隔离 key（keyring/AndroidKeystore）和同一 chunks 格式封存到 quarantine，不绑定当前账号、不删唯一来源、不扫描 downloads。文件清理失败使 report.complete=false，可重试同一 journal，不生成新的副本链。
-- [ ] **Step 5：保护 CacheStorage 后停止旁路。** 删除 SW 的 NetworkFirst API route，保留 app shell/公开 avatars，不在 activate 删除 yuanchat-api-get。页面逐条 `Response.clone().arrayBuffer()` 封存请求URL、status、必要headers、body于加密 legacyArchive；已知归属的缓存也先封存，不覆盖消息投影。用户确认“封存，不导入”后才处理无账号标记的缓存，目标验证后只删除摘要仍一致的源。新旧 SW 控制握手通过后才允许 ready；本组无生产 bootstrap 接线，因此仍不自动触发迁移。
+- [x] **Step 3：实现逐批保护和删除。** 每批最多50个 JSON行或1条媒体，先固定源主键/序列化原始字节摘要，写加密目标及迁移 journal，再用目标解密结果比对原字节和数量；最后旧 IDB 在同一 RW 事务内复查原值未变才删除。localStorage 在同步比较后删除，依赖旧写者已关闭；源变更则中止。新的目标行 CAS 不覆盖已经迁入并使用的身份或棘轮。迁入会话不能设置超过连续已确认 seq 的水位；metadata 中 download records/实际路径/文件名、草稿全部密封，capability 仅保留必要 directory handle 引用。
+- [x] **Step 4：完整处理坏源和未知旧文件。** 解析不了的原始材料加密存 legacyArchive 并验证，不当空数据重生身份；身份/session 坏源使该账号保持 corrupt。旧原生 outbox 只遍历 canonical 应用私有 outbox 根，拒绝 symlink/逃逸；已知 draft 匹配文件先转新 chunks、原子换指针，才删旧明文。未知归属文件用固定应用隔离 key（keyring/AndroidKeystore）和同一 chunks 格式封存到 quarantine，不绑定当前账号、不删唯一来源、不扫描 downloads。文件清理失败使 report.complete=false，可重试同一 journal，不生成新的副本链。
+- [x] **Step 5：保护 CacheStorage 后停止旁路。** 删除 SW 的 NetworkFirst API route，保留 app shell/公开 avatars，不在 activate 删除 yuanchat-api-get。页面逐条 `Response.clone().arrayBuffer()` 封存请求URL、status、必要headers、body于加密 legacyArchive；已知归属的缓存也先封存，不覆盖消息投影。用户确认“封存，不导入”后才处理无账号标记的缓存，目标验证后只删除摘要仍一致的源。新旧 SW 控制握手通过后才允许 ready；本组无生产 bootstrap 接线，因此仍不自动触发迁移。
 
 大于JSON行上限的原始响应/坏材料复用组2分块格式，legacyArchive只存加密manifest；不为满足4MiB限制截断旧字节。旧源清理前对认证manifest和完整重组摘要做比对。迁移控制摘要及原生隔离key是保护恢复材料所需的最小索引，不做全文搜索/浏览器。
 
-- [ ] **Step 6：阻止 HTTP 自动磁盘缓存继续产生旁路。** client.doFetch 的 fetch init 强制 `cache:"no-store"`，保留认证组的 session guard；files.resolveObjectUrl 的私有 GET 同样 no-store，locked/corrupt 不能被 catch 当普通 cache miss 后绕过 VaultGate。MinIO PresignGet 和 PresignGetAttachment 都加签名查询 `response-cache-control=private, no-store`，保留原 Content-Disposition；这也覆盖直接绑定 `<audio>/<video>/<img>` 的私有响应。公开 avatars/封面行为不变。用实际 MinIO GET 检查响应头，不能只断言URL有查询参数。
-- [ ] **Step 7：运行门禁并提交迁移能力。** `LANG=C.UTF-8 pnpm --filter @yuanchat/shared exec vitest run src/vault/__tests__/migration.test.ts src/vault/__tests__/legacySources.test.ts src/__tests__/apiClient.test.ts src/__tests__/mediaCache.test.ts`；`go test ./internal/storage/ -count=1`（server/）；相关原生文件测试、全部相关包 typecheck；`pnpm --filter @yuanchat/web build` 检查 SW 编译。提交 `feat(vault): migrate legacy storage without data loss`。原生/浏览器真实迁移必须等组4完整接线后做，不在旧发送代码仍运行时试迁移。
+- [x] **Step 6：阻止 HTTP 自动磁盘缓存继续产生旁路。** client.doFetch 的 fetch init 强制 `cache:"no-store"`，保留认证组的 session guard；files.resolveObjectUrl 的私有 GET 同样 no-store，locked/corrupt 不能被 catch 当普通 cache miss 后绕过 VaultGate。MinIO PresignGet 和 PresignGetAttachment 都加签名查询 `response-cache-control=private, no-store`，保留原 Content-Disposition；这也覆盖直接绑定 `<audio>/<video>/<img>` 的私有响应。公开 avatars/封面行为不变。用实际 MinIO GET 检查响应头，不能只断言URL有查询参数。
+- [x] **Step 7：运行门禁并提交迁移能力。** `LANG=C.UTF-8 pnpm --filter @yuanchat/shared exec vitest run src/vault/__tests__/migration.test.ts src/vault/__tests__/legacySources.test.ts src/__tests__/apiClient.test.ts src/__tests__/mediaCache.test.ts`；`go test ./internal/storage/ -count=1`（server/）；相关原生文件测试、全部相关包 typecheck；`pnpm --filter @yuanchat/web build` 检查 SW 编译。提交 `feat(vault): migrate legacy storage without data loss`。原生/浏览器真实迁移必须等组4完整接线后做，不在旧发送代码仍运行时试迁移。
 
 ## Task 4：一次性接入完整收发、历史、锁定与 UI
 
@@ -509,3 +509,5 @@ go test -race ./internal/ws/ -count=1
 - 2026-11-08：Task2 预检读取了锁定版本 Tauri 2.11.2 的 IPC 序列化源码，修正分块为512 KiB与Base64，避免Android JSON通道将数组放大越界；同时明确原生初始化记录和跨进程锁，保证重试/丢系统key时不重生master。相关实现和构建尚未开始。
 
 - 2026-11-12：Task 2 原生系统密钥与认证分块整组独立审查通过（Spec/Quality），共享层 109 项、桌面 IPC 25 项、Rust 18 项在当前源码重新通过；shared/desktop 类型、定向 lint、格式及差异检查通过。此前同源码 Android x86_64 编译已成功，本次 Linux 开发包也完成编译并实际启动。主窗权限、系统钥匙丢失不重生和分块认证为已验证内部能力；完整来源 claim 夹具按 Task 3 建立，真实系统服务和三端产品验收仍由 Task 5 完成，明文存储债未关闭。新 Kotlin 的冗余 Elvis 警告在下次必要 Android 构建时消除。
+
+- 2026-11-14：Task 3 完整迁移层通过范围复审（Spec compliant / Quality Approved）。来源认领、首次 master、501 行不裁剪、旧响应完整封存、原生隔离与七中断点已覆盖；修复大档案跨登出保留及锁定/退休与源清理协调。修复波 shared 191、desktop 29、Chromium 7、原独立探针 4 项通过；Rust 25 项及真实 MinIO 为本层未变更部分的既有结果。此提交只交付内部能力，没有生产 bootstrap 和真实账号迁移，Task 4/5 保持未完成。报告与复审见 `../research/2026-11-14-vault-migration-{report,rereview}.md`。

@@ -262,6 +262,9 @@ fn desktop_material(
     })
 }
 
+#[path = "local_vault/legacy.rs"]
+mod legacy;
+
 #[path = "local_vault/files.rs"]
 mod files;
 use files::Store;
@@ -485,4 +488,95 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+/// 旧来源命令仅接受框架提供的主窗口与应用根，不接收任意目录。
+async fn legacy_request<T: Send + 'static>(
+    window: tauri::WebviewWindow,
+    work: impl FnOnce(PathBuf) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    use tauri::Manager;
+    ensure_main(window.label())?;
+    let root = window
+        .app_handle()
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| UNAVAILABLE)?;
+    tauri::async_runtime::spawn_blocking(move || work(root))
+        .await
+        .map_err(|_| UNAVAILABLE)?
+}
+
+/// 仅枚举旧 outbox 平铺文件，一页最多五十条，不扫描下载目录。
+#[tauri::command]
+pub async fn local_vault_legacy_list(
+    window: tauri::WebviewWindow,
+    after: Option<String>,
+) -> Result<legacy::LegacyPage> {
+    legacy_request(window, move |root| legacy::list(&root, after.as_deref())).await
+}
+/// 以有界 Base64 读取旧副本；非法路径、符号链接或文件长度变化均拒绝。
+#[tauri::command]
+pub async fn local_vault_legacy_read(
+    window: tauri::WebviewWindow,
+    file: serde_json::Value,
+    offset: u64,
+) -> Result<String> {
+    let file: legacy::LegacyFile = serde_json::from_value(file).map_err(|_| CORRUPT)?;
+    legacy_request(window, move |root| legacy::read(&root, &file, offset)).await
+}
+/// 重新核对完整源摘要，只有仍为同一旧文件才删除；清理失败可重试。
+#[tauri::command]
+pub async fn local_vault_legacy_remove(
+    window: tauri::WebviewWindow,
+    file: serde_json::Value,
+) -> Result<bool> {
+    let file: legacy::LegacyFile = serde_json::from_value(file).map_err(|_| CORRUPT)?;
+    legacy_request(window, move |root| legacy::remove(&root, &file)).await
+}
+/// 未知文件用固定应用系统钥匙加密隔离，原名只进入认证封存记录；不绑定登录账号。
+#[tauri::command]
+pub async fn local_vault_legacy_quarantine(
+    window: tauri::WebviewWindow,
+    file: serde_json::Value,
+) -> Result<bool> {
+    use tauri::Manager;
+    let file: legacy::LegacyFile = serde_json::from_value(file).map_err(|_| CORRUPT)?;
+    let app = window.app_handle().clone();
+    legacy_request(window, move |root| {
+        let vault = legacy::quarantine_ref();
+        let material = create_with(&root, &vault, |old| {
+            platform_material(&app, &vault, old, true)
+        })?;
+        legacy::quarantine(&root, &file, &material)
+    })
+    .await
+}
+
+/// 只解锁既有应用隔离钥匙并重验全部块，源已清理也不能跳过密文验证。
+#[tauri::command]
+pub async fn local_vault_quarantine_verify(
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<bool> {
+    use tauri::Manager;
+    let app = window.app_handle().clone();
+    legacy_request(window, move |root| {
+        let vault = legacy::quarantine_ref();
+        let store = Store::open(&root, &vault)?;
+        let record = initialization(&store, &vault)?.ok_or(UNAVAILABLE)?;
+        drop(store);
+        let master = unlock_with(&root, &vault, &record.wrapper, |old| {
+            platform_material(&app, &vault, Some(old), false)
+        })?;
+        legacy::verify_quarantine(
+            &root,
+            &id,
+            &Created {
+                master,
+                wrapper: record.wrapper,
+            },
+        )
+    })
+    .await
 }

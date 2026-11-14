@@ -31,7 +31,7 @@ pub(super) struct Directory {
 }
 
 impl Directory {
-    fn root(path: &Path) -> Result<Arc<Self>> {
+    pub(super) fn root(path: &Path) -> Result<Arc<Self>> {
         // 根目录来自 Tauri 的应用目录解析器，不接受 WebView 传入路径。
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
@@ -93,7 +93,12 @@ impl Directory {
         std::ffi::CString::new(name).map_err(|_| CORRUPT)
     }
 
-    fn child(self: &Arc<Self>, name: &str, create: bool, exclusive: bool) -> Result<Arc<Self>> {
+    pub(super) fn child(
+        self: &Arc<Self>,
+        name: &str,
+        create: bool,
+        exclusive: bool,
+    ) -> Result<Arc<Self>> {
         let component = Self::name(name)?;
         let path = self.path.join(name);
         #[cfg(unix)]
@@ -165,7 +170,7 @@ impl Directory {
         }
     }
 
-    fn file(&self, name: &str, create: bool, exclusive: bool) -> Result<File> {
+    pub(super) fn file(&self, name: &str, create: bool, exclusive: bool) -> Result<File> {
         let component = Self::name(name)?;
         #[cfg(unix)]
         let file = {
@@ -420,7 +425,7 @@ impl Directory {
         Ok(names)
     }
 
-    fn unlink(&self, name: &str, directory: bool) -> Result<()> {
+    pub(super) fn unlink(&self, name: &str, directory: bool) -> Result<()> {
         let component = Self::name(name)?;
         #[cfg(unix)]
         {
@@ -472,9 +477,12 @@ impl Store {
                 UNAVAILABLE
             }
         })?;
-        let directory = root
-            .child("vault-files", true, false)?
-            .child(&digest, true, false)?;
+        let directory = if legacy::is_quarantine(vault) {
+            root.child("quarantine", true, false)?
+        } else {
+            root.child("vault-files", true, false)?
+                .child(&digest, true, false)?
+        };
         Ok(Self {
             _lock: lock,
             meta,

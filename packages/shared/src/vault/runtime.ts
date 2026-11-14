@@ -33,6 +33,7 @@ export interface VaultHandle {
   master: Uint8Array;
   queue: Promise<void>;
   isCurrent: () => boolean;
+  publishMigrationPhase: (phase: "ready" | "corrupt") => void;
 }
 /** UI 只读取不含主密钥的状态快照。 */
 export interface VaultSnapshot {
@@ -173,6 +174,36 @@ async function initialize(
   }
 }
 
+/** 迁移先固定目标标识；此步不创建主密钥，也不读取或删除任何旧来源。 */
+export async function prepareVaultRef(scope: VaultScope): Promise<VaultRef> {
+  const candidate = { ...scope, vaultId: createVaultId() };
+  const db = await openVaultDb(candidate);
+  try {
+    return (await prepareControl(db, candidate)).ref;
+  } finally {
+    db.close();
+  }
+}
+
+/** 迁移完成才发布 ready；坏来源保留当前材料并阻止常规业务水合。 */
+export async function publishVaultMigrationResult(
+  ctx: VaultContext,
+  phase: "ready" | "corrupt",
+): Promise<void> {
+  const handle = getVaultHandle(ctx);
+  const proof = await readAuthenticatedLifecycle(handle);
+  if (phase === "ready" && proof.lifecycle.phase !== "ready") {
+    await transitionVaultLifecycle(
+      handle,
+      { ...proof.lifecycle, phase: "ready" },
+      false,
+      undefined,
+      proof.row,
+    );
+  }
+  handle.publishMigrationPhase(phase);
+}
+
 /** 创建资源独立的运行时；默认实例和各窗口实例使用相同实现与 IDB 协议。 */
 export function createVaultRuntime() {
   let epoch = 0;
@@ -214,6 +245,14 @@ export function createVaultRuntime() {
       master,
       queue: Promise.resolve(),
       isCurrent: () => epoch === generation,
+      publishMigrationPhase: (phase) => {
+        if (epoch !== generation || handle?.context !== context) throw new VaultError("stale");
+        snapshot = {
+          phase,
+          context,
+          ...(phase === "corrupt" ? { error: "corrupt" as const } : {}),
+        };
+      },
     };
     handles.set(context, next);
     return next;
@@ -304,16 +343,22 @@ export function createVaultRuntime() {
         )
           throw new VaultError("stale");
         lifecycle = proof.lifecycle;
-        if (lifecycle.activeSessionId !== sessionId) {
+        if (
+          lifecycle.activeSessionId !== sessionId ||
+          (options.phase === "migrating" && lifecycle.phase !== "migrating")
+        ) {
           lifecycle = {
             ...lifecycle,
+            ...(options.phase === "migrating" ? { phase: "migrating" as const } : {}),
             activeSessionId: sessionId,
             projectionEpoch: lifecycle.projectionEpoch + 1,
           };
           await transitionVaultLifecycle(
             opening,
             lifecycle,
-            proof.lifecycle.phase === "ready" && proof.lifecycle.activeSessionId !== "",
+            options.phase !== "migrating" &&
+              proof.lifecycle.phase === "ready" &&
+              proof.lifecycle.activeSessionId !== "",
             undefined,
             proof.row,
           );

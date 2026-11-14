@@ -11,6 +11,11 @@
     "allow-local-vault-file-read",
     "allow-local-vault-file-read-manifest",
     "allow-local-vault-file-finish",
-    "allow-local-vault-file-remove"
+    "allow-local-vault-file-remove",
+    "allow-local-vault-legacy-list",
+    "allow-local-vault-legacy-read",
+    "allow-local-vault-legacy-remove",
+    "allow-local-vault-legacy-quarantine",
+    "allow-local-vault-quarantine-verify"
   ]
 }

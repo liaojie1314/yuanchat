@@ -44,6 +44,8 @@ time = ">=0.3.35, <0.3.37"
 base64 = "0.22"
 rand = "0.8"
 sha2 = "0.10"
+# 隔离旧文件复用已锁定的 AES-GCM/HKDF 实现，与共享层封套兼容。
+ring = "=0.17.14"
 fs2 = "0.4"
 
 [target.'cfg(unix)'.dependencies]

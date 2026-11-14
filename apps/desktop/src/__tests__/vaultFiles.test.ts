@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toBase64 } from "@yuanchat/shared";
 import { nativeVaultFiles } from "../vault/files";
@@ -67,5 +68,103 @@ describe("原生密文分块 IPC", () => {
       code: "unavailable",
     });
     expect(ipc.invoke).not.toHaveBeenCalled();
+  });
+});
+
+// 旧明文源接口不接受任意目录，隔离操作不携带当前账号或保险库引用。
+describe("旧 outbox 迁移 IPC", () => {
+  it.each(["lock", "retire"] as const)(
+    "删除 guard 等待期间 %s 后不会派发原生删除",
+    async (operation) => {
+      const { nativeLegacyFiles } = await import("../vault/files");
+      const { legacyDigest } = await import("@yuanchat/shared/vault/legacySources");
+      const { withVaultWrite, vaultDeletionGuard } =
+        await import("../../../../packages/shared/src/vault/writer");
+      const { makeTestRuntime, makeTestVault, resetTestStorage, deferred } =
+        await import("../../../../packages/shared/src/vault/__tests__/fixtures");
+      resetTestStorage();
+      try {
+        const runtime = makeTestRuntime();
+        const ctx = await makeTestVault({ runtime });
+        const checked = deferred();
+        const resume = deferred();
+        const file = { id: legacyDigest("draft"), name: "draft", bytes: 2, sha256: "a".repeat(64) };
+        const removal = withVaultWrite(ctx, (lease) => {
+          const guard = vaultDeletionGuard(lease);
+          return nativeLegacyFiles.remove(file, {
+            check: async () => {
+              await guard.check();
+              checked.resolve();
+              await resume.promise;
+            },
+            assertCurrent: guard.assertCurrent,
+          });
+        });
+        const rejection = expect(removal).rejects.toMatchObject({ code: "stale" });
+        await checked.promise;
+        if (operation === "lock") await runtime.lockVault();
+        else await runtime.endVaultSession(ctx);
+        resume.resolve();
+        await rejection;
+        expect(ipc.invoke).not.toHaveBeenCalled();
+      } finally {
+        resetTestStorage();
+      }
+    },
+  );
+
+  it("只以受限文件描述读取、条件删除和应用级隔离，单次小于 1 MiB", async () => {
+    const { nativeLegacyFiles } = await import("../vault/files");
+    const { legacyDigest } = await import("@yuanchat/shared/vault/legacySources");
+    const file = {
+      id: legacyDigest("draft-报告.txt"),
+      name: "draft-报告.txt",
+      bytes: 512 * 1024,
+      sha256: "a".repeat(64),
+    };
+    ipc.invoke.mockResolvedValueOnce({ files: [file], next: null });
+    expect(await nativeLegacyFiles.list()).toEqual({ files: [file], next: null });
+    ipc.invoke.mockResolvedValueOnce(toBase64(new Uint8Array(512 * 1024)));
+    expect((await nativeLegacyFiles.read(file, 0)).length).toBe(512 * 1024);
+    ipc.invoke.mockResolvedValueOnce(false);
+    expect(
+      await nativeLegacyFiles.remove(file, {
+        check: async () => undefined,
+        assertCurrent: () => undefined,
+      }),
+    ).toBe(false);
+    ipc.invoke.mockResolvedValueOnce(true);
+    expect(await nativeLegacyFiles.quarantine(file)).toBe(true);
+    ipc.invoke.mockResolvedValueOnce(true);
+    await nativeLegacyFiles.verifyQuarantine(file.id);
+    expect(ipc.invoke.mock.calls.map((args) => args[0])).toEqual([
+      "local_vault_legacy_list",
+      "local_vault_legacy_read",
+      "local_vault_legacy_remove",
+      "local_vault_legacy_quarantine",
+      "local_vault_quarantine_verify",
+    ]);
+    expect(ipc.invoke.mock.calls[3][1]).toEqual({ file });
+    expect(ipc.invoke.mock.calls[4][1]).toEqual({ id: file.id });
+    expect(
+      new TextEncoder().encode(JSON.stringify(toBase64(new Uint8Array(512 * 1024)))).length + 4096,
+    ).toBeLessThan(1024 * 1024);
+  });
+  it("拒绝越界文件、伪造摘要标识、非法页和辅助窗", async () => {
+    const { nativeLegacyFiles } = await import("../vault/files");
+    const { legacyDigest } = await import("@yuanchat/shared/vault/legacySources");
+    const file = { id: legacyDigest("safe"), name: "safe", bytes: 2, sha256: "a".repeat(64) };
+    await expect(nativeLegacyFiles.read({ ...file, name: "../outside" }, 0)).rejects.toMatchObject({
+      code: "corrupt",
+    });
+    await expect(nativeLegacyFiles.read(file, 3)).rejects.toMatchObject({ code: "corrupt" });
+    await expect(nativeLegacyFiles.verifyQuarantine("../outside")).rejects.toMatchObject({
+      code: "corrupt",
+    });
+    expect(ipc.invoke).not.toHaveBeenCalled();
+    ipc.invoke.mockResolvedValueOnce({ files: [file, file], next: null });
+    await expect(nativeLegacyFiles.list()).rejects.toMatchObject({ code: "corrupt" });
+    ipc.label = "search";
+    await expect(nativeLegacyFiles.quarantine(file)).rejects.toMatchObject({ code: "unavailable" });
   });
 });

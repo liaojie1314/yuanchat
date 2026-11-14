@@ -6,7 +6,7 @@
  * 后者必须照旧解析信封并抛 ApiError —— 两条一起才能证明 204 短路没有把错误响应吞掉。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { ApiError, apiGet, apiPost, setTokenProvider } from "../api/client";
+import { ApiError, apiGet, apiPost, request, setTokenProvider } from "../api/client";
 import { deleteFriend, unblockUser } from "../api/contacts";
 import { setRefreshHandler } from "../api/tokenManager";
 
@@ -56,6 +56,12 @@ function mockEnvelopeOnce(status: number, body: unknown) {
 
 describe("doFetch 的 204 处理", () => {
   beforeEach(() => vi.unstubAllGlobals());
+
+  it("认证请求强制禁用 HTTP 磁盘缓存，调用方不能改回 force-cache", async () => {
+    mockEnvelopeOnce(200, { code: 0, data: { id: "u1" } });
+    await request("/api/v1/users/me", { method: "GET", cache: "force-cache" });
+    expect(vi.mocked(fetch).mock.lastCall?.[1]?.cache).toBe("no-store");
+  });
 
   it("204 空响应体返回 undefined 而不抛错", async () => {
     mockNoContentOnce();

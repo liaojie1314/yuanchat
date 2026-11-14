@@ -41,6 +41,12 @@ const publicIndexes: Record<SensitiveStore, readonly string[]> = {
 };
 /** 认证生命周期的固定地址，不允许普通业务覆盖。 */
 export const LIFECYCLE_ADDRESS: RowAddress = { store: "meta", key: "lifecycle", index: {} };
+/** 认证的内容清理水位，让未完成迁移区分正常退休与无故丢失的目标。 */
+export const CONTENT_CLEAR_ADDRESS: RowAddress = {
+  store: "legacyArchive",
+  key: "content-cleared",
+  index: {},
+};
 
 /** 影响会话隔离与内容清理的认证状态。 */
 export interface VaultLifecycle {

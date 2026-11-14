@@ -4,6 +4,7 @@ import { assertVaultRef } from "./codec";
 import { LIFECYCLE_ADDRESS, storageError } from "./db";
 import { assertVaultCurrent, getVaultHandle } from "./runtime";
 import { readVaultRow } from "./writer";
+import { idbVaultFiles } from "./idbFiles";
 import {
   VaultError,
   type ChunkManifest,
@@ -27,8 +28,7 @@ export function setVaultFileStorage(value: VaultFileStorage | null): void {
 
 /** 仅用于保险库内部清理捕获的文件代次，不向 UI 暴露任意文件访问。 */
 export function getVaultFileStorage(): VaultFileStorage {
-  if (!storage) throw new VaultError("unavailable");
-  return storage;
+  return storage ?? idbVaultFiles;
 }
 
 /** 快照文件身份，避免调用方在异步写入期间换掉删除目标。 */

@@ -510,6 +510,32 @@ GC 保留全部已登记的 `app_releases.object_key`，包括草稿和回滚包
   目录卡显示名称和授权状态；搜索组合存 `shortcutStore`，校验保留键，
   忽略 IME 组合输入与长按重复事件，结果列表 Enter 选字不触发导航。
 
+### 7.4 本地保护与迁移基础（尚未接入生产启动）
+
+截至 2026-11-14，`packages/shared/src/vault/` 已具备按规范化服务器作用域和账号隔离的
+认证存储、单一 IDB lease/fence 写入、Web 独立本地口令包装、原生系统钥匙及认证分块。
+传输身份、棘轮和本地主密钥互相独立；原生主密钥入口只允许主窗口。现有聊天收发仍待
+完整切换，不能把基础层完成解释成已消除产品中的本地明文。
+
+迁移控制库唯一认领旧物理来源；先固定目标标识并认领，再初始化首个 master。
+目标写入和 journal 原子提交，认证读回后，在当前租约及生命周期仍有效时比较旧源并删除。
+只有 userId 的旧来源需要明确绑定服务器，未知 API 响应只封存；原生未知 outbox 文件使用
+独立应用钥匙隔离，不进入账号聊天，也不扫描 downloads。旧元数据中的路径、文件名及
+URL 全部密封，必要目录句柄单独保存为 capability。
+
+普通退休只保留已认证档案和未完成恢复材料引用的 chunks，清理事务复查行数与密文摘要。
+认证的内容清理水位和 journal epoch 区分合法清内容与迁移中断；已经派发的系统原子删除
+依靠保留材料恢复一致性，不能撤销。保留材料不得被普通聊天或媒体查询当成活跃数据。
+
+Web Service Worker 已移除 GET API 的 NetworkFirst 路由，保留 app shell 和公开头像；
+activate 不直接删除旧 API CacheStorage。页面版本握手及逐响应认证封存由后续启动入口
+调用。认证 fetch 和私有媒体 GET 使用 no-store，MinIO 两类预签名下载均签入
+`response-cache-control=private, no-store`，保留附件文件名头。
+
+迁移层已通过范围复审及定向回归；生产 VaultGate、原子业务收发、真实系统服务和三端
+保数据升级仍待验收。详见 [本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)
+与 [迁移层复审](superpowers/research/2026-11-14-vault-migration-rereview.md)。
+
 ---
 
 > **下一步**：[CHAT_API.md](./CHAT_API.md) — 聊天 REST API 与 WebSocket 协议

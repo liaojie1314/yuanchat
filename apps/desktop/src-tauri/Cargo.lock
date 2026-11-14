@@ -6736,6 +6736,7 @@ dependencies = [
  "libc",
  "log",
  "rand 0.8.6",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

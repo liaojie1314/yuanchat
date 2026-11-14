@@ -69,7 +69,8 @@ async function doFetch<T>(path: string, init: RequestInit, token: string | null)
     headers.Authorization = "Bearer " + token;
   }
 
-  const res = await fetch(API_BASE + path, { ...init, headers });
+  // 认证响应不能继续绕过保险库落入浏览器 HTTP 磁盘缓存。
+  const res = await fetch(API_BASE + path, { ...init, headers, cache: "no-store" });
   if (res.status >= 500) {
     captureException(
       new Error("HTTP " + String(res.status) + " " + String(init.method) + " " + path),
