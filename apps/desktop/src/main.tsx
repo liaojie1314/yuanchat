@@ -13,6 +13,7 @@ import { BrowserRouter } from "react-router-dom";
 import "@yuanchat/design-system/i18n";
 import "@yuanchat/design-system/global.css";
 import { useThemeStore, initSentry, restoreSafeAreaTop } from "@yuanchat/shared";
+import { platform } from "@tauri-apps/plugin-os";
 import App from "./App";
 
 // 初始化 M3 主题（在 React 渲染前，避免首屏闪烁）
@@ -32,6 +33,11 @@ initSentry({
 // 监听来自注册窗口的登录成功事件
 // 桌面端注册在独立窗口中完成，完成后 emit "auth-success" 事件
 if ("__TAURI_INTERNALS__" in window) {
+  const os = platform();
+  if (os !== "android" && os !== "ios") {
+    // 在冒泡末端仅取消 WebView 默认菜单，保留消息菜单传播和键盘编辑行为。
+    document.addEventListener("contextmenu", (event) => event.preventDefault());
+  }
   import("@tauri-apps/api/event").then(({ listen }) => {
     void listen("auth-success", () => {
       // 注册成功后，主窗口跳转到聊天页
