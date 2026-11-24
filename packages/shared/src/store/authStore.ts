@@ -25,7 +25,7 @@
  */
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { apiGet, apiPost, setTokenProvider } from "../api/client";
+import { ApiError, apiGet, apiPost, setTokenProvider } from "../api/client";
 import { setRefreshHandler } from "../api/tokenManager";
 import { sendRegisterCode } from "../api/auth";
 import { updateMyProfile } from "../api/users";
@@ -396,17 +396,33 @@ setRefreshHandler({
         refresh_token: refreshToken,
       });
       if (!ownsSession(sessionId)) return null;
+      // 只接受完整的新凭据；坏成功信封不能把仍有效的本地会话写成 undefined 或 NaN。
+      if (
+        !data ||
+        typeof data.access_token !== "string" ||
+        data.access_token.trim().length === 0 ||
+        typeof data.refresh_token !== "string" ||
+        data.refresh_token.trim().length === 0 ||
+        typeof data.expires_in !== "number" ||
+        !Number.isFinite(data.expires_in) ||
+        data.expires_in <= 0
+      )
+        return null;
+      const expiresAt = expiryOf(data.expires_in);
+      if (!Number.isFinite(expiresAt)) return null;
       useAuthStore.setState({
         // 旧会话首次刷新时固化原 access 身份，已建立的连接不会因换 token 失去归属。
         sessionId,
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
-        expiresAt: expiryOf(data.expires_in),
+        expiresAt,
       });
       return data.access_token;
-    } catch {
-      // refresh 也失效：清登录态，路由守卫自动回登录页
-      useAuthStore.getState().clearSession(sessionId);
+    } catch (error) {
+      // 只有明确认证拒绝才清原会话；离线、服务异常与坏响应保留凭据供原重试链恢复。
+      if (error instanceof ApiError && (error.code === 401 || error.code === 40301)) {
+        useAuthStore.getState().clearSession(sessionId);
+      }
       return null;
     }
   },

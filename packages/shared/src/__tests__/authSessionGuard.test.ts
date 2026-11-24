@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../api/client";
 import type { RefreshHandler } from "../api/tokenManager";
 
 const api = vi.hoisted(() => ({
@@ -8,7 +9,11 @@ const api = vi.hoisted(() => ({
   refreshHandlers: [] as RefreshHandler[],
 }));
 
-vi.mock("../api/client", () => ({ apiPost: api.post, apiGet: api.get, setTokenProvider: vi.fn() }));
+vi.mock("../api/client", async (importOriginal) => {
+  // 保留真实 ApiError，让刷新拒绝走与生产一致的认证错误判定。
+  const real = await importOriginal<typeof import("../api/client")>();
+  return { ...real, apiPost: api.post, apiGet: api.get, setTokenProvider: vi.fn() };
+});
 vi.mock("../api/tokenManager", () => ({
   setRefreshHandler: (handler: RefreshHandler) => api.refreshHandlers.push(handler),
 }));
@@ -237,7 +242,7 @@ describe("auth session ownership across windows", () => {
       await main.store.getState().loginWithPassword("new-user", "fixture-password");
       const persisted = data.get(key);
       if (result === "resolve") waiting.resolve(loginResponse("old-user"));
-      else waiting.reject(new Error("expired"));
+      else waiting.reject(new ApiError(401, "expired"));
       expect(await refreshing).toBeNull();
       expect(data.get(key)).toBe(persisted);
       expect(old.store.getState().user?.id).toBe("old-user");
