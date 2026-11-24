@@ -99,7 +99,7 @@ func TestProfileUpdatePreservesAuthenticationState(t *testing.T) {
 		t.Fatal(err)
 	}
 	user.Nickname = "updated nickname"
-	if err := repo.Update(context.Background(), user); err != nil {
+	if err := repo.Update(context.Background(), user, []string{"nickname"}); err != nil {
 		t.Fatal(err)
 	}
 	var stored model.User
@@ -115,7 +115,17 @@ func TestProfileUpdatePreservesAuthenticationState(t *testing.T) {
 	if err := db.Delete(&stored).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Update(context.Background(), user); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := repo.Update(context.Background(), user, []string{"nickname"}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("已删除账号不能被资料写入复活: %v", err)
+	}
+}
+
+// TestProfileUpdateRejectsPrivateFields 无数据库也验证资料写入白名单，不能选择凭据或空列集。
+func TestProfileUpdateRejectsPrivateFields(t *testing.T) {
+	repo := NewUserRepository(nil)
+	for _, fields := range [][]string{nil, {"password_hash"}, {"nickname", "token_version"}, {"role"}} {
+		if err := repo.Update(context.Background(), &model.User{}, fields); err == nil {
+			t.Fatalf("资料列应被拒绝：%v", fields)
+		}
 	}
 }

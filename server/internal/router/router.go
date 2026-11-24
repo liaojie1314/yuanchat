@@ -62,6 +62,16 @@ func Setup(
 	sidGen := shortid.NewGenerator(db)
 
 	userSvc := service.NewUserService(userRepo, jwtGen, sidGen, rdb, logger)
+	userSvc.SetProfileNotifier(func(ids []uuid.UUID, user *model.User) {
+		frame, err := ws.Encode(ws.TypeUserProfileUpdated, ws.UserProfileUpdatedPayload{
+			ID: user.ID, Nickname: user.Nickname, AvatarURL: user.AvatarURL,
+		})
+		if err != nil {
+			logger.Warn("encode profile update failed", zap.Error(err))
+			return
+		}
+		hub.SendToUsers(ids, frame)
+	})
 	authSvc := service.NewAuthService(userRepo, repository.NewVerificationCodeRepository(db), rdb, sender, jwtGen, logger, hub.DisconnectUserBeforeVersion)
 	msgSvc := service.NewMessageService(msgRepo, convRepo, userRepo, reactionRepo, blocklistRepo, logger)
 	convSvc := service.NewConversationService(convRepo, msgRepo, contactRepo, userRepo, logger)

@@ -300,9 +300,11 @@ type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
+// UpdateProfileRequest 保留未提供字段，空头像字符串明确请求清除已有图片。
 type UpdateProfileRequest struct {
-	Nickname  *string `json:"nickname" binding:"omitempty,min=1,max=50"`
-	AvatarURL *string `json:"avatar_url" binding:"omitempty,url"`
+	Nickname *string `json:"nickname" binding:"omitempty,min=1,max=50"`
+	// 指针非 nil 时 omitempty 不跳过空字符串，清除头像必须显式允许空值。
+	AvatarURL *string `json:"avatar_url" binding:"omitempty,eq=|url"`
 	Bio       *string `json:"bio" binding:"omitempty,max=500"`
 	Gender    *int16  `json:"gender" binding:"omitempty,oneof=0 1 2"`
 

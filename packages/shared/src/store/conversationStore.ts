@@ -21,6 +21,8 @@
 import { create } from "zustand";
 import { fetchConversations } from "../api/chat";
 import { chatSocket } from "../ws/chatSocket";
+import { useAuthStore } from "./authStore";
+import { useContactStore } from "./contactStore";
 import {
   persistConversationList,
   hydrateConversationList,
@@ -161,20 +163,39 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
   loading: false,
 
   loadConversations: async () => {
+    const auth = useAuthStore.getState();
+    const sessionId = auth.sessionId ?? auth.accessToken;
     set({ loading: true });
     // 冷启动先渲染本地：断网时这是用户唯一能看到的内容
     if (get().conversations.length === 0) {
       const local = await hydrateConversationList();
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
       if (local.length > 0) set({ conversations: local });
     }
     try {
-      const conversations = await fetchConversations();
+      const before = useContactStore.getState().profiles;
+      const fetched = await fetchConversations();
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
+      // 单聊列表也能恢复漏掉的资料推送；请求途中更新的头像与昵称保留。
+      useContactStore.getState().mergeProfiles(
+        fetched.flatMap((c) =>
+          c.type === "private" && c.peerId
+            ? [{ id: c.peerId, nickname: c.name, avatarUrl: c.avatarUrl }]
+            : [],
+        ),
+        before,
+      );
+      const profiles = useContactStore.getState().profiles;
+      const conversations = fetched.map((c) => {
+        const profile = c.type === "private" && c.peerId ? profiles[c.peerId] : undefined;
+        return profile ? { ...c, name: profile.nickname, avatarUrl: profile.avatarUrl } : c;
+      });
       set({ conversations, loading: false });
       // 整表替换 + 清僵尸会话（含其本地消息与 blob）
       void persistConversationList(conversations);
     } catch {
       // 失败时刻意保留已水合的本地列表，只关掉 loading
-      set({ loading: false });
+      if (useAuthStore.getState().isCurrentSession(sessionId)) set({ loading: false });
     }
   },
 

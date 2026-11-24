@@ -142,12 +142,16 @@ interface AuthState {
   sessionFromTokens: (tokens: TokenPair) => Promise<void>;
   /** 更新我的资料并同步本地 user（设置页保存用） */
   updateProfile: (patch: ProfilePatch) => Promise<void>;
+  /** 本人其他设备推送的公开资料仅更新同一用户，不改凭据与私有字段。 */
+  applyProfile: (profile: Pick<User, "id" | "nickname" | "avatarUrl">) => void;
   /** 判断异步动作是否仍属于当前有效会话；共享登录已变更时结束旧承载。 */
   isCurrentSession: (expectedSessionId?: string | null) => boolean;
 }
 
 // 退役只属于当前 JS 上下文，不能持久化或把另一窗口的新凭据载入旧聊天数据。
 let retired = false;
+// 公开资料更新单独计数，签名等保存响应不能误拦并行的头像保存。
+let profileRevision = 0;
 let retirementHandler = () => {
   if (typeof window !== "undefined") window.location.reload();
 };
@@ -214,6 +218,12 @@ export const useAuthStore = create<AuthState>()(
       isAuthenticated: false,
       isCurrentSession: (expectedSessionId = sessionIdentity(get())) =>
         ownsSession(expectedSessionId),
+
+      applyProfile: (profile) => {
+        if (!ownsSession(sessionIdentity(get())) || get().user?.id !== profile.id) return;
+        profileRevision++;
+        set((s) => ({ user: s.user ? { ...s.user, ...profile } : null }));
+      },
 
       /**
        * 账号 + 密码登录
@@ -341,14 +351,16 @@ export const useAuthStore = create<AuthState>()(
       /** 更新我的资料并同步本地 user（设置页保存用） */
       updateProfile: async (patch) => {
         const sessionId = sessionIdentity(get());
+        const revision = profileRevision;
         const updated = await updateMyProfile(patch);
         if (!ownsSession(sessionId)) return;
+        // 请求途中收到的公开资料优先，迟到回包仍可补齐本次保存的其他字段。
         set((s) => ({
           user: s.user
             ? {
                 ...s.user,
-                nickname: updated.nickname,
-                avatarUrl: updated.avatarUrl,
+                nickname: profileRevision === revision ? updated.nickname : s.user.nickname,
+                avatarUrl: profileRevision === revision ? updated.avatarUrl : s.user.avatarUrl,
                 bio: updated.bio,
                 gender: updated.gender,
                 statusEmoji: updated.statusEmoji,

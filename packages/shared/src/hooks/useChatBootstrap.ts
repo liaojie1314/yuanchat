@@ -177,6 +177,7 @@ function wireSocket() {
         isSelf,
         senderName: p.sender_nickname,
         senderId: p.sender_id,
+        senderAvatarUrl: p.sender_avatar_url,
         text: kind === "text" || kind === "system" ? p.content.text : undefined,
         image: isImage
           ? { key: p.content.key, width: p.content.width ?? 0, height: p.content.height ?? 0 }
@@ -347,6 +348,13 @@ function wireSocket() {
           p.count,
           p.user_id === selfId ? p.reacted : undefined,
         );
+    },
+
+    "user.profile_updated": (p) => {
+      if (!useAuthStore.getState().isCurrentSession()) return;
+      const profile = { id: p.id, nickname: p.nickname, avatarUrl: p.avatar_url };
+      useAuthStore.getState().applyProfile(profile);
+      useContactStore.getState().applyProfile(profile);
     },
 
     "contact.request": (p) => {

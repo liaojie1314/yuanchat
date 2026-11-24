@@ -11,14 +11,13 @@
  * - 信息卡：签名 / 性别 / 元聊号行
  * - 危险区卡片：加入黑名单 / 删除好友（error 色、二次确认）
  *
- * 挂载 / friend.id 变化时拉取 `fetchPublicProfile` 补全签名、性别等资料；
+ * 挂载 / friend.id 变化时拉取公开资料，补全签名、性别并刷新头像投影；
  * mock 模式跳过请求，失败时显示小字提示但不阻塞已有信息。
  */
 import { useEffect, useState } from "react";
 import { ArrowLeft, Ban, Check, Copy, MessageSquare, Phone, UserRoundX, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
-  fetchPublicProfile,
   isMockEnabled,
   showToast,
   useBlocklistStore,
@@ -59,6 +58,8 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
   const deleteFriend = useContactStore((s) => s.deleteFriend);
   const block = useBlocklistStore((s) => s.block);
   const online = usePresenceStore((s) => s.onlineIds.includes(friend.id));
+  const updated = useContactStore((s) => s.profiles[friend.id]);
+  const currentFriend = updated ? { ...friend, ...updated } : friend;
   // 通话按会话定址：好友尚无单聊会话（同意申请前的历史数据）时按钮置灰
   const convId = friend.conversationId ? friend.conversationId : "";
 
@@ -68,7 +69,9 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
     let alive = true;
     setProfile(null);
     setFailed(false);
-    void fetchPublicProfile(friend.id)
+    void useContactStore
+      .getState()
+      .loadProfile(friend.id)
       .then((p) => {
         if (alive) setProfile(p);
       })
@@ -82,7 +85,7 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
 
   const gender = profile?.gender;
   const genderKey = gender === 1 || gender === 2 ? GENDER_KEY[gender] : null;
-  const bannerColor = getAvatarColor(friend.nickname);
+  const bannerColor = getAvatarColor(currentFriend.nickname);
   const bannerBackground = `linear-gradient(135deg, ${bannerColor}cc 0%, ${bannerColor}4d 100%)`;
   const safeTop = "var(--safe-area-top, env(safe-area-inset-top, 0px))";
   const bannerSize = isMobile ? `100% calc(8rem + ${safeTop})` : undefined;
@@ -155,8 +158,8 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
         <div className="z-10 -mt-11 flex shrink-0 justify-center">
           <span className="border-surface inline-flex rounded-full border-4">
             <Avatar
-              name={friend.nickname}
-              src={friend.avatarUrl}
+              name={currentFriend.nickname}
+              src={currentFriend.avatarUrl}
               size="xl"
               presence={online ? "online" : "offline"}
             />
@@ -164,7 +167,9 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
         </div>
 
         <div className="flex flex-1 flex-col items-center px-6 pt-3 pb-6">
-          <h2 className="text-headline-sm text-on-surface font-semibold">{friend.nickname}</h2>
+          <h2 className="text-headline-sm text-on-surface font-semibold">
+            {currentFriend.nickname}
+          </h2>
           <p className="text-label-md text-on-surface-variant mt-1">
             {online ? (
               <span className="inline-flex items-center gap-1.5">
@@ -240,9 +245,7 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
         <ConfirmDialog
           open={confirmDelete}
           title={t("contacts.confirmDeleteTitle")}
-          message={t("contacts.confirmDeleteMessage", {
-            name: friend.nickname,
-          })}
+          message={t("contacts.confirmDeleteMessage", { name: friend.nickname })}
           confirmLabel={t("contacts.deleteFriend")}
           danger
           onConfirm={() => void handleDelete()}

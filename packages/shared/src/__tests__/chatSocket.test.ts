@@ -172,6 +172,29 @@ describe("chatSocket", () => {
     });
   });
 
+  it("忽略账号已切换但 React 尚未关闭的旧连接资料帧，刷新令牌仍可接收", () => {
+    let session = "account-a";
+    let token = "token-a";
+    const profile = vi.fn();
+    chatSocket.setTokenProvider(
+      () => token,
+      () => session,
+    );
+    chatSocket.setHandlers({ "user.profile_updated": profile });
+    chatSocket.connect();
+    latest().simulateOpen();
+    const frame = {
+      type: "user.profile_updated",
+      payload: { id: "a", nickname: "新名", avatar_url: null },
+    };
+    token = "refreshed-token-a";
+    latest().simulateMessage(frame);
+    expect(profile).toHaveBeenCalledTimes(1);
+    session = "account-b";
+    latest().simulateMessage(frame);
+    expect(profile).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores malformed frames", () => {
     const onTyping = vi.fn();
     chatSocket.setHandlers({ typing: onTyping });

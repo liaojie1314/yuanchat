@@ -29,12 +29,17 @@ describe("resetChatStores", () => {
       conversations: [{ id: "c1", type: "private", name: "x", unreadCount: 0, isMuted: false }],
       activeId: "c1",
     });
-    useContactStore.setState({ friends: [], requests: [] });
+    useContactStore.setState({
+      friends: [],
+      requests: [],
+      profiles: { peer: { id: "peer", nickname: "旧账号联系人", avatarUrl: "/old.png" } },
+    });
     resetChatStores();
     expect(revoke).toHaveBeenCalledWith("blob:x");
     expect(useMessageStore.getState().messagesByConv).toEqual({});
     expect(useConversationStore.getState().conversations).toEqual([]);
     expect(useConversationStore.getState().activeId).toBeNull();
+    expect(useContactStore.getState().profiles).toEqual({});
     vi.unstubAllGlobals();
   });
 });

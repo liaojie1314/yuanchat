@@ -21,7 +21,7 @@ export function resetChatStores(): void {
     replyingTo: null,
   });
   useConversationStore.setState({ conversations: [], activeId: null, loading: false });
-  useContactStore.setState({ friends: [], requests: [], loading: false });
+  useContactStore.setState({ friends: [], profiles: {}, requests: [], loading: false });
   useBlocklistStore.setState({ items: [], loading: false });
   usePresenceStore.setState({ onlineIds: [] });
   // 朋友圈：残留的 unreadCount 会让下个账号一登录就看到上个账号的红点

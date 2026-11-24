@@ -46,6 +46,23 @@ func (r *UserRepository) FindByIDs(ctx context.Context, ids []uuid.UUID) ([]mode
 	return users, err
 }
 
+// ProfileAudience 查询资料变更收件人：本人、有效好友与未解散会话的现有成员，按用户去重。
+func (r *UserRepository) ProfileAudience(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT id FROM users WHERE id = ? AND deleted_at IS NULL
+		UNION
+		SELECT contact_user_id FROM contacts
+		WHERE user_id = ? AND status = ? AND deleted_at IS NULL
+		UNION
+		SELECT peer.user_id FROM conversation_members mine
+		JOIN conversations c ON c.id = mine.conversation_id AND c.deleted_at IS NULL
+		JOIN conversation_members peer ON peer.conversation_id = mine.conversation_id
+		WHERE mine.user_id = ?`, userID, userID, model.ContactStatusAccepted, userID).
+		Scan(&ids).Error
+	return ids, err
+}
+
 // FindByEmail 按邮箱查用户。
 func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*model.User, error) {
 	var user model.User
@@ -78,10 +95,21 @@ func (r *UserRepository) ExistsByEmail(ctx context.Context, email string) (bool,
 	return count > 0, err
 }
 
-// Update 只更新已有账号的资料，不能用旧快照覆盖密码、令牌版本、身份或权限。
-func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
-	res := r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", user.ID).
-		Select("nickname", "avatar_url", "bio", "gender", "status_emoji", "status_text", "status_expires_at").
+// Update 只写本次提供的公开资料列，返回当前资料，不回写旧快照中的其他资料或认证字段。
+func (r *UserRepository) Update(ctx context.Context, user *model.User, fields []string) error {
+	if len(fields) == 0 {
+		return errors.New("profile update has no fields")
+	}
+	for _, field := range fields {
+		switch field {
+		case "nickname", "avatar_url", "bio", "gender", "status_emoji", "status_text", "status_expires_at":
+		default:
+			return errors.New("profile update field is not allowed")
+		}
+	}
+	// RETURNING 与更新是同一条 SQL，旧签名请求的响应也保留另一端已提交的新头像。
+	res := r.db.WithContext(ctx).Model(user).Where("id = ?", user.ID).
+		Clauses(clause.Returning{}).Select(fields).
 		Updates(user)
 	if res.Error != nil {
 		return res.Error

@@ -27,6 +27,8 @@ import {
   sendFriendRequest,
 } from "../api/contacts";
 import type { ContactUser, Friend, FriendRequestItem } from "../api/contacts";
+import { fetchPublicProfile, type PublicProfile } from "../api/users";
+import { useAuthStore } from "./authStore";
 import { useConversationStore } from "./conversationStore";
 
 // ========================================
@@ -81,8 +83,20 @@ export function groupFriends(friends: Friend[]): FriendGroup[] {
 // Store 定义
 // ========================================
 
+/** 头像与昵称的公开投影，不携带好友关系或其他资料字段。 */
+type AvatarProfile = Pick<ContactUser, "id" | "nickname" | "avatarUrl">;
+
+/** @description 好友列表与当前会话取得的公开头像资料。 */
 interface ContactState {
   friends: Friend[];
+  /** 非好友群成员也可收到公开资料；登出时一起清空。 */
+  profiles: Record<string, AvatarProfile>;
+  /** 资料推送同步已有联系人及单聊投影，不把群成员变成好友。 */
+  applyProfile: (profile: AvatarProfile) => void;
+  /** 合并 HTTP 公开资料，只替换请求发起后未被更新的用户。 */
+  mergeProfiles: (profiles: AvatarProfile[], before: Record<string, AvatarProfile>) => void;
+  /** 复用公开资料请求，同步当前头像投影并拒绝旧登录会话的迟到响应。 */
+  loadProfile: (userId: string) => Promise<PublicProfile>;
   requests: FriendRequestItem[];
   /** 好友列表加载中（骨架屏用） */
   loading: boolean;
@@ -112,27 +126,96 @@ interface ContactState {
   deleteFriend: (friendId: string) => Promise<void>;
 }
 
+/** 联系人与公开头像 Store，HTTP 与推送共用当前资料投影。 */
 export const useContactStore = create<ContactState>()((set, get) => ({
   friends: [],
+  profiles: {},
   requests: [],
   loading: false,
+
+  applyProfile: (profile) => get().mergeProfiles([profile], get().profiles),
+
+  mergeProfiles: (profiles, before) => {
+    const current = get().profiles;
+    const updates: Record<string, AvatarProfile> = {};
+    for (const profile of profiles) {
+      // 每次更新产生新对象；只比较本用户，其他人的推送不阻止这份 HTTP 资料生效。
+      if (current[profile.id] === before[profile.id]) {
+        updates[profile.id] = {
+          id: profile.id,
+          nickname: profile.nickname,
+          avatarUrl: profile.avatarUrl,
+        };
+      }
+    }
+    if (Object.keys(updates).length === 0) return;
+    set((s) => ({
+      profiles: { ...s.profiles, ...updates },
+      friends: s.friends.map((f) => (updates[f.id] ? { ...f, ...updates[f.id] } : f)),
+      requests: s.requests.map((r) =>
+        updates[r.peer.id] ? { ...r, peer: { ...r.peer, ...updates[r.peer.id] } } : r,
+      ),
+    }));
+    const conversations = useConversationStore.getState();
+    for (const c of conversations.conversations) {
+      const profile = c.peerId ? updates[c.peerId] : undefined;
+      if (c.type === "private" && profile) {
+        conversations.updateConversation(c.id, {
+          name: profile.nickname,
+          avatarUrl: profile.avatarUrl,
+        });
+      }
+    }
+  },
+
+  loadProfile: async (userId) => {
+    const auth = useAuthStore.getState();
+    const sessionId = auth.sessionId ?? auth.accessToken;
+    const before = get().profiles;
+    const profile = await fetchPublicProfile(userId);
+    if (!useAuthStore.getState().isCurrentSession(sessionId))
+      throw new DOMException("", "AbortError");
+    get().mergeProfiles([profile], before);
+    const current = get().profiles[userId];
+    // 本人资料读取也可修复漏掉的推送，但不覆盖请求途中已保存或收到的新本人资料。
+    if (useAuthStore.getState().user === auth.user) useAuthStore.getState().applyProfile(current);
+    return { ...profile, ...current };
+  },
 
   pendingInCount: () => get().requests.filter((r) => r.direction === "in" && r.status === 0).length,
 
   loadFriends: async () => {
+    const auth = useAuthStore.getState();
+    const sessionId = auth.sessionId ?? auth.accessToken;
+    const before = get().profiles;
     set({ loading: true });
     try {
       const friends = await fetchFriends();
-      set({ friends, loading: false });
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
+      get().mergeProfiles(friends, before);
+      set({ friends: friends.map((f) => ({ ...f, ...get().profiles[f.id] })), loading: false });
     } catch {
-      set({ loading: false });
+      if (useAuthStore.getState().isCurrentSession(sessionId)) set({ loading: false });
     }
   },
 
   loadRequests: async () => {
+    const auth = useAuthStore.getState();
+    const sessionId = auth.sessionId ?? auth.accessToken;
+    const before = get().profiles;
     try {
       const requests = await listFriendRequests();
-      set({ requests });
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
+      get().mergeProfiles(
+        requests.map((r) => r.peer),
+        before,
+      );
+      set({
+        requests: requests.map((r) => ({
+          ...r,
+          peer: { ...r.peer, ...get().profiles[r.peer.id] },
+        })),
+      });
     } catch {
       // 列表拉取失败保留现状（登录兜底 / 下次进入通讯录重试）
     }
@@ -165,7 +248,10 @@ export const useContactStore = create<ContactState>()((set, get) => ({
     set((s) => {
       // 同一申请重复推送/重新申请：更新旧行并置顶
       const rest = s.requests.filter((r) => r.id !== item.id);
-      return { requests: [item, ...rest] };
+      // 关系事件携带创建时快照，不能把已收到的公开资料退回旧头像。
+      return {
+        requests: [{ ...item, peer: { ...item.peer, ...s.profiles[item.peer.id] } }, ...rest],
+      };
     }),
 
   applyAccepted: (requestId, friend, conversationId) => {
@@ -174,7 +260,9 @@ export const useContactStore = create<ContactState>()((set, get) => ({
         r.id === requestId ? { ...r, status: 1 as const } : r,
       );
       const exists = s.friends.some((f) => f.id === friend.id);
-      const friends = exists ? s.friends : [...s.friends, { ...friend, conversationId }];
+      const friends = exists
+        ? s.friends
+        : [...s.friends, { ...friend, ...s.profiles[friend.id], conversationId }];
       return { requests, friends };
     });
     // 新会话（含打招呼消息）进入会话列表

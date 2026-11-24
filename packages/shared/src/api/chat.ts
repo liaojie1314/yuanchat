@@ -496,6 +496,7 @@ export function mapMessage(dto: MessageDTO, selfUserId: string, othersMinReadSeq
     isSelf,
     senderName: dto.sender_nickname,
     senderId: dto.sender_id,
+    senderAvatarUrl: dto.sender_avatar_url,
     text: isEncrypted
       ? i18n.t("e2ee.historyNotStored")
       : dto.message_type === 1 || dto.message_type === 6

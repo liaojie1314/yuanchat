@@ -24,6 +24,7 @@
  * <Avatar name="李四" presence="away" /> // 琥珀色离开状态点
  */
 import * as RadixAvatar from "@radix-ui/react-avatar";
+import { useState } from "react";
 import { cn, getAvatarColor } from "@yuanchat/shared/utils";
 import type { Presence } from "@yuanchat/shared";
 
@@ -86,7 +87,13 @@ const presenceColorMap: Record<Presence, string> = {
   offline: "bg-neutral-300 dark:bg-neutral-600",
 };
 
+/** 渲染固定尺寸头像，图片缺失或失败时显示昵称占位。 */
 export function Avatar({ src, name, size = "md", online, presence, statusEmoji }: AvatarProps) {
+  // 加载状态按 URL 归属，换头像时旧图的完成事件不能提前撤掉新图骨架。
+  const [imageState, setImageState] = useState({ src: "", status: "idle" });
+  const loading =
+    !!src &&
+    (imageState.src !== src || imageState.status === "idle" || imageState.status === "loading");
   // 提取用户名的前两个字符作为头像文字（如 "张三" → "张三"）
   const initials = name.slice(0, 2).toUpperCase();
   // 基于用户名哈希的稳定随机背景色
@@ -100,13 +107,30 @@ export function Avatar({ src, name, size = "md", online, presence, statusEmoji }
   return (
     <div className="relative inline-flex shrink-0">
       <RadixAvatar.Root
+        // 清空或换图时重置 Radix 的完成状态，否则成功加载过的根会隐藏昵称占位。
+        key={src || ""}
         className={cn("inline-flex overflow-hidden rounded-full", sizeMap[size])}
         style={{ backgroundColor: bgColor }}
+        aria-busy={loading}
       >
         {/* 仅当 src 存在时才渲染 Image，否则直接显示 Fallback */}
-        {src && <RadixAvatar.Image className="h-full w-full object-cover" src={src} alt={name} />}
+        {src && (
+          <RadixAvatar.Image
+            className="h-full w-full object-cover"
+            src={src}
+            alt={name}
+            onLoadingStatusChange={(status) => setImageState({ src, status })}
+          />
+        )}
         <RadixAvatar.Fallback className="flex h-full w-full items-center justify-center font-medium text-white">
-          {initials}
+          {loading ? (
+            <span
+              aria-hidden="true"
+              className="bg-surface-container-high h-full w-full animate-pulse"
+            />
+          ) : (
+            initials
+          )}
         </RadixAvatar.Fallback>
       </RadixAvatar.Root>
 

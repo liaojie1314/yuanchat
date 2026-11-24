@@ -437,7 +437,7 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 			return ErrFlaggedUGCNotFound
 		}
 		user.Nickname = fmt.Sprintf("用户%d", user.ShortID)
-		if err := s.userRepo.Update(ctx, user); err != nil {
+		if err := s.userRepo.Update(ctx, user, []string{"nickname"}); err != nil {
 			return fmt.Errorf("reset nickname: %w", err)
 		}
 		s.audit(ctx, actorID, model.AdminActionResetNickname, "user", user.ID.String(),

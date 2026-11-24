@@ -296,16 +296,17 @@ func (h *Handler) handleSend(c *Client, env *Envelope) {
 	}
 
 	receive, err := Encode(TypeMessageReceive, ReceivePayload{
-		MessageID:      result.Message.ID,
-		ConversationID: p.ConversationID,
-		SenderID:       c.userID,
-		SenderNickname: result.SenderNickname,
-		Content:        p.Content,
-		Seq:            result.Message.Seq,
-		Timestamp:      ts,
-		ReplyToID:      p.ReplyToID,
-		Mentions:       result.MentionedMembers,
-		ClientMsgID:    p.ClientMsgID,
+		MessageID:       result.Message.ID,
+		ConversationID:  p.ConversationID,
+		SenderID:        c.userID,
+		SenderNickname:  result.SenderNickname,
+		SenderAvatarURL: result.SenderAvatarURL,
+		Content:         p.Content,
+		Seq:             result.Message.Seq,
+		Timestamp:       ts,
+		ReplyToID:       p.ReplyToID,
+		Mentions:        result.MentionedMembers,
+		ClientMsgID:     p.ClientMsgID,
 	})
 	if err == nil {
 		h.hub.SendToUsers(result.MemberIDs, receive)

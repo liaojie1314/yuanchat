@@ -66,6 +66,9 @@ import {
   startDownload,
   revealDownload,
   useDownloadStore,
+  useAuthStore,
+  useContactStore,
+  useConversationStore,
 } from "@yuanchat/shared";
 import type { ChatMessage } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
@@ -229,8 +232,32 @@ export function MessageBubble({
     !!onFavorite ||
     !!onAddSticker;
 
-  /** 头像文字兜底：自己的消息服务端不回发送者昵称 */
-  const avatarName = isSelf ? t("common.me") : (msg.senderName ?? "?");
+  /** 当前资料优先于消息快照，本人始终取当前登录用户。 */
+  const self = useAuthStore((s) => (isSelf ? s.user : null));
+  const contact = useContactStore((s) =>
+    msg.senderId
+      ? (s.profiles[msg.senderId] ?? s.friends.find((f) => f.id === msg.senderId))
+      : undefined,
+  );
+  const conversation = useConversationStore((s) =>
+    s.conversations.find((c) => c.id === msg.conversationId),
+  );
+  // 群内署名可能是群昵称；头像按用户 ID 更新，不能用本名覆盖已有群署名。
+  const current = isSelf ? self : contact;
+  const peer =
+    !isSelf &&
+    msg.senderId &&
+    conversation?.type === "private" &&
+    conversation.peerId === msg.senderId
+      ? conversation
+      : undefined;
+  const avatarName = isSelf
+    ? (self?.nickname ?? msg.senderName ?? "?")
+    : conversation?.type === "group"
+      ? (msg.senderName ?? current?.nickname ?? "?")
+      : (current?.nickname ?? peer?.name ?? msg.senderName ?? "?");
+  // 已知资料中的空头像必须清掉旧图，只有整个资料未知时才读消息快照。
+  const avatarUrl = current ? current.avatarUrl : peer ? peer.avatarUrl : msg.senderAvatarUrl;
 
   /** 撤回是否还在 2 分钟窗口内（Date.now 不纯，只能在事件里求值，不能在 render 调用） */
   const recallStillOpen = () => recallEligible && Date.now() - (msg.createdAtMs ?? 0) < 120_000;
@@ -438,10 +465,10 @@ export function MessageBubble({
           aria-label={t("profile.viewProfile")}
           className="shrink-0 rounded-full transition-opacity hover:opacity-80"
         >
-          <Avatar name={avatarName} size="md" />
+          <Avatar name={avatarName} src={avatarUrl} size="md" />
         </button>
       ) : (
-        <Avatar name={avatarName} size="md" />
+        <Avatar name={avatarName} src={avatarUrl} size="md" />
       )}
 
       {/* 气泡列宽上限 75%：再宽就压到对侧、读起来也累。
@@ -451,8 +478,8 @@ export function MessageBubble({
           长文件名气泡直接顶穿屏幕（实测截图里气泡左半边在屏幕外）。 */}
       <div className={cn("flex max-w-[75%] min-w-0 flex-col", isSelf && "items-end")}>
         {/* 群聊接收方显示发送者昵称（合并态省略） */}
-        {!compact && !isSelf && msg.senderName && (
-          <span className="text-label-sm text-primary mx-1 mb-1 font-medium">{msg.senderName}</span>
+        {!compact && !isSelf && avatarName !== "?" && (
+          <span className="text-label-sm text-primary mx-1 mb-1 font-medium">{avatarName}</span>
         )}
 
         {/* w-full 是宽度上限真正生效的关键：这一行不写宽度时是 auto，

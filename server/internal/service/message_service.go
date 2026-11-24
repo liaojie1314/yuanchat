@@ -60,6 +60,7 @@ const MaxForwardTargets = 9
 type SendResult struct {
 	Message          *model.Message
 	SenderNickname   string
+	SenderAvatarURL  *string
 	MemberIDs        []uuid.UUID
 	MentionedMembers []uuid.UUID // SendContent 校验后回填，供 WS 层构造帧
 	// Duplicate 为 true 表示这条 client_msg_id 之前已落库（离线补发撞上幂等索引）。
@@ -296,6 +297,7 @@ func (s *MessageService) buildSendResult(
 	return &SendResult{
 		Message:          msg,
 		SenderNickname:   senderNickname,
+		SenderAvatarURL:  sender.AvatarURL,
 		MemberIDs:        memberIDs,
 		MentionedMembers: validMentions,
 		Duplicate:        duplicate,

@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { useMessageStore } from "../store/messageStore";
 import { useCallStore } from "../store/callStore";
 import { useMomentsStore } from "../store/momentsStore";
+import { useContactStore } from "../store/contactStore";
 import type { ChatMessage } from "../store/messageStore";
 import type { ServerFrames } from "../ws/chatSocket";
 
@@ -58,6 +59,49 @@ function seed(convId: string, msg: Partial<ChatMessage> & { id: string }): void 
 }
 
 describe("server-frames golden 契约", () => {
+  it("公开资料帧只含昵称与头像，显式 null 清除联系人旧头像", () => {
+    const raw = frameOf("user.profile_updated");
+    expect(Object.keys(raw).sort()).toEqual(["avatar_url", "id", "nickname"]);
+    const p: ServerFrames["user.profile_updated"] = {
+      id: String(raw.id),
+      nickname: String(raw.nickname),
+      avatar_url: raw.avatar_url as string | null,
+    };
+    expect(p.avatar_url).toBeNull();
+    useContactStore.setState({
+      profiles: {},
+      friends: [
+        { id: p.id, nickname: "旧名", avatarUrl: "/old.png", shortId: 1, conversationId: null },
+      ],
+    });
+    useContactStore
+      .getState()
+      .applyProfile({ id: p.id, nickname: p.nickname, avatarUrl: p.avatar_url });
+    expect(useContactStore.getState().friends[0]).toMatchObject({
+      nickname: p.nickname,
+      avatarUrl: null,
+    });
+  });
+
+  it("消息接收帧保留可选头像快照，既有字段集合不丢失", () => {
+    const raw = frameOf("message.receive");
+    expect(Object.keys(raw).sort()).toEqual(
+      [
+        "message_id",
+        "conversation_id",
+        "sender_id",
+        "sender_nickname",
+        "content",
+        "seq",
+        "timestamp",
+        "reply_to_id",
+        "mentions",
+        "client_msg_id",
+        "sender_avatar_url",
+      ].sort(),
+    );
+    expect(typeof raw.sender_avatar_url).toBe("string");
+  });
   it("契约含 message.edited 与 message.recalled 两个用例", () => {
     const types = golden.cases.map((c) => c.frame.type);
     expect(types).toContain("message.edited");

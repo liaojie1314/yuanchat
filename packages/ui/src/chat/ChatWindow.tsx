@@ -46,7 +46,7 @@ import {
   showToast,
   toggleReaction,
   useAuthStore,
-  fetchPublicProfile,
+  useContactStore,
   pruneOnLeave,
   useCallStore,
   useConversationStore,
@@ -139,7 +139,9 @@ export function ChatWindow({
       return;
     }
     let alive = true;
-    void fetchPublicProfile(peerId)
+    void useContactStore
+      .getState()
+      .loadProfile(peerId)
       .then((p) => {
         if (alive) setPeerStatus({ emoji: p.statusEmoji, text: p.statusText });
       })

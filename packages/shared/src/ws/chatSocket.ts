@@ -175,6 +175,8 @@ export interface ServerFrames {
     reply_to_id?: string;
     mentions?: string[];
     client_msg_id?: string;
+    /** 当前发送者头像快照；旧服务端不发送时由现有联系人资料兜底。 */
+    sender_avatar_url?: string | null;
   };
   "message.read": { conversation_id: string; user_id: string; seq: number };
   "message.recalled": {
@@ -235,6 +237,8 @@ export interface ServerFrames {
   };
   "friend.removed": { friend_id: string };
   presence: { user_id: string; online: boolean };
+  /** 公开头像资料变化，推给本人各端与关联用户；null 明确表示清空头像。 */
+  "user.profile_updated": { id: string; nickname: string; avatar_url: string | null };
   /**
    * 来电推送：投给被邀请者的全部设备（振铃）。
    *
@@ -540,6 +544,12 @@ class ChatSocket {
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      // 登录切换先于 React 清理连接时，旧连接的迟到帧也不能写入新账号。
+      if (
+        (this.sessionIdProvider ? this.sessionIdProvider() : this.tokenProvider()) !== sessionId ||
+        !this.tokenProvider()
+      )
+        return;
       this.handleFrame(typeof event.data === "string" ? event.data : "");
     };
 
