@@ -271,6 +271,7 @@ export function MessageBubble({
 
   useEffect(() => {
     if (!menuOpen) return;
+    const closeForViewport = () => setMenuOpen(false);
     // 点外部关闭；长按余波（手指未抬起 / 抬手后的合成鼠标事件）一律放行，
     // 否则真机上菜单会在弹出的同一瞬被自己的合成 mousedown 关掉
     const closeUnlessEcho = () => {
@@ -292,11 +293,15 @@ export function MessageBubble({
     document.addEventListener("touchstart", closeUnlessEcho);
     document.addEventListener("scroll", closeIfScrolledAway, true);
     window.addEventListener("resize", closeUnlessEcho);
+    window.addEventListener("yuanchat:viewport", closeForViewport);
+    window.visualViewport?.addEventListener("resize", closeForViewport);
     return () => {
       document.removeEventListener("mousedown", closeUnlessEcho);
       document.removeEventListener("touchstart", closeUnlessEcho);
       document.removeEventListener("scroll", closeIfScrolledAway, true);
       window.removeEventListener("resize", closeUnlessEcho);
+      window.removeEventListener("yuanchat:viewport", closeForViewport);
+      window.visualViewport?.removeEventListener("resize", closeForViewport);
     };
   }, [menuOpen, isTouchEcho]);
 
@@ -309,7 +314,10 @@ export function MessageBubble({
     const menuW = menu.offsetWidth;
     const menuH = menu.offsetHeight;
     const viewW = window.innerWidth;
-    const viewH = window.innerHeight;
+    // 原生绘制表面保持全高，菜单仍须按输入布局的可用高度避让键盘。
+    const viewH =
+      parseFloat(document.documentElement.style.getPropertyValue("--app-height")) ||
+      window.innerHeight;
 
     const spaceBelow = viewH - y - MENU_GAP - MENU_EDGE;
     const spaceAbove = y - MENU_GAP - MENU_EDGE;

@@ -199,8 +199,8 @@ export function MomentsScreen({ userId }: { userId?: string }) {
   const peerName = feed.posts.length > 0 ? feed.posts[0].user.nickname : "";
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
+    <div className="mobile-safe-area-page flex flex-col">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
         {userId ? (
           <button
             type="button"

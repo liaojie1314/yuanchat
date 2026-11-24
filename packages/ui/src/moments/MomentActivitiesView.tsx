@@ -82,8 +82,8 @@ export function MomentActivitiesView() {
   }, [loadActivities, markRead, retryTick]);
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
+    <div className="mobile-safe-area-page flex flex-col">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
         <button
           type="button"
           onClick={() => navigate("/moments")}

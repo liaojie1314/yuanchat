@@ -189,7 +189,8 @@ export function MainLayout({
         <NetworkBanner />
         {callMode === "overlay" ? <CallHost /> : null}
         {titleBar}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* 页面横幅可伸入顶部安全区，整屏裁剪仍由外层负责。 */}
+        <div className="flex min-h-0 flex-1 flex-col">
           <Outlet />
         </div>
 

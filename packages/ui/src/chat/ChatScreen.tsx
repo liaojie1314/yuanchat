@@ -282,7 +282,7 @@ export function ChatScreen({ scan, cancelScan }: { scan?: ScanFn; cancelScan?: (
     }
     if (activeId) {
       return (
-        <div className="bg-surface flex min-h-0 flex-1 flex-col">
+        <div className="mobile-safe-area-page bg-surface flex min-h-0 flex-1 flex-col">
           <ChatWindow
             onBack={() => setActive(null)}
             onShowDetail={() => setShowDetail(true)}

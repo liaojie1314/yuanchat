@@ -489,6 +489,11 @@
   left: 0;
 }
 
+/* 原生绘制面保持全高时，固定浮层和底部提示仍需避开键盘。 */
+.fixed {
+  margin-bottom: var(--keyboard-inset, 0);
+}
+
 /* place-items-center 补长写法 —— Tailwind 输出的是 `place-items: center` 单值简写，
    而单值形式（一个值同时管 align-items 与 justify-items）Chrome 74 不认：
    align-items 生效、justify-items 留在 normal，网格里的内容整体贴左，
@@ -551,4 +556,23 @@ html.no-aspect-ratio .aspect-square::before {
 
 html.no-aspect-ratio .aspect-square > * {
   grid-area: 1 / 1;
+}
+
+/* 自绘横幅/标题延伸进布局的顶部安全区，同量增高保持页面底部不变。 */
+.mobile-safe-area-page {
+  height: 100%;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Chrome 74 不支持范围语法 */
+@media (max-width: 767px) {
+  .mobile-safe-area-page {
+    margin-top: calc(0px - var(--safe-area-top, env(safe-area-inset-top, 0px)));
+    height: calc(100% + var(--safe-area-top, env(safe-area-inset-top, 0px)));
+  }
+
+  /* 背景铺到状态栏下，标题和操作仍留在原来的安全坐标。 */
+  .mobile-safe-area-header {
+    min-height: calc(60px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
+    padding-top: var(--safe-area-top, env(safe-area-inset-top, 0));
+  }
 }

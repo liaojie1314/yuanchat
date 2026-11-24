@@ -399,7 +399,7 @@ export function ChatWindow({
   return (
     <div className="flex h-full min-w-0 flex-col">
       {/* 顶部标题栏 */}
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-3 border-b pr-2 pl-3">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-3 border-b pr-2 pl-3">
         {onBack && (
           <button
             onClick={onBack}

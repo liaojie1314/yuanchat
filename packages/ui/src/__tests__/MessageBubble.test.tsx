@@ -35,6 +35,36 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
 });
 
 describe("sticker rendering and add-to-favorites menu item", () => {
+  it("原生键盘已展开时消息菜单不越过可用高度，高度变化关闭旧菜单", () => {
+    const previous = document.documentElement.style.cssText;
+    const size = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(250);
+    try {
+      document.documentElement.style.cssText = "--app-height: 500px";
+      const msg: ChatMessage = {
+        id: "keyboard-menu",
+        conversationId: "c1",
+        kind: "text",
+        text: "keyboard menu",
+        isSelf: false,
+        time: "10:00",
+        seq: 1,
+      };
+      const { container } = render(<MessageBubble msg={msg} />);
+      fireEvent.contextMenu(container.querySelector(".msg-bubble-peer")!, {
+        clientX: 100,
+        clientY: 380,
+      });
+      const menu = screen.getByRole("menu");
+      expect(parseFloat(menu.style.top) + 250).toBeLessThanOrEqual(500);
+
+      fireEvent(window, new Event("yuanchat:viewport"));
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    } finally {
+      document.documentElement.style.cssText = previous;
+      size.mockRestore();
+    }
+  });
+
   it("renders sticker without bubble padding/background", () => {
     const msg: ChatMessage = {
       id: "m1",
