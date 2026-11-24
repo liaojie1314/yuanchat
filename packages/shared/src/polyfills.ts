@@ -85,3 +85,5 @@ if (typeof document !== "undefined" && document.body) {
     document.documentElement.classList.add("no-aspect-ratio");
   }
 }
+
+export {};

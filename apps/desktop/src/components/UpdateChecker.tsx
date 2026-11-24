@@ -17,6 +17,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { RefreshCw, Download, CheckCircle2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { captureException, deviceCohort } from "@yuanchat/shared";
+import { Button, ReleaseNotes } from "@yuanchat/ui";
 
 type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "latest" | "error";
 
@@ -92,8 +93,8 @@ export function UpdateChecker() {
   };
 
   return (
-    <div className="mb-6 rounded-lg border border-outline-variant bg-surface-container-low p-4">
-      <div className="flex items-center justify-between gap-3">
+    <div className="mb-6 min-w-0 max-w-full break-words rounded-lg border border-outline-variant bg-surface-container-low p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-body-md font-medium text-on-surface">{t("update.title")}</p>
           <p className="mt-0.5 text-label-md text-on-surface-variant">
@@ -107,32 +108,31 @@ export function UpdateChecker() {
         </div>
 
         {phase === "ready" ? (
-          <button
-            onClick={() => void relaunch()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-label-lg font-medium text-primary-on"
-          >
-            <CheckCircle2 size={16} />
+          <Button onClick={() => void relaunch()} className="max-w-full gap-1.5 px-3 py-2">
+            <CheckCircle2 size={16} className="shrink-0" />
             {t("update.restart")}
-          </button>
+          </Button>
         ) : phase === "available" ? (
-          <button
-            onClick={() => void handleInstall()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-label-lg font-medium text-primary-on"
-          >
-            <Download size={16} />
+          <Button onClick={() => void handleInstall()} className="max-w-full gap-1.5 px-3 py-2">
+            <Download size={16} className="shrink-0" />
             {t("update.install")}
-          </button>
+          </Button>
         ) : (
-          <button
+          <Button
+            variant="secondary"
             onClick={() => void handleCheck()}
             disabled={phase === "checking" || phase === "downloading"}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-outline-variant px-3 py-2 text-label-lg font-medium text-on-surface hover:bg-surface-container disabled:opacity-50"
+            className="max-w-full gap-1.5 px-3 py-2"
           >
             <RefreshCw size={16} className={phase === "checking" ? "animate-spin" : undefined} />
             {t("update.check")}
-          </button>
+          </Button>
         )}
       </div>
+
+      {update && (phase === "available" || phase === "downloading" || phase === "ready") && (
+        <ReleaseNotes notes={update.body} />
+      )}
 
       {phase === "downloading" && (
         <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-container-highest">

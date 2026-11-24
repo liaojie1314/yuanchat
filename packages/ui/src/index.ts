@@ -118,6 +118,7 @@ export {
   ServerSwitchLink,
 } from "./settings/ServerEndpointEditor";
 export { AndroidUpdateCard } from "./settings/AndroidUpdateCard";
+export { ReleaseNotes } from "./settings/ReleaseNotes";
 export { APP_VERSION } from "./settings/settingsUtils";
 
 // 布局组件
