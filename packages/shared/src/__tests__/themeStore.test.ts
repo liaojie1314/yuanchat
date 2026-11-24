@@ -99,17 +99,31 @@ describe("themeStore", () => {
     it("changes font scale", () => {
       useThemeStore.getState().setFontScale("large");
       expect(useThemeStore.getState().fontScale).toBe("large");
-      expect(cssVars["--font-scale"]).toBe("1.15");
+      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(18);
       useThemeStore.getState().applyTheme();
-      expect(cssVars["--font-scale"]).toBe("1.15");
+      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(18);
     });
 
     it("accepts all valid scales", () => {
-      const scales = ["small", "normal", "large", "xlarge"] as const;
-      for (const scale of scales) {
+      const scales = [
+        ["small", 14],
+        ["normal", 16],
+        ["large", 18],
+        ["xlarge", 20],
+      ] as const;
+      for (const [scale, pixels] of scales) {
         useThemeStore.getState().setFontScale(scale);
         expect(useThemeStore.getState().fontScale).toBe(scale);
+        expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(pixels);
       }
+    });
+
+    it.each(["legacy", "__proto__", null])("无效字号 %s 回退为标准档", (scale) => {
+      useThemeStore.getState().setFontScale(scale as never);
+      expect(useThemeStore.getState().fontScale).toBe("normal");
+      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
+      useThemeStore.getState().applyTheme();
+      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
     });
   });
 
@@ -157,7 +171,7 @@ describe("themeStore", () => {
       expect(cssVars["--md-sys-color-background"]).toBeDefined();
       expect(cssVars["--md-sys-color-surface"]).toBeDefined();
       expect(cssVars["--md-sys-color-scrim-rgb"]).toBe("0 0 0");
-      expect(cssVars["--font-scale"]).toBe("1");
+      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
     });
 
     it("adds dark class in dark mode", () => {

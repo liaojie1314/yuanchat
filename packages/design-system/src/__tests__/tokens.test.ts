@@ -27,10 +27,13 @@ describe("M3 Color Tokens", () => {
 });
 
 describe("Typography", () => {
-  it("font scales are defined", () => {
-    expect(fontScale.small).toBeGreaterThan(0);
-    expect(fontScale.normal).toBe(1);
-    expect(fontScale.large).toBeGreaterThan(1);
+  it.each([
+    ["small", 14],
+    ["normal", 16],
+    ["large", 18],
+    ["xlarge", 20],
+  ] as const)("%s 档在固定 14px 根刻度下提供 %ipx 正文", (scale, pixels) => {
+    expect(14 * fontScale[scale]).toBeCloseTo(pixels);
   });
 });
 

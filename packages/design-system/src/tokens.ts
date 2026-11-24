@@ -169,12 +169,12 @@ export const darkScheme: M3ColorScheme = {
 // M3 版式系统 (Typography)
 // ========================================
 
-/** 字号缩放比例 */
+/** 字号缩放比例：保持根刻度 14px，正文四档为 14/16/18/20px。 */
 export const fontScale = {
-  small: 0.85,
-  normal: 1.0,
-  large: 1.15,
-  xlarge: 1.3,
+  small: 1,
+  normal: 16 / 14,
+  large: 18 / 14,
+  xlarge: 20 / 14,
 } as const;
 
 export type FontScale = keyof typeof fontScale;

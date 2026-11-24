@@ -7,7 +7,7 @@
  * jsdom 默认 locale 为 en-US，setup.ts 已初始化 i18n，
  * 因此所有 t() 文案断言使用英文值（与 ChatDetail.test 风格一致）。
  */
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { useAuthStore, useBreakpoint } from "@yuanchat/shared";
@@ -87,6 +87,22 @@ describe("SettingsScreen", () => {
     expect(screen.getByRole("heading", { name: "Theme" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "File downloads" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Keyboard shortcuts" })).toBeNull();
+  });
+
+  it.each(["desktop", "tablet", "mobile"] as const)("%s 通用设置提供四档字号入口", (layout) => {
+    vi.mocked(useBreakpoint).mockReturnValue(layout);
+    render(
+      <MemoryRouter>
+        <SettingsScreen />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /General/ }));
+    const group = screen.getByRole("group", { name: "Font Size" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Small", "Normal", "Large", "Extra Large"]);
   });
 
   it("账号页列出邮箱与元聊号（手机号已不再是账号字段）", () => {

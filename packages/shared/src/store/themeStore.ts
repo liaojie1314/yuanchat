@@ -39,6 +39,11 @@ interface ThemeState {
   applyTheme: () => void;
 }
 
+/** 旧偏好或运行时无效值统一回退标准档，避免向 CSS 写入对象或 undefined。 */
+function safeFontScale(scale: FontScale): FontScale {
+  return typeof scale === "string" && typeof fontScale[scale] === "number" ? scale : "normal";
+}
+
 /** 检测系统亮暗偏好 */
 function prefersDark(): boolean {
   return (
@@ -76,8 +81,9 @@ export const useThemeStore = create<ThemeState>()(
         },
 
         setFontScale: (scale: FontScale) => {
-          set({ fontScale: scale });
-          document.documentElement.style.setProperty("--font-scale", String(fontScale[scale]));
+          const next = safeFontScale(scale);
+          set({ fontScale: next });
+          document.documentElement.style.setProperty("--font-scale", String(fontScale[next]));
         },
 
         setLocale: (locale: SupportedLocale) => {
@@ -164,7 +170,7 @@ export const useThemeStore = create<ThemeState>()(
           Object.entries(rgbKeys).forEach(([k, v]) => root.style.setProperty(k, v));
 
           root.classList.toggle("dark", get().mode === "dark");
-          root.style.setProperty("--font-scale", String(fontScale[get().fontScale] ?? 1));
+          root.style.setProperty("--font-scale", String(fontScale[safeFontScale(get().fontScale)]));
         },
       };
     },
@@ -177,6 +183,9 @@ export const useThemeStore = create<ThemeState>()(
        * 挂载时才被补上，于是「重开应用又变回英文，进设置页才变回来」
        */
       onRehydrateStorage: () => (state) => {
+        if (state && safeFontScale(state.fontScale) !== state.fontScale) {
+          state.setFontScale("normal");
+        }
         if (state && state.locale !== i18n.language) {
           void i18n.changeLanguage(state.locale);
         }
