@@ -6,8 +6,8 @@
  *
  * jsdom 默认 locale 为 en-US，故文案断言用英文。
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { StickerMarketView } from "../stickers/StickerMarketView";
 import * as shared from "@yuanchat/shared";
@@ -18,6 +18,7 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
   return {
     ...mod,
     listMarketPacks: vi.fn(),
+    getDownloadUrl: vi.fn(),
     showToast: vi.fn(),
   };
 });
@@ -55,6 +56,8 @@ describe("StickerMarketView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it("renders pack cards with publisher, count and added badge", async () => {
     vi.mocked(shared.listMarketPacks).mockResolvedValue({
@@ -155,5 +158,163 @@ describe("StickerMarketView", () => {
     renderMarket();
     fireEvent.click(await screen.findByRole("button", { name: "My Packs" }));
     expect(await screen.findByText("mine-probe")).toBeInTheDocument();
+  });
+
+  it("plays only the desktop card with pointer or keyboard focus", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.mocked(shared.listMarketPacks).mockResolvedValue({
+      packs: [pack({ cover_url: "https://cdn.example.com/cover.gif" })],
+      nextCursor: null,
+    });
+    renderMarket();
+    const card = await screen.findByRole("link", { name: /小黄脸/ });
+    const image = card.querySelector("img")!;
+    Object.defineProperties(image, {
+      naturalWidth: { value: 512 },
+      naturalHeight: { value: 512 },
+    });
+    fireEvent.load(image);
+    expect(card.querySelector("img")).toBeNull();
+
+    fireEvent.mouseEnter(card);
+    expect(card.querySelector("img")).not.toBeNull();
+    fireEvent.focus(card);
+    fireEvent.mouseLeave(card);
+    expect(card.querySelector("img")).not.toBeNull();
+    fireEvent.blur(card);
+    expect(card.querySelector("img")).toBeNull();
+    fireEvent.focus(card);
+    expect(card.querySelector("img")).not.toBeNull();
+    fireEvent.blur(card);
+    expect(card.querySelector("img")).toBeNull();
+  });
+
+  it("keeps mobile cards static even when touch generates hover or focus events", async () => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(390);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.mocked(shared.listMarketPacks).mockResolvedValue({
+      packs: [pack({ cover_url: "https://cdn.example.com/cover.gif" })],
+      nextCursor: null,
+    });
+    renderMarket();
+    const card = await screen.findByRole("link", { name: /小黄脸/ });
+    const image = card.querySelector("img")!;
+    Object.defineProperties(image, {
+      naturalWidth: { value: 512 },
+      naturalHeight: { value: 512 },
+    });
+    fireEvent.load(image);
+    fireEvent.mouseEnter(card);
+    fireEvent.focus(card);
+    expect(card.querySelector("img")).toBeNull();
+    fireEvent.click(card);
+    expect(await screen.findByText("pack-detail-probe")).toBeInTheDocument();
+  });
+
+  describe("cover visibility", () => {
+    let observers: Map<Element, IntersectionObserverCallback>;
+    let options: IntersectionObserverInit[];
+
+    beforeEach(() => {
+      observers = new Map();
+      options = [];
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(
+            private callback: IntersectionObserverCallback,
+            config: IntersectionObserverInit = {},
+          ) {
+            options.push(config);
+          }
+          observe(element: Element) {
+            observers.set(element, this.callback);
+          }
+          disconnect() {}
+        },
+      );
+      vi.mocked(shared.getDownloadUrl).mockResolvedValue("https://cdn.example.com/fallback.gif");
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    /** 推送单卡的视口变化，保留其它卡片的可见状态。 */
+    function visibility(element: Element, isIntersecting: boolean) {
+      act(() => {
+        const callback = observers.get(element);
+        expect(callback).toBeDefined();
+        callback!(
+          [{ target: element, isIntersecting }] as IntersectionObserverEntry[],
+          {} as IntersectionObserver,
+        );
+      });
+    }
+
+    it("loads only nearby covers and removes distant images while keeping card links", async () => {
+      vi.mocked(shared.listMarketPacks).mockResolvedValue({
+        packs: [
+          pack({
+            id: "public",
+            name: "Public cover",
+            cover_url: "https://cdn.example.com/cover.gif",
+          }),
+          pack({
+            id: "fallback",
+            name: "Fallback cover",
+            first_sticker_key: "images/fallback.gif",
+          }),
+        ],
+        nextCursor: null,
+      });
+
+      renderMarket();
+      const publicCard = await screen.findByRole("link", { name: /Public cover/ });
+      const fallbackCard = screen.getByRole("link", { name: /Fallback cover/ });
+      await waitFor(() =>
+        expect(options).toEqual([
+          { root: screen.getByTestId("pull-to-refresh"), rootMargin: "300px" },
+          { root: screen.getByTestId("pull-to-refresh"), rootMargin: "300px" },
+        ]),
+      );
+      expect(publicCard.querySelector("img")).toBeNull();
+      expect(shared.getDownloadUrl).not.toHaveBeenCalled();
+
+      visibility(publicCard, true);
+      expect(publicCard.querySelector("img")).toHaveAttribute(
+        "src",
+        "https://cdn.example.com/cover.gif",
+      );
+      expect(shared.getDownloadUrl).not.toHaveBeenCalled();
+      visibility(fallbackCard, true);
+      await waitFor(() =>
+        expect(fallbackCard.querySelector("img")).toHaveAttribute(
+          "src",
+          "https://cdn.example.com/fallback.gif",
+        ),
+      );
+
+      visibility(publicCard, false);
+      visibility(fallbackCard, false);
+      expect(publicCard.querySelector("img")).toBeNull();
+      expect(fallbackCard.querySelector("img")).toBeNull();
+      expect(publicCard).toHaveAttribute("href", "/stickers/public");
+      expect(publicCard.querySelector(".aspect-square")).not.toBeNull();
+
+      visibility(publicCard, true);
+      expect(publicCard.querySelector("img")).toHaveAttribute(
+        "src",
+        "https://cdn.example.com/cover.gif",
+      );
+      fireEvent.click(screen.getByText("Public cover"));
+      expect(await screen.findByText("pack-detail-probe")).toBeInTheDocument();
+    });
   });
 });

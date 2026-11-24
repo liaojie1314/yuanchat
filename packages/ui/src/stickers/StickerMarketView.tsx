@@ -11,7 +11,7 @@
  * 发布者展示规则：owner_name 有值显示「由 %{name} 发布」；为 null 时按
  * is_official 区分「官方出品」与「已注销用户」。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Loader2, PackageOpen, Sticker } from "lucide-react";
@@ -33,15 +33,54 @@ type LoadState = "loading" | "done" | "error";
 const SKELETON_COUNT = 8;
 
 /** 单个包卡片：整卡可点进入详情；added 角标盖在封面右上 */
-function MarketCard({ pack }: { pack: MarketPackItem }) {
+function MarketCard({
+  pack,
+  scrollRoot,
+  allowAnimation,
+}: {
+  pack: MarketPackItem;
+  scrollRoot: RefObject<HTMLDivElement | null>;
+  allowAnimation: boolean;
+}) {
   const { t } = useTranslation();
+  const cardRef = useRef<HTMLAnchorElement>(null);
+  const [nearby, setNearby] = useState(() => typeof IntersectionObserver === "undefined");
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+
+  // 屏外封面（尤其动画贴纸）不保留图像解码；卡片与同尺寸占位保留，返回视口复用浏览器缓存。
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => setNearby(entries.some((entry) => entry.isIntersecting)),
+      // 以商城滚动容器为根，预取边距才不会被其裁剪掉。
+      { root: scrollRoot.current, rootMargin: "300px" },
+    );
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [scrollRoot]);
+
   return (
     <Link
+      ref={cardRef}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       to={"/stickers/" + pack.id}
       className="bg-surface-container-low shadow-elevation-1 hover:shadow-elevation-2 relative block overflow-hidden rounded-lg transition-all hover:-translate-y-0.5"
     >
       <div className="relative">
-        <StickerPackCover coverUrl={pack.cover_url} fallbackKey={pack.first_sticker_key} />
+        {nearby ? (
+          <StickerPackCover
+            coverUrl={pack.cover_url}
+            fallbackKey={pack.first_sticker_key}
+            staticPreview={!allowAnimation || (!hovered && !focused)}
+          />
+        ) : (
+          <div className="bg-surface-container-high aspect-square w-full rounded-lg" aria-hidden />
+        )}
         <span className="bg-surface-container-high/80 text-on-surface-variant text-label-sm absolute bottom-1.5 left-1.5 rounded-full px-1.5 py-0.5 tabular-nums">
           {pack.sticker_count}
         </span>
@@ -88,6 +127,7 @@ export function StickerMarketView() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [loadingMore, setLoadingMore] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
   // 点「重试」时递增，驱动首屏 effect 重跑
   const [retryTick, setRetryTick] = useState(0);
 
@@ -169,6 +209,7 @@ export function StickerMarketView() {
 
       {/* 列表主体 */}
       <PullToRefresh
+        ref={scrollRef}
         onRefresh={() => loadFirstPage(true)}
         className="min-h-0 flex-1 overflow-y-auto"
       >
@@ -208,7 +249,12 @@ export function StickerMarketView() {
           <>
             <div className="mx-auto grid w-full max-w-6xl grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {packs.map((pack) => (
-                <MarketCard key={pack.id} pack={pack} />
+                <MarketCard
+                  key={pack.id}
+                  pack={pack}
+                  scrollRoot={scrollRef}
+                  allowAnimation={!isMobile}
+                />
               ))}
             </div>
             {nextCursor && (
