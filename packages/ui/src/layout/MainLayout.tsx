@@ -183,7 +183,8 @@ function ReadyMainLayout({ titleBar, callMode = "overlay" }: MainLayoutProps) {
         title={t(labelKey)}
       >
         <Icon size={24} strokeWidth={active ? 2.5 : 1.5} />
-        <span className="w-full truncate px-0.5 text-center text-[10px] leading-none">
+        {/* 省略容器需容纳完整字形，紧贴字号的行框会裁掉中文等字体的笔画。 */}
+        <span className="w-full truncate px-0.5 text-center text-[10px] leading-normal">
           {t(labelKey)}
         </span>
         {badge > 0 && <span className="absolute top-1.5 right-3 h-2 w-2 rounded-full bg-red-500" />}

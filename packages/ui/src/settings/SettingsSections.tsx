@@ -4,7 +4,7 @@
  * @description
  * 从 SettingsScreen 拆出的内容区组件：
  * - AccountSection：分组卡片风信息行（图标 + 标签 + 值 + 复制）
- * - AppearanceSection：主题双卡片可视化选择 + 字号和语言分段控件（Segmented）
+ * - AppearanceSection：主题双卡片可视化选择 + 语言分段控件（Segmented）
  * - FavoritesSection：收藏列表套上本页统一的标题块与卡片外框
  * - AboutSection：品牌 hero + 版本 + 内部链接（相关信息列表）
  *
@@ -24,7 +24,6 @@ import { LocalVaultSection } from "../vault/LocalVaultSection";
 import { FavoritesView } from "../favorites/FavoritesView";
 import { ServerEndpointEditor } from "./ServerEndpointEditor";
 import { BrandMark } from "../primitives/BrandMark";
-import { Button } from "../primitives/Button";
 import { APP_VERSION } from "./settingsUtils";
 
 /** 分组标题 + 副标（页面级） */
@@ -263,46 +262,7 @@ function LanguageSegmented() {
   );
 }
 
-/** 字号分段选择：复用本机主题持久化，选择后立即应用到所有共享页面。 */
-function FontScaleSegmented() {
-  const { t } = useTranslation();
-  const selected = useThemeStore((s) => s.fontScale);
-  const setFontScale = useThemeStore((s) => s.setFontScale);
-  const choices = [
-    { value: "small", label: t("settings.fontSize.small") },
-    { value: "normal", label: t("settings.fontSize.normal") },
-    { value: "large", label: t("settings.fontSize.large") },
-    { value: "xlarge", label: t("settings.fontSize.xlarge") },
-  ] as const;
-
-  return (
-    <div
-      role="group"
-      aria-label={t("settings.fontSize")}
-      className="bg-surface-container grid grid-cols-2 gap-1 rounded-lg p-1 sm:grid-cols-4"
-    >
-      {choices.map(({ value, label }) => (
-        <Button
-          key={value}
-          type="button"
-          variant="ghost"
-          aria-pressed={selected === value}
-          onClick={() => setFontScale(value)}
-          className={cn(
-            "min-h-[44px] min-w-0 rounded-md px-3 py-2 leading-snug break-words whitespace-normal",
-            selected === value
-              ? "bg-surface text-on-surface shadow-elevation-1"
-              : "text-on-surface-variant hover:text-on-surface",
-          )}
-        >
-          {label}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-/** 通用设置的标题与外观选项：主题双卡 + 字号和语言分段。 */
+/** 通用设置的标题与外观选项：主题双卡 + 语言分段。 */
 export function AppearanceSection() {
   const { t } = useTranslation();
 
@@ -314,12 +274,6 @@ export function AppearanceSection() {
       <div>
         <h3 className="text-title-sm text-on-surface mb-3 font-semibold">{t("settings.theme")}</h3>
         <ThemeCards />
-      </div>
-      <div>
-        <h3 className="text-title-sm text-on-surface mb-3 font-semibold">
-          {t("settings.fontSize")}
-        </h3>
-        <FontScaleSegmented />
       </div>
       <div>
         <h3 className="text-title-sm text-on-surface mb-3 font-semibold">

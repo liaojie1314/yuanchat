@@ -169,17 +169,7 @@ export const darkScheme: M3ColorScheme = {
 // M3 版式系统 (Typography)
 // ========================================
 
-/** 字号缩放比例：保持根刻度 14px，正文四档为 14/16/18/20px。 */
-export const fontScale = {
-  small: 1,
-  normal: 16 / 14,
-  large: 18 / 14,
-  xlarge: 20 / 14,
-} as const;
-
-export type FontScale = keyof typeof fontScale;
-
-/** M3 字体大小（以 normal 缩放为基础，单位 rem） */
+/** M3 固定字体大小（根刻度 14px，单位 rem） */
 export const typography = {
   display: { large: "3.562rem", medium: "2.812rem", small: "2.25rem" },
   headline: { large: "2rem", medium: "1.75rem", small: "1.5rem" },

@@ -47,7 +47,6 @@ beforeEach(() => {
   store.setState({
     skinId: "yuan-light",
     mode: "light",
-    fontScale: "normal",
   });
 });
 
@@ -56,7 +55,6 @@ describe("themeStore", () => {
     it("has default skin and light mode", () => {
       const state = useThemeStore.getState();
       expect(state.mode).toBe("light");
-      expect(state.fontScale).toBe("normal");
     });
   });
 
@@ -92,38 +90,6 @@ describe("themeStore", () => {
       const state = useThemeStore.getState();
       expect(state.mode).toBe("light");
       expect(darkClass).toBe(false);
-    });
-  });
-
-  describe("setFontScale", () => {
-    it("changes font scale", () => {
-      useThemeStore.getState().setFontScale("large");
-      expect(useThemeStore.getState().fontScale).toBe("large");
-      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(18);
-      useThemeStore.getState().applyTheme();
-      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(18);
-    });
-
-    it("accepts all valid scales", () => {
-      const scales = [
-        ["small", 14],
-        ["normal", 16],
-        ["large", 18],
-        ["xlarge", 20],
-      ] as const;
-      for (const [scale, pixels] of scales) {
-        useThemeStore.getState().setFontScale(scale);
-        expect(useThemeStore.getState().fontScale).toBe(scale);
-        expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(pixels);
-      }
-    });
-
-    it.each(["legacy", "__proto__", null])("无效字号 %s 回退为标准档", (scale) => {
-      useThemeStore.getState().setFontScale(scale as never);
-      expect(useThemeStore.getState().fontScale).toBe("normal");
-      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
-      useThemeStore.getState().applyTheme();
-      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
     });
   });
 
@@ -171,7 +137,6 @@ describe("themeStore", () => {
       expect(cssVars["--md-sys-color-background"]).toBeDefined();
       expect(cssVars["--md-sys-color-surface"]).toBeDefined();
       expect(cssVars["--md-sys-color-scrim-rgb"]).toBe("0 0 0");
-      expect(14 * Number(cssVars["--font-scale"])).toBeCloseTo(16);
     });
 
     it("adds dark class in dark mode", () => {

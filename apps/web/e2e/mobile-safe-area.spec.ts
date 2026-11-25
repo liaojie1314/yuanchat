@@ -37,9 +37,8 @@ for (const mode of ["light", "dark"]) {
                 skinId: mode === "dark" ? "yuan-dark" : "yuan-light",
                 mode,
                 locale: "zh-CN",
-                fontScale: "normal",
               },
-              version: 0,
+              version: 1,
             }),
           );
           window.addEventListener("DOMContentLoaded", () => {
@@ -103,20 +102,11 @@ for (const mode of ["light", "dark"]) {
       ).toBe(true);
     });
 
-    test("窄高屏特大字号滚动资料时，状态栏不出现头像文字或操作", async ({ page }) => {
+    test("窄高屏默认版式滚动资料时，状态栏不出现头像文字或操作", async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 360 });
-      await gotoAuthenticated(page, "/settings");
-      await page.getByRole("button", { name: /^通用设置/ }).click();
-      await page.getByRole("button", { name: "特大", exact: true }).click();
-      await expect
-        .poll(() =>
-          page.evaluate(() =>
-            Number(document.documentElement.style.getPropertyValue("--font-scale")),
-          ),
-        )
-        .toBeCloseTo(20 / 14);
       await gotoAuthenticated(page, "/contacts");
       await expect(page.getByRole("heading", { name: "通讯录", exact: true })).toBeVisible();
+      await expect(page.locator("body")).toHaveCSS("font-size", "14px");
       await page.getByRole("button", { name: /陈曦/ }).click();
       const nickname = page.getByRole("heading", { name: "陈曦", exact: true });
       const scroll = nickname.locator(

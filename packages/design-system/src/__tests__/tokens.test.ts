@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lightScheme, darkScheme, fontScale, shapes } from "../tokens";
+import { lightScheme, darkScheme, shapes } from "../tokens";
 
 describe("M3 Color Tokens", () => {
   it("light scheme has required colors", () => {
@@ -23,17 +23,6 @@ describe("M3 Color Tokens", () => {
   it("light and dark schemes have different backgrounds", () => {
     expect(lightScheme.background).not.toBe(darkScheme.background);
     expect(lightScheme.onBackground).not.toBe(darkScheme.onBackground);
-  });
-});
-
-describe("Typography", () => {
-  it.each([
-    ["small", 14],
-    ["normal", 16],
-    ["large", 18],
-    ["xlarge", 20],
-  ] as const)("%s 档在固定 14px 根刻度下提供 %ipx 正文", (scale, pixels) => {
-    expect(14 * fontScale[scale]).toBeCloseTo(pixels);
   });
 });
 

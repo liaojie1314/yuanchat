@@ -82,7 +82,6 @@ beforeEach(() => {
   useThemeStore.setState({
     skinId: "yuan-light",
     mode: "light",
-    fontScale: "normal",
   });
   useMomentsStore.setState({ unreadCount: 0 });
   useShortcutStore.setState({ searchShortcut: DEFAULT_SEARCH_SHORTCUT });

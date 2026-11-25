@@ -1,6 +1,6 @@
 /** @yuanchat/design-system — M3 设计系统入口 */
 export { lightScheme, darkScheme, typography, shapes, elevation, motion } from "./tokens";
-export type { M3ColorScheme, FontScale } from "./tokens";
+export type { M3ColorScheme } from "./tokens";
 export { builtInSkins, registerSkin, findSkin, getDefaultSkin } from "./skins";
 export type { SkinDefinition } from "./skins";
 export {

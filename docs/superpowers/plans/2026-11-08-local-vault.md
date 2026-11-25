@@ -540,3 +540,5 @@ go test -race ./internal/ws/ -count=1
   200 MiB 完整分块或峰值内存已验。真实 Web、Linux 系统钥匙、Android 保数据
   升级及大文件测量立即由 Task 5 继续。其复选框和 MASTER_PLAN 的保险库债仍
   不核销。接线结果见[整组门禁记录](../research/2026-11-25-vault-integration-acceptance.md)。
+
+- 2026-11-25 停止安排：按用户最新指示，当前子 agent 已收口并停止。Web 真实普通/E2EE、双方整浏览器冷开与反向棘轮回复，以及独立 200MiB/400 块、501→500 行和固定 PBKDF2 资源测量已验；正式冻结接管仍在首次设置门，未发生 B 写，生产 SW 与 Native 迁移/系统钥匙出口未完成。字号调节按用户决定整体移除，固定排版及侧栏裁剪另经 82 项单测、六包类型和 14 项默认排版 E2E 通过；当前 Native 包未重建。Task5 复选框与两项保险库债保持未核销，详[默认排版与停止记录](../research/2026-11-25-typography-and-vault-pause.md)。

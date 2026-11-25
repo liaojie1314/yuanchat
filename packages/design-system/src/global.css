@@ -27,8 +27,6 @@
   }
 
   body {
-    /* 继承字体的输入框、按钮和普通正文也随字号档位缩放；根 rem 刻度保持不变。 */
-    font-size: calc(1rem * var(--font-scale, 1));
     min-height: 100vh;
     background-color: rgb(var(--md-sys-color-background-rgb));
     color: rgb(var(--md-sys-color-on-background-rgb));
@@ -108,7 +106,6 @@
   --md-elevation-5: 0px 8px 12px 6px rgb(0 0 0 / 15%), 0px 4px 4px rgb(0 0 0 / 30%);
   --md-easing-standard: cubic-bezier(0.2, 0, 0, 1);
   --md-easing-emphasized: cubic-bezier(0.2, 0, 0, 1);
-  --font-scale: 1;
 
   /* 可见视口高度 —— 由 useKeyboardAwareViewport 在移动端软键盘弹出时实时更新；
      未支持 VisualViewport / 桌面端时回退 100vh，行为与改造前一致 */
