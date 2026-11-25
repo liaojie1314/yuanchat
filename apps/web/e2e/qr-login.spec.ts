@@ -11,7 +11,7 @@
 
 import { test, expect } from "@playwright/test";
 import { waitForMSW } from "./utils/msw";
-import { clearAuth } from "./fixtures/auth.fixture";
+import { clearAuth, unlockVault } from "./fixtures/auth.fixture";
 
 test.describe("扫码登录", () => {
   test.beforeEach(async ({ page }) => {
@@ -27,6 +27,7 @@ test.describe("扫码登录", () => {
     await expect(page.getByText("已扫描")).toBeVisible({ timeout: 15_000 });
 
     // 第 3 次轮询拿到令牌，写入登录态并跳转
+    await unlockVault(page);
     await page.waitForURL("**/chat", { timeout: 15_000 });
     expect(page.url()).toContain("/chat");
   });

@@ -5,8 +5,8 @@
  * 职责：
  * - 携带 access token 建立连接（浏览器 WS 无法带 Header，token 走 query）
  * - 断线自动重连：指数退避 1s→2s→4s→8s…上限 30s，最多 10 次
- * - 发送队列：未连接时缓存，连上后按序 flush
- * - 帧分发：按 type 调用外部注册的事件处理器（由 bootstrap 注册，
+ * - 消息重发由受保护 outbox 统一处理；离线临时信令不滞留
+ * - 帧分发：按服务端顺序 await 外部注册的事件处理器（由 bootstrap 注册，
  *   避免 chatSocket ↔ store 循环导入）
  *
  * 兼容性：产物经 es2019 转译；WebSocket / JSON 在 Chrome 74 WebView 均可用。
@@ -14,7 +14,6 @@
 import { ensureFreshToken, needsRefresh } from "../api/tokenManager";
 import type { ConversationDTO } from "../api/chat";
 import { captureException } from "../observability/sentry";
-import { flushOutbox } from "../store/outboxSync";
 import { resolveWsBase } from "../config/serverEndpoint";
 
 /**
@@ -296,7 +295,7 @@ export interface ServerFrames {
 }
 
 export type FrameHandler = {
-  [K in keyof ServerFrames]?: (payload: ServerFrames[K]) => void;
+  [K in keyof ServerFrames]?: (payload: ServerFrames[K]) => void | Promise<void>;
 };
 
 /** WS 基址。来源同 `API_BASE`：用户自定义优先，否则取构建期 `VITE_WS_URL` */
@@ -326,7 +325,10 @@ type SocketState = "idle" | "connecting" | "open" | "closed";
 class ChatSocket {
   private ws: WebSocket | null = null;
   private state: SocketState = "idle";
-  private queue: string[] = [];
+  private frameTail: Promise<void> = Promise.resolve();
+  private pendingFrames = 0;
+  private frameGeneration = 0;
+  private needsReconcile = false;
   private handlers: FrameHandler = {};
   private retries = 0;
   /** 主动断开后，网络恢复事件不能重新唤起旧会话。 */
@@ -336,7 +338,11 @@ class ChatSocket {
   private sessionIdProvider: (() => string | null) | null = null;
   private lastErrorReport = 0;
   /** 重连成功后的回调（bootstrap 用来拉增量数据） */
-  onReconnect: (() => void) | null = null;
+  onReconnect: (() => void | Promise<void>) | null = null;
+  /** 初始列表与重连对账完成后领取持久 outbox；不另建内存重发队列。 */
+  onConnected: (() => void | Promise<void>) | null = null;
+  /** 存储失败或入站队列溢出时由上层决定锁定状态与提示。 */
+  onFrameError: ((error: unknown) => void) | null = null;
   /** 服务端明确吊销会话时由上层清理登录态，避免反向依赖 auth store。 */
   onSessionRevoked: ((sessionId: string | null) => void) | null = null;
   /**
@@ -530,16 +536,29 @@ class ChatSocket {
       return;
     }
     this.ws = ws;
+    const generation = ++this.frameGeneration;
+    this.pendingFrames = 0;
+    this.frameTail = Promise.resolve();
+    const current = () =>
+      this.ws === ws &&
+      this.frameGeneration === generation &&
+      (this.sessionIdProvider ? this.sessionIdProvider() : this.tokenProvider()) === sessionId &&
+      !!this.tokenProvider();
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.setState("open");
       this.retries = 0;
-      this.flushQueue();
       this.bindEnvListeners();
       this.scheduleHeartbeat(this.heartbeatInterval());
-      if (isRetry && this.onReconnect) this.onReconnect();
-      this.flushOfflineQueue();
+      this.frameTail = (async () => {
+        if ((isRetry || this.needsReconcile) && this.onReconnect) await this.onReconnect();
+        if (!current()) return;
+        if (this.onConnected) await this.onConnected();
+        if (current()) this.needsReconcile = false;
+      })().catch((error) => {
+        if (current()) this.failFrameQueue(error);
+      });
     };
 
     ws.onmessage = (event) => {
@@ -550,12 +569,14 @@ class ChatSocket {
         !this.tokenProvider()
       )
         return;
-      this.handleFrame(typeof event.data === "string" ? event.data : "");
+      this.handleFrame(typeof event.data === "string" ? event.data : "", current, generation);
     };
 
     ws.onclose = (event?: { code?: number }) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.frameGeneration++;
+      this.pendingFrames = 0;
       this.stopHeartbeat();
       if (this.state === "closed") return; // 主动断开，不重连
       this.setState("closed");
@@ -607,76 +628,83 @@ class ChatSocket {
       ws.onclose = null;
       ws.close();
     }
-    this.queue = [];
+    this.frameGeneration++;
+    this.pendingFrames = 0;
+    this.frameTail = Promise.resolve();
     this.setState("idle");
   }
 
-  /**
-   * 发送一帧；未连接时入队，连接建立后按序发出。
-   *
-   * 泛型把 payload 钉在 {@link ClientFrames} 上：帧名写错、字段缺失/多余、
-   * content 与 type 不匹配都在编译期报错，不再等服务端回 400。
-   */
-  send<K extends keyof ClientFrames>(type: K, payload: ClientFrames[K]) {
-    // 旧承载退役后不会写入队列，也不能被迟到的媒体探测重新唤起。
-    if (!this.tokenProvider()) return;
-    const frame = JSON.stringify({ type, payload });
+  /** 在线发送精确已提交帧；离线消息由唯一持久 outbox 重发，临时信令不滞留。 */
+  send<K extends keyof ClientFrames>(type: K, payload: ClientFrames[K]): boolean {
+    if (!this.tokenProvider()) return false;
     if (this.state === "open" && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(frame);
-    } else {
-      this.queue.push(frame);
-      // 掉线期间的发送尝试触发一次立即重连（若未在退避等待中）
-      if (this.state === "idle" || this.state === "closed") {
-        this.connect();
-      }
-    }
-  }
-
-  /**
-   * 链路建立后补发本地待发队列（跨重启存活的那一份）。
-   *
-   * 与 {@link ChatSocket.flushQueue} 的内存队列是两回事：后者只活在本次进程内。
-   * 回调按「字节真的写出去了吗」返回布尔 —— 走 `this.send` 会在掉线时入内存队列
-   * 并照样返回成功，补发就永远停不下来。
-   */
-  private flushOfflineQueue() {
-    void flushOutbox((payload) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-      this.ws.send(JSON.stringify({ type: "message.send", payload }));
+      this.ws.send(JSON.stringify({ type, payload }));
       return true;
-    });
-  }
-
-  private flushQueue() {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const pending = this.queue;
-    this.queue = [];
-    for (const frame of pending) {
-      this.ws.send(frame);
     }
+    if (this.state === "idle" || this.state === "closed") this.connect();
+    return false;
   }
 
-  private handleFrame(raw: string) {
+  /** 队列故障停止后续帧并保留对账标记；上层锁定时不得自动重开。 */
+  private failFrameQueue(error: unknown): void {
+    this.needsReconcile = true;
+    this.frameGeneration++;
+    this.pendingFrames = 0;
+    this.frameTail = Promise.resolve();
+    const ws = this.ws;
+    this.ws = null;
+    this.stopHeartbeat();
+    this.setState("closed");
+    if (ws) {
+      ws.onclose = null;
+      ws.close();
+    }
+    try {
+      this.onFrameError?.(error);
+    } catch {
+      /* 界面观察失败不能继续消费队列。 */
+    }
+    if (this.reconnectEnabled && !this.ws) this.scheduleReconnect();
+  }
+
+  /** pong 即时确认活性；其余帧在捕获的连接身份下有界串行 await。 */
+  private handleFrame(raw: string, current: () => boolean, generation: number): void {
     if (!raw) return;
     let env: { type?: string; payload?: unknown };
     try {
-      env = JSON.parse(raw) as { type?: string; payload?: unknown };
+      env = JSON.parse(raw) as typeof env;
     } catch {
       return;
     }
     if (!env.type) return;
-    // pong：链路活性确认 → 取消超时判决，排下一轮心跳
     if (env.type === "pong") {
       if (this.pongTimer) {
         clearTimeout(this.pongTimer);
         this.pongTimer = null;
       }
       this.scheduleHeartbeat(this.heartbeatInterval());
+      return;
     }
     const handler = this.handlers[env.type as keyof ServerFrames] as
-      | ((payload: unknown) => void)
+      | ((payload: unknown) => void | Promise<void>)
       | undefined;
-    if (handler) handler(env.payload);
+    if (!handler) return;
+    if (this.pendingFrames >= 256) {
+      this.failFrameQueue(new Error("inbound frame queue overflow"));
+      return;
+    }
+    this.pendingFrames++;
+    this.frameTail = this.frameTail
+      .then(async () => {
+        if (!current()) return;
+        await handler(env.payload);
+      })
+      .catch((error) => {
+        if (current()) this.failFrameQueue(error);
+      })
+      .finally(() => {
+        if (this.frameGeneration === generation) this.pendingFrames--;
+      });
   }
 
   private scheduleReconnect() {

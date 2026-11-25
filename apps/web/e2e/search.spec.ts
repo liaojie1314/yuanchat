@@ -13,7 +13,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 async function dispatchKey(
@@ -45,7 +45,7 @@ test.describe("Global Command Palette (Cmd/Ctrl+K)", () => {
   test.beforeEach(async ({ page }) => {
     await setAuth(page);
     await waitForMSW(page);
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
   });
 
   test("Ctrl+K opens search dialog", async ({ page }) => {

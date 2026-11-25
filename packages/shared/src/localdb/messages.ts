@@ -1,20 +1,18 @@
-/** 已确认消息的本地读写与水位推进。 */
-import { reqDone, txDone, STORE_MESSAGES, STORE_MEDIA, STORE_META } from "./db";
-import type { LocalMessageRow, MediaRow } from "./types";
-import { bumpBytes } from "./media";
+/** 已确认消息与撤销关联均通过认证封套和同一写租约。 */
+import { jsonProjection, readProtectedRow, readProtectedRows } from "./db";
+import type { LocalMessageRow } from "./types";
+import type { ChatMessage } from "../store/messageStore";
+import { mapMessage, type MessageDTO } from "../api/chat";
+import { VaultError, type PreparedWrite, type VaultContext, type VaultLease } from "../vault/types";
+import {
+  commitVaultBatch,
+  prepareVaultDelete,
+  prepareVaultWrite,
+  withVaultWrite,
+} from "../vault/writer";
+import { drainMediaCleanup, prepareMediaDeletes } from "./media";
 
-/**
- * 按新到达的 seq 推进「已连续确认到」的水位。
- *
- * **水位语义是「连续确认到哪」，不是「见过的最大 seq」。** 两者混淆即引入
- * 一个不可见的数据丢失缺陷：无条件推进后，水位一旦从 10 跳到 15，
- * 后续 `after_seq=15` 就再也补不回 11–14，这几条消息在本地永久缺失，
- * 而用户看不出来——列表是连续的，只是少了几条。
- *
- * @param current 当前水位
- * @param incomingSeq 新到达消息的 seq
- * @returns next 推进后的水位；gap 为 true 表示中间有空洞、调用方须触发 after_seq 补齐
- */
+/** 连续确认水位不跨过空洞；见过更高seq不能跳过中间消息。 */
 export function advanceWatermark(
   current: number,
   incomingSeq: number,
@@ -23,145 +21,178 @@ export function advanceWatermark(
   if (incomingSeq === current + 1) return { next: incomingSeq, gap: false };
   return { next: current, gap: true };
 }
-
-/** 批量写入消息（按 id 覆盖），单事务。 */
-export async function putMessages(db: IDBDatabase, rows: LocalMessageRow[]): Promise<void> {
-  if (rows.length === 0) return;
-  const tx = db.transaction(STORE_MESSAGES, "readwrite");
-  const store = tx.objectStore(STORE_MESSAGES);
-  for (const r of rows) store.put(r);
-  await txDone(tx);
+function normalized(ctx: VaultContext, row: LocalMessageRow): LocalMessageRow {
+  const value = row.dto as Record<string, unknown>;
+  if (!value || typeof value !== "object" || value.id !== row.id || !Array.isArray(row.mediaKeys))
+    throw new VaultError("corrupt");
+  const dto =
+    typeof value.message_type === "number"
+      ? mapMessage(value as unknown as MessageDTO, ctx.userId)
+      : (value as unknown as ChatMessage);
+  if (dto.conversationId !== row.conversationId || dto.seq !== row.seq)
+    throw new VaultError("corrupt");
+  return {
+    ...row,
+    dto: row.protectionOrigin === "legacy-unknown" ? { ...dto, transport: "legacy-unknown" } : dto,
+  };
 }
-
-/**
- * 取会话内 seq < beforeSeq 的最近 limit 条，**返回 seq 升序**。
- *
- * 游标语义与服务端 `ListBefore` 对齐（beforeSeq ≤ 0 表示从最新开始），
- * 返回序与 UI 展示序对齐（升序），因此内部用反向游标取完再 reverse。
- */
+/** 只准备认证的消息写入，由调用方与密钥/outbox/预览统一commit。 */
+export async function prepareMessageWrite(
+  lease: VaultLease,
+  row: LocalMessageRow,
+): Promise<PreparedWrite> {
+  if (!Number.isSafeInteger(row.seq) || row.seq < 0 || !row.id || !row.conversationId)
+    throw new VaultError("corrupt");
+  const old = await readProtectedRow(lease.context, "messages", row.id);
+  return prepareVaultWrite(
+    lease.context,
+    { store: "messages", key: row.id, index: { conversationId: row.conversationId, seq: row.seq } },
+    jsonProjection(row),
+    old?.revision ?? null,
+  );
+}
+/** 只准备消息行删除，媒体关联需使用prepareMessageDeletes共同处理。 */
+export async function prepareMessageDelete(
+  lease: VaultLease,
+  id: string,
+): Promise<PreparedWrite | null> {
+  const old = await readProtectedRow<LocalMessageRow>(lease.context, "messages", id);
+  return old
+    ? prepareVaultDelete(
+        lease.context,
+        {
+          store: "messages",
+          key: id,
+          index: { conversationId: old.value.conversationId, seq: old.value.seq },
+        },
+        old.revision,
+      )
+    : null;
+}
+/** 批量消息写入原子完成，不吞掉认证或磁盘错误。 */
+export async function putMessages(ctx: VaultContext, rows: LocalMessageRow[]): Promise<void> {
+  if (!rows.length) return;
+  await withVaultWrite(ctx, async (lease) =>
+    commitVaultBatch(lease, await Promise.all(rows.map((row) => prepareMessageWrite(lease, row)))),
+  );
+}
+/** 按既有复合索引取最近一页，结果按seq升序。 */
 export async function listMessagesDesc(
-  db: IDBDatabase,
+  ctx: VaultContext,
   convId: string,
   beforeSeq: number,
   limit: number,
 ): Promise<LocalMessageRow[]> {
   const upper = beforeSeq > 0 ? beforeSeq - 1 : Number.MAX_SAFE_INTEGER;
-  // 下界写成只含会话 id 的**单元素数组**：IDB 的数组键逐元素比较，
-  // 相同前缀下短数组永远排在长数组之前，故 [convId] < [convId, 任何 seq]。
-  // 这是取前缀区间的惯用写法，比拿 -Infinity 当数值下界稳妥。
-  const range = IDBKeyRange.bound([convId], [convId, upper]);
-  const tx = db.transaction(STORE_MESSAGES, "readonly");
-  const idx = tx.objectStore(STORE_MESSAGES).index("by_conv_seq");
-  const out: LocalMessageRow[] = [];
-  await new Promise<void>((resolve, reject) => {
-    // "prev" 从上界往下走，取够 limit 条即停——避免把整个会话读进内存
-    const req = idx.openCursor(range, "prev");
-    req.onsuccess = () => {
-      const cur = req.result;
-      if (cur === null || out.length >= limit) {
-        resolve();
-        return;
-      }
-      out.push(cur.value as LocalMessageRow);
-      cur.continue();
-    };
-    req.onerror = () => reject(req.error);
+  const rows = await readProtectedRows<LocalMessageRow>(ctx, "messages", {
+    index: "by_conv_seq",
+    range: IDBKeyRange.bound([convId], [convId, upper]),
+    direction: "prev",
+    limit,
   });
-  return out.reverse();
+  return rows.map((row) => normalized(ctx, row)).reverse();
 }
-
-/** 按 id 取单条消息行，不存在返回 null（编辑回放要就地改 dto）。 */
-export async function getMessage(db: IDBDatabase, id: string): Promise<LocalMessageRow | null> {
-  const tx = db.transaction(STORE_MESSAGES, "readonly");
-  const row = await reqDone<LocalMessageRow | undefined>(
-    tx.objectStore(STORE_MESSAGES).get(id) as IDBRequest<LocalMessageRow | undefined>,
-  );
-  return row === undefined ? null : row;
+/** 缺行才返回null，坏封套保留并报错。 */
+export async function getMessage(ctx: VaultContext, id: string): Promise<LocalMessageRow | null> {
+  const row = await readProtectedRow<LocalMessageRow>(ctx, "messages", id);
+  return row ? normalized(ctx, row.value) : null;
 }
-
-/** 本地实际存着的最大 seq（不是水位），无消息返回 0。 */
-export async function maxStoredSeq(db: IDBDatabase, convId: string): Promise<number> {
-  const newest = await listMessagesDesc(db, convId, 0, 1);
-  return newest.length === 0 ? 0 : newest[0].seq;
+/** 实际最大seq不同于连续水位，无消息为零。 */
+export async function maxStoredSeq(ctx: VaultContext, convId: string): Promise<number> {
+  return (await listMessagesDesc(ctx, convId, 0, 1))[0]?.seq ?? 0;
 }
-
-/** 每会话本地保留的消息条数上限。超出部分仍可联网翻，只是离线看不到。 */
+/** 既有每会话保留窗口，不扩成永久加密档案。 */
 export const RETENTION_PER_CONV = 500;
-
-/**
- * 删除消息行，并连带删除它引用的 media blob、同步扣减配额账本。
- *
- * **撤回 / 清空 / 保留窗口淘汰三条路径必须都走这里。** 原因：`media` store 按
- * objectKey 寻址、与消息生命周期解耦，而 `message.recalled` 帧只带 message_id
- * **不带 objectKey**。若消息行已被淘汰掉，撤回时就无从得知该删哪个 blob，
- * blob 会变成永久孤儿——既占配额，又能被后续渲染命中，**等于撤回没生效**。
- *
- * 维持「消息行在，blob 才在」这条不变量，撤回落到不存在的行上时 no-op 才是正确的。
- */
-export async function dropMessages(db: IDBDatabase, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  const tx = db.transaction([STORE_MESSAGES, STORE_MEDIA, STORE_META], "readwrite");
-  const msgStore = tx.objectStore(STORE_MESSAGES);
-  const mediaStore = tx.objectStore(STORE_MEDIA);
-  let freed = 0;
-  for (const id of ids) {
-    const row = await reqDone<LocalMessageRow | undefined>(
-      msgStore.get(id) as IDBRequest<LocalMessageRow | undefined>,
-    );
-    if (row === undefined) continue;
-    for (const key of row.mediaKeys) {
-      const blob = await reqDone<MediaRow | undefined>(
-        mediaStore.get(key) as IDBRequest<MediaRow | undefined>,
-      );
-      if (blob !== undefined) {
-        freed += blob.bytes;
-        mediaStore.delete(key);
-      }
-    }
-    msgStore.delete(id);
-  }
-  if (freed > 0) bumpBytes(tx, -freed);
-  await txDone(tx);
+/** 自动重放不能重新保存已淘汰的消息；显式服务器历史不使用此水位撤销访问。 */
+export async function getRetentionFloor(ctx: VaultContext, convId: string): Promise<number> {
+  const row = await readProtectedRow<number>(ctx, "meta", `retention:${convId}`);
+  if (row && (!Number.isSafeInteger(row.value) || row.value < 0)) throw new VaultError("corrupt");
+  return row?.value ?? 0;
 }
-
-/**
- * 删除会话内 seq <= maxSeqInclusive 的消息（清空聊天记录水位推进时调用）。
- * 返回删除条数。水位为 0 时不删任何东西。
- */
+/** 删除消息仅释放无其他消息引用的媒体，账本与清理任务属于同一提交。 */
+export async function prepareMessageDeletes(
+  lease: VaultLease,
+  ids: readonly string[],
+  replacements: readonly LocalMessageRow[] = [],
+): Promise<PreparedWrite[]> {
+  const deleting = new Set(ids);
+  const replacing = new Set(replacements.map((row) => row.id));
+  const rows = await readProtectedRows<LocalMessageRow>(lease.context, "messages");
+  const retained = new Set(
+    [...rows.filter((row) => !deleting.has(row.id) && !replacing.has(row.id)), ...replacements]
+      .filter((row) => !(normalized(lease.context, row).dto as ChatMessage).recalled)
+      .flatMap((row) => row.mediaKeys),
+  );
+  const removed = rows.filter((row) => deleting.has(row.id));
+  const previous = rows.filter((row) => deleting.has(row.id) || replacing.has(row.id));
+  const keys = [...new Set(previous.flatMap((row) => row.mediaKeys))].filter(
+    (key) => !retained.has(key),
+  );
+  const writes = await prepareMediaDeletes(lease, keys);
+  for (const row of removed) {
+    const deletion = await prepareMessageDelete(lease, row.id);
+    if (deletion) writes.push(deletion);
+    const cid = (row.dto as ChatMessage).clientMsgId;
+    if (cid) {
+      const acknowledged = await readProtectedRow(lease.context, "meta", `acknowledged:${cid}`);
+      if (acknowledged)
+        writes.push(
+          await prepareVaultDelete(
+            lease.context,
+            {
+              store: "meta",
+              key: `acknowledged:${cid}`,
+              index: {},
+            },
+            acknowledged.revision,
+          ),
+        );
+    }
+  }
+  return writes;
+}
+/** 删除提交之后才清自有媒体块；失败保持持久化清理任务。 */
+export async function dropMessages(ctx: VaultContext, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await withVaultWrite(ctx, async (lease) => {
+    const writes = await prepareMessageDeletes(lease, ids);
+    if (writes.length) await commitVaultBatch(lease, writes);
+  });
+  await drainMediaCleanup(ctx);
+}
+/** 清空水位以内删除；控制水位由外层同步层和本写集合一起提交。 */
 export async function dropMessagesBelowSeq(
-  db: IDBDatabase,
+  ctx: VaultContext,
   convId: string,
   maxSeqInclusive: number,
 ): Promise<number> {
   if (maxSeqInclusive <= 0) return 0;
-  const range = IDBKeyRange.bound([convId], [convId, maxSeqInclusive]);
-  const tx = db.transaction(STORE_MESSAGES, "readonly");
-  const idx = tx.objectStore(STORE_MESSAGES).index("by_conv_seq");
-  const rows = await reqDone<LocalMessageRow[]>(idx.getAll(range) as IDBRequest<LocalMessageRow[]>);
+  const rows = await listMessagesDesc(ctx, convId, maxSeqInclusive + 1, Number.MAX_SAFE_INTEGER);
   await dropMessages(
-    db,
-    rows.map((r) => r.id),
+    ctx,
+    rows.map((row) => row.id),
   );
   return rows.length;
 }
-
-/**
- * 保留窗口淘汰：只留最近 RETENTION_PER_CONV 条，返回删除条数。
- *
- * **只在「会话关闭」与「冷启动」两个时机调用。** 写入即淘汰会在用户正往上
- * 翻历史时把刚渲染出来的旧消息删掉，表现为列表在手里跳。
- */
-export async function pruneConversation(db: IDBDatabase, convId: string): Promise<number> {
-  const range = IDBKeyRange.bound([convId], [convId, Number.MAX_SAFE_INTEGER]);
-  const tx = db.transaction(STORE_MESSAGES, "readonly");
-  const idx = tx.objectStore(STORE_MESSAGES).index("by_conv_seq");
-  const rows = await reqDone<LocalMessageRow[]>(idx.getAll(range) as IDBRequest<LocalMessageRow[]>);
-  if (rows.length <= RETENTION_PER_CONV) return 0;
-  // getAll 按索引升序，最老的在前
-  const doomed = rows.slice(0, rows.length - RETENTION_PER_CONV);
-  await dropMessages(
-    db,
-    doomed.map((r) => r.id),
-  );
-  return doomed.length;
+/** 离开会话/冷启动才淘汰，不在翻历史时主动删除刚载入的条目。 */
+export async function pruneConversation(ctx: VaultContext, convId: string): Promise<number> {
+  const count = await withVaultWrite(ctx, async (lease) => {
+    const rows = await listMessagesDesc(ctx, convId, 0, Number.MAX_SAFE_INTEGER);
+    const removed = rows.slice(0, Math.max(0, rows.length - RETENTION_PER_CONV));
+    if (!removed.length) return 0;
+    const key = `retention:${convId}`;
+    const old = await readProtectedRow<number>(ctx, "meta", key);
+    const floor = Math.max(await getRetentionFloor(ctx, convId), removed[removed.length - 1].seq);
+    const writes = await prepareMessageDeletes(
+      lease,
+      removed.map((row) => row.id),
+    );
+    writes.push(
+      await prepareVaultWrite(ctx, { store: "meta", key, index: {} }, floor, old?.revision ?? null),
+    );
+    await commitVaultBatch(lease, writes);
+    return removed.length;
+  });
+  await drainMediaCleanup(ctx);
+  return count;
 }

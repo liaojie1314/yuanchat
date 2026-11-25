@@ -7,14 +7,14 @@
  */
 
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.describe("Favorites Page", () => {
   test.beforeEach(async ({ page }) => {
     await setAuth(page);
     await waitForMSW(page);
-    await page.goto("/favorites");
+    await gotoAuthenticated(page, "/favorites");
   });
 
   test("favorites page is accessible", async ({ page }) => {

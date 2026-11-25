@@ -5,6 +5,12 @@
  * sendText 乐观插入 → applyAck 补 seq → applyRead 已读翻转，
  * receiveMessage 去重、setTyping 自动清除、ack 超时 → failed → retrySend。
  */
+import {
+  openStoreFixture,
+  closeStoreFixture,
+  flushStoreRequests,
+} from "../vault/__tests__/storeFixtures";
+import { currentVault } from "../vault/runtime";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setMessageMockMode, useMessageStore } from "../store/messageStore";
 import type { ChatMessage } from "../store/messageStore";
@@ -12,7 +18,10 @@ import { chatSocket } from "../ws/chatSocket";
 import * as filesApi from "../api/files";
 import i18n from "@yuanchat/design-system/i18n";
 import { useToastStore } from "../store/toastStore";
-import { setFileSink, __resetFileSink } from "../download/fileSink";
+import { setNativeVaultProvider } from "../vault/nativeProvider";
+import { setVaultFileStorage } from "../vault/chunks";
+import { idbVaultFiles } from "../vault/idbFiles";
+import { openVaultDb } from "../vault/db";
 
 const CONV = "conv-1";
 
@@ -25,21 +34,25 @@ function reset() {
   });
 }
 
-beforeEach(() => {
-  vi.useFakeTimers();
+beforeEach(async () => {
+  await openStoreFixture([CONV, "c1", "c2"]);
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   setMessageMockMode(false);
   reset();
   // 隔离网络：send 打桩
-  vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+  vi.spyOn(chatSocket, "send").mockReturnValue(true);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+  closeStoreFixture();
 });
 
 describe("messageStore (real mode)", () => {
-  it("sendText optimistically inserts a sending message and emits message.send", () => {
+  it("sendText optimistically inserts a sending message and emits message.send", async () => {
     const id = useMessageStore.getState().sendText(CONV, "hello");
 
     const list = useMessageStore.getState().messagesByConv[CONV];
@@ -48,6 +61,7 @@ describe("messageStore (real mode)", () => {
     expect(list[0].status).toBe("sending");
     expect(list[0].clientMsgId).toBe(id);
 
+    await flushStoreRequests();
     expect(chatSocket.send).toHaveBeenCalledWith(
       "message.send",
       expect.objectContaining({
@@ -58,19 +72,19 @@ describe("messageStore (real mode)", () => {
     );
   });
 
-  it("applyAck marks message sent with server seq", () => {
+  it("applyAck marks message sent with server seq", async () => {
     const id = useMessageStore.getState().sendText(CONV, "hi");
-    useMessageStore.getState().applyAck(id, "srv-42", CONV, 42, Date.now());
+    await useMessageStore.getState().applyAck(id, "srv-42", CONV, 42, Date.now());
 
     const msg = useMessageStore.getState().messagesByConv[CONV][0];
     expect(msg.status).toBe("sent");
     expect(msg.seq).toBe(42);
   });
 
-  it("applyAck promotes optimistic id to server message id so recall-by-server-id works", () => {
+  it("applyAck promotes optimistic id to server message id so recall-by-server-id works", async () => {
     const clientId = useMessageStore.getState().sendText(CONV, "recall me");
     const serverId = "srv-msg-777";
-    useMessageStore.getState().applyAck(clientId, serverId, CONV, 5, Date.now());
+    await useMessageStore.getState().applyAck(clientId, serverId, CONV, 5, Date.now());
 
     const msg = useMessageStore.getState().messagesByConv[CONV][0];
     // id 从本地 client id 提升为服务端 message id（撤回、去重都以服务端 id 为准）
@@ -81,14 +95,15 @@ describe("messageStore (real mode)", () => {
     expect(msg.clientMsgId).toBe(clientId);
 
     // 撤回帧携带服务端 message_id → applyRecall(按 id) 现在能命中并翻转
-    useMessageStore.getState().applyRecall(CONV, serverId, "我");
+    await useMessageStore.getState().applyRecall(CONV, serverId, "我");
     const recalled = useMessageStore.getState().messagesByConv[CONV][0];
     expect(recalled.recalled).toBe(true);
     expect(recalled.text).toBeUndefined();
   });
 
-  it("marks message failed when ack does not arrive in time", () => {
+  it("marks message failed when ack does not arrive in time", async () => {
     const id = useMessageStore.getState().sendText(CONV, "lost");
+    await flushStoreRequests();
     vi.advanceTimersByTime(5001);
 
     const msg = useMessageStore.getState().messagesByConv[CONV][0];
@@ -96,33 +111,37 @@ describe("messageStore (real mode)", () => {
     expect(msg.status).toBe("failed");
   });
 
-  it("ack before timeout prevents failed state", () => {
+  it("ack before timeout prevents failed state", async () => {
     const id = useMessageStore.getState().sendText(CONV, "ok");
+    await flushStoreRequests();
     vi.advanceTimersByTime(2000);
-    useMessageStore.getState().applyAck(id, "srv-7", CONV, 7, Date.now());
+    await useMessageStore.getState().applyAck(id, "srv-7", CONV, 7, Date.now());
+    await flushStoreRequests();
     vi.advanceTimersByTime(10_000);
 
     expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("sent");
   });
 
-  it("retrySend resends with the same client_msg_id", () => {
+  it("retrySend resends with the same client_msg_id", async () => {
     const id = useMessageStore.getState().sendText(CONV, "retry me");
+    await flushStoreRequests();
     vi.advanceTimersByTime(5001);
     expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("failed");
 
     useMessageStore.getState().retrySend(CONV, id);
     expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("sending");
 
+    await flushStoreRequests();
     const calls = vi.mocked(chatSocket.send).mock.calls.filter(([t]) => t === "message.send");
     expect(calls).toHaveLength(2);
     expect((calls[1][1] as { client_msg_id: string }).client_msg_id).toBe(id);
   });
 
-  it("applyRead flips own sent messages up to seq", () => {
+  it("applyRead flips own sent messages up to seq", async () => {
     const id1 = useMessageStore.getState().sendText(CONV, "a");
     const id2 = useMessageStore.getState().sendText(CONV, "b");
-    useMessageStore.getState().applyAck(id1, "srv-a", CONV, 1, Date.now());
-    useMessageStore.getState().applyAck(id2, "srv-b", CONV, 2, Date.now());
+    await useMessageStore.getState().applyAck(id1, "srv-a", CONV, 1, Date.now());
+    await useMessageStore.getState().applyAck(id2, "srv-b", CONV, 2, Date.now());
 
     useMessageStore.getState().applyRead(CONV, 1);
 
@@ -131,7 +150,7 @@ describe("messageStore (real mode)", () => {
     expect(list[1].status).toBe("sent");
   });
 
-  it("receiveMessage appends and dedupes by id / clientMsgId", () => {
+  it("receiveMessage appends and dedupes by id / clientMsgId", async () => {
     const incoming: ChatMessage = {
       id: "srv-1",
       conversationId: CONV,
@@ -161,7 +180,7 @@ describe("messageStore (real mode)", () => {
     expect(useMessageStore.getState().messagesByConv[CONV]).toHaveLength(2);
   });
 
-  it("incoming peer message clears typing indicator", () => {
+  it("incoming peer message clears typing indicator", async () => {
     useMessageStore.getState().setTyping(CONV, "Bob");
     expect(useMessageStore.getState().typingByConv[CONV]).toBe("Bob");
 
@@ -177,25 +196,30 @@ describe("messageStore (real mode)", () => {
     expect(useMessageStore.getState().typingByConv[CONV]).toBeUndefined();
   });
 
-  it("setTyping auto-clears after 4s", () => {
+  it("setTyping auto-clears after 4s", async () => {
     useMessageStore.getState().setTyping(CONV, "Bob");
+    await flushStoreRequests();
     vi.advanceTimersByTime(3999);
     expect(useMessageStore.getState().typingByConv[CONV]).toBe("Bob");
+    await flushStoreRequests();
     vi.advanceTimersByTime(1);
     expect(useMessageStore.getState().typingByConv[CONV]).toBeUndefined();
   });
 
-  it("repeated typing extends the clear timer", () => {
+  it("repeated typing extends the clear timer", async () => {
     useMessageStore.getState().setTyping(CONV, "Bob");
+    await flushStoreRequests();
     vi.advanceTimersByTime(3000);
     useMessageStore.getState().setTyping(CONV, "Bob");
+    await flushStoreRequests();
     vi.advanceTimersByTime(3000);
     expect(useMessageStore.getState().typingByConv[CONV]).toBe("Bob");
+    await flushStoreRequests();
     vi.advanceTimersByTime(1000);
     expect(useMessageStore.getState().typingByConv[CONV]).toBeUndefined();
   });
 
-  it("applyRecall flags the target message and clears its text, leaving others intact", () => {
+  it("applyRecall flags the target message and clears its text, leaving others intact", async () => {
     useMessageStore.setState({
       messagesByConv: {
         [CONV]: [
@@ -222,7 +246,7 @@ describe("messageStore (real mode)", () => {
       },
     });
 
-    useMessageStore.getState().applyRecall(CONV, "m-1", "我");
+    await useMessageStore.getState().applyRecall(CONV, "m-1", "我");
 
     const list = useMessageStore.getState().messagesByConv[CONV];
     expect(list[0].recalled).toBe(true);
@@ -232,7 +256,7 @@ describe("messageStore (real mode)", () => {
     expect(list[1].text).toBe("保留我");
   });
 
-  it("applyRecall is a no-op for unknown conversation / message id", () => {
+  it("applyRecall is a no-op for unknown conversation / message id", async () => {
     useMessageStore.setState({
       messagesByConv: {
         [CONV]: [
@@ -241,15 +265,15 @@ describe("messageStore (real mode)", () => {
       },
     });
 
-    useMessageStore.getState().applyRecall("missing-conv", "m-1", "我");
-    useMessageStore.getState().applyRecall(CONV, "missing-msg", "我");
+    await useMessageStore.getState().applyRecall("missing-conv", "m-1", "我");
+    await useMessageStore.getState().applyRecall(CONV, "missing-msg", "我");
 
     const list = useMessageStore.getState().messagesByConv[CONV];
     expect(list[0].recalled).toBeUndefined();
     expect(list[0].text).toBe("x");
   });
 
-  it("applyRecall 保留自己文本消息原文供重新编辑", () => {
+  it("applyRecall 保留自己文本消息原文供重新编辑", async () => {
     useMessageStore.setState({
       messagesByConv: {
         c1: [
@@ -264,7 +288,7 @@ describe("messageStore (real mode)", () => {
         ],
       },
     });
-    useMessageStore.getState().applyRecall("c1", "m1", "我");
+    await useMessageStore.getState().applyRecall("c1", "m1", "我");
     const m = useMessageStore.getState().messagesByConv.c1[0];
     expect(m.recalled).toBe(true);
     expect(m.text).toBeUndefined();
@@ -272,7 +296,7 @@ describe("messageStore (real mode)", () => {
     expect(typeof m.recalledAtMs).toBe("number");
   });
 
-  it("applyRecall 对他人消息不保留原文", () => {
+  it("applyRecall 对他人消息不保留原文", async () => {
     useMessageStore.setState({
       messagesByConv: {
         c1: [
@@ -287,18 +311,18 @@ describe("messageStore (real mode)", () => {
         ],
       },
     });
-    useMessageStore.getState().applyRecall("c1", "m2", "对方");
+    await useMessageStore.getState().applyRecall("c1", "m2", "对方");
     expect(useMessageStore.getState().messagesByConv.c1[0].recalledText).toBeUndefined();
   });
 
-  it("setComposerInsert 写入与清空", () => {
+  it("setComposerInsert 写入与清空", async () => {
     useMessageStore.getState().setComposerInsert("draft");
     expect(useMessageStore.getState().composerInsert).toBe("draft");
     useMessageStore.getState().setComposerInsert(null);
     expect(useMessageStore.getState().composerInsert).toBeNull();
   });
 
-  it("applyReaction 新增/更新/清零回应聚合", () => {
+  it("applyReaction 新增/更新/清零回应聚合", async () => {
     useMessageStore.setState({
       messagesByConv: {
         c1: [
@@ -336,7 +360,7 @@ describe("messageStore.sendImage (real mode)", () => {
     vi.useFakeTimers();
     setMessageMockMode(false);
     reset();
-    vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+    vi.spyOn(chatSocket, "send").mockReturnValue(true);
     // node 环境无 URL.createObjectURL / canvas：桩掉本地预览与压缩
     // revokeObjectURL 用 vi.fn 以便断言 ack 后释放 blob（防长会话内存泄漏）
     revokeSpy = vi.fn();
@@ -372,6 +396,7 @@ describe("messageStore.sendImage (real mode)", () => {
     expect(list[0].image?.key).toBe("images/2026/07/k.jpg");
 
     // WS 帧带 image content + 对象 key + 尺寸
+    await flushStoreRequests();
     const call = vi.mocked(chatSocket.send).mock.calls.find(([tp]) => tp === "message.send");
     expect(call?.[1]).toEqual(
       expect.objectContaining({
@@ -407,7 +432,7 @@ describe("messageStore.sendImage (real mode)", () => {
 
     await useMessageStore.getState().sendImage(CONV, new Blob(["src"], { type: "image/jpeg" }));
     const clientId = useMessageStore.getState().messagesByConv[CONV][0].clientMsgId!;
-    useMessageStore.getState().applyAck(clientId, "srv-img-1", CONV, 9, Date.now());
+    await useMessageStore.getState().applyAck(clientId, "srv-img-1", CONV, 9, Date.now());
 
     const msg = useMessageStore.getState().messagesByConv[CONV][0];
     expect(msg.status).toBe("sent");
@@ -429,7 +454,7 @@ describe("messageStore.sendImage (real mode)", () => {
     expect(before.image?.localUrl).toBe("blob:local-1");
 
     const clientId = before.clientMsgId!;
-    useMessageStore.getState().applyAck(clientId, "srv-img-1", CONV, 9, Date.now());
+    await useMessageStore.getState().applyAck(clientId, "srv-img-1", CONV, 9, Date.now());
 
     const after = useMessageStore.getState().messagesByConv[CONV][0];
     // ack 后 localUrl 被清除，且旧 blob URL 已撤销（长会话内存不再堆积压缩图）
@@ -446,7 +471,7 @@ describe("messageStore.sendFile (real mode)", () => {
     vi.useFakeTimers();
     setMessageMockMode(false);
     reset();
-    vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+    vi.spyOn(chatSocket, "send").mockReturnValue(true);
     revokeSpy = vi.fn();
     vi.stubGlobal("URL", { createObjectURL: () => "blob:file-1", revokeObjectURL: revokeSpy });
   });
@@ -474,6 +499,7 @@ describe("messageStore.sendFile (real mode)", () => {
     expect(m.status).toBe("sending");
     expect(m.file?.key).toBe("files/2026/07/k.pdf");
 
+    await flushStoreRequests();
     const call = vi.mocked(chatSocket.send).mock.calls.find(([tp]) => tp === "message.send");
     expect(call?.[1]).toEqual(
       expect.objectContaining({
@@ -510,7 +536,7 @@ describe("messageStore.sendFile (real mode)", () => {
     const file = new File(["x"], "a.pdf", { type: "application/pdf" });
     await useMessageStore.getState().sendFile(CONV, file);
     const clientId = useMessageStore.getState().messagesByConv[CONV][0].clientMsgId!;
-    useMessageStore.getState().applyAck(clientId, "srv-f-1", CONV, 3, Date.now());
+    await useMessageStore.getState().applyAck(clientId, "srv-f-1", CONV, 3, Date.now());
 
     const after = useMessageStore.getState().messagesByConv[CONV][0];
     expect(after.status).toBe("sent");
@@ -522,7 +548,8 @@ describe("messageStore.sendFile (real mode)", () => {
 
 describe("附件发送先落盘后发帧", () => {
   afterEach(() => {
-    __resetFileSink();
+    setNativeVaultProvider(null);
+    setVaultFileStorage(null);
     vi.unstubAllGlobals();
   });
 
@@ -537,26 +564,31 @@ describe("附件发送先落盘后发帧", () => {
       vi.spyOn(filesApi, "uploadToTicket").mockResolvedValue(undefined);
       const blob = new Blob([new Uint8Array([1, 2])], { type: "image/jpeg" });
       vi.spyOn(filesApi, "compressImage").mockResolvedValue({ blob, width: 1, height: 1 });
-      const disk = new Map<string, Uint8Array>();
       let finish!: () => void;
       let entered!: () => void;
       const writing = new Promise<void>((resolve) => {
         entered = resolve;
       });
-      setFileSink({
-        save: async (bytes, name) => {
+      // 系统provider仅提供原生能力标志；密钥与实际密文仍由真实测试保险库处理。
+      setNativeVaultProvider({
+        create: async () => {
+          throw new Error("unused");
+        },
+        unlock: async () => {
+          throw new Error("unused");
+        },
+      });
+      const backing = {
+        ...idbVaultFiles,
+        write: async (...args: Parameters<typeof idbVaultFiles.write>) => {
           entered();
           await new Promise<void>((resolve) => {
             finish = resolve;
           });
-          disk.set(name, bytes);
-          return name;
+          await idbVaultFiles.write(...args);
         },
-        read: async (name) => disk.get(name)!,
-        remove: async (name) => {
-          disk.delete(name);
-        },
-      });
+      };
+      setVaultFileStorage(backing);
       const store = useMessageStore.getState();
       const file = new File([blob], "a.jpg", { type: "image/jpeg" });
       const pending =
@@ -570,16 +602,24 @@ describe("附件发送先落盘后发帧", () => {
       await Promise.resolve();
       await Promise.resolve();
       try {
+        await flushStoreRequests();
         expect(chatSocket.send).not.toHaveBeenCalled();
       } finally {
         finish();
         await pending;
       }
       const id = useMessageStore.getState().messagesByConv[CONV][0].clientMsgId!;
-      useMessageStore.getState().applyAck(id, "server-staged", CONV, 1, Date.now());
+      await useMessageStore.getState().applyAck(id, "server-staged", CONV, 1, Date.now());
       await Promise.resolve();
       await Promise.resolve();
-      expect(disk.size).toBe(0);
+      const protectedDb = await openVaultDb(currentVault());
+      const count = await new Promise<number>((resolve, reject) => {
+        const req = protectedDb.transaction("vaultChunks").objectStore("vaultChunks").count();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      protectedDb.close();
+      expect(count).toBe(0);
       expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("sent");
     },
   );
@@ -629,7 +669,7 @@ describe("messageStore.sendVideo (real mode)", () => {
     setMessageMockMode(false);
     reset();
     useToastStore.setState({ toasts: [] });
-    vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+    vi.spyOn(chatSocket, "send").mockReturnValue(true);
     revokeSpy = vi.fn();
     vi.stubGlobal("URL", { createObjectURL: () => "blob:video-1", revokeObjectURL: revokeSpy });
   });
@@ -657,6 +697,7 @@ describe("messageStore.sendVideo (real mode)", () => {
     expect(m.video?.width).toBe(1280);
     expect(m.video?.height).toBe(720);
 
+    await flushStoreRequests();
     const call = vi.mocked(chatSocket.send).mock.calls.find(([tp]) => tp === "message.send");
     expect(call?.[1]).toEqual({
       conversation_id: CONV,
@@ -736,7 +777,7 @@ describe("messageStore.sendVideo (real mode)", () => {
 
     await useMessageStore.getState().sendVideo(CONV, videoFile());
     const clientId = useMessageStore.getState().messagesByConv[CONV][0].clientMsgId!;
-    useMessageStore.getState().applyAck(clientId, "srv-v-1", CONV, 7, Date.now());
+    await useMessageStore.getState().applyAck(clientId, "srv-v-1", CONV, 7, Date.now());
 
     const after = useMessageStore.getState().messagesByConv[CONV][0];
     expect(after.status).toBe("sent");
@@ -747,13 +788,16 @@ describe("messageStore.sendVideo (real mode)", () => {
 });
 
 describe("messageStore (mock mode)", () => {
-  it("simulates sent → read receipts without network", () => {
+  it("simulates sent → read receipts without network", async () => {
     setMessageMockMode(true);
     const id = useMessageStore.getState().sendText(CONV, "demo");
+    await flushStoreRequests();
     expect(chatSocket.send).not.toHaveBeenCalled();
 
+    await flushStoreRequests();
     vi.advanceTimersByTime(700);
     expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("sent");
+    await flushStoreRequests();
     vi.advanceTimersByTime(900);
     expect(useMessageStore.getState().messagesByConv[CONV][0].status).toBe("read");
     expect(useMessageStore.getState().messagesByConv[CONV][0].id).toBe(id);
@@ -763,7 +807,7 @@ describe("messageStore (mock mode)", () => {
 describe("messageStore.clearConversation", () => {
   const CONV_B = "conv-b";
 
-  it("empties messages and resets hasMore for the target conversation only", () => {
+  it("empties messages and resets hasMore for the target conversation only", async () => {
     useMessageStore.setState({
       messagesByConv: {
         [CONV]: [
@@ -791,7 +835,7 @@ describe("messageStore.clearConversation", () => {
       hasMoreByConv: { [CONV]: true, [CONV_B]: true },
     });
 
-    useMessageStore.getState().clearConversation(CONV);
+    await useMessageStore.getState().clearConversation(CONV);
 
     const state = useMessageStore.getState();
     expect(state.messagesByConv[CONV]).toEqual([]);
@@ -801,7 +845,7 @@ describe("messageStore.clearConversation", () => {
   });
 
   describe("sendSticker", () => {
-    it("optimistically inserts a sticker message with sending status", () => {
+    it("optimistically inserts a sticker message with sending status", async () => {
       useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {} });
       useMessageStore.getState().sendSticker("c1", {
         id: "s1",
@@ -824,7 +868,7 @@ describe("messageStore.clearConversation", () => {
 
     // 帧格式必须与服务端 buildContent 的 case "sticker" 完全对齐：
     // content 是对象（非 JSON 字符串）、带 type、四字段齐全，否则服务端回 400 且贴纸发不出去。
-    it("emits a message.send frame matching the server sticker contract", () => {
+    it("emits a message.send frame matching the server sticker contract", async () => {
       useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {} });
       useMessageStore.getState().sendSticker("c1", {
         id: "s1",
@@ -833,6 +877,7 @@ describe("messageStore.clearConversation", () => {
         height: 96,
       });
 
+      await flushStoreRequests();
       const call = vi.mocked(chatSocket.send).mock.calls.find(([tp]) => tp === "message.send");
       expect(call).toBeTruthy();
       const payload = call![1] as {
@@ -851,7 +896,7 @@ describe("messageStore.clearConversation", () => {
       expect(payload.client_msg_id).toBeTruthy();
     });
 
-    it("marks the sticker failed when no ack arrives before the timeout", () => {
+    it("marks the sticker failed when no ack arrives before the timeout", async () => {
       useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {} });
       useMessageStore.getState().sendSticker("c1", {
         id: "s1",
@@ -860,6 +905,7 @@ describe("messageStore.clearConversation", () => {
         height: 96,
       });
 
+      await flushStoreRequests();
       vi.advanceTimersByTime(20_000);
 
       expect(useMessageStore.getState().messagesByConv["c1"][0].status).toBe("failed");
@@ -867,7 +913,7 @@ describe("messageStore.clearConversation", () => {
 
     // 贴纸没有本地 blob 可重传，重试就是按原 client_msg_id 重发同一帧；
     // 若 retrySend 漏了 sticker 分支，会落到文本路径被 `if (!msg.text) return` 静默吞掉。
-    it("retrySend re-emits the same sticker frame with the original client_msg_id", () => {
+    it("retrySend re-emits the same sticker frame with the original client_msg_id", async () => {
       useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {} });
       useMessageStore.getState().sendSticker("c1", {
         id: "s1",
@@ -875,6 +921,7 @@ describe("messageStore.clearConversation", () => {
         width: 96,
         height: 96,
       });
+      await flushStoreRequests();
       vi.advanceTimersByTime(20_000);
       const msg = useMessageStore.getState().messagesByConv["c1"][0];
       expect(msg.status).toBe("failed");
@@ -883,6 +930,7 @@ describe("messageStore.clearConversation", () => {
       useMessageStore.getState().retrySend("c1", msg.id);
 
       expect(useMessageStore.getState().messagesByConv["c1"][0].status).toBe("sending");
+      await flushStoreRequests();
       const call = vi.mocked(chatSocket.send).mock.calls.find(([tp]) => tp === "message.send");
       expect(call).toBeTruthy();
       const payload = call![1] as { content: Record<string, unknown>; client_msg_id: string };

@@ -1,113 +1,141 @@
-/**
- * 会话列表投影的落盘与水合。
- *
- * 与消息侧同一姿态：本地是投影、服务端是真源。
- */
+/** 会话投影与成员访问撤销的受保护同步，所有写入先准备再一次提交。 */
 import {
-  localDb,
   listConversations,
-  replaceConversations,
-  putConversations,
-  deleteConversations,
   getConversation,
-  dropMessages,
-  listMessagesDesc,
+  prepareConversationWrite,
+  prepareConversationDelete,
+  prepareMessageDeletes,
+  drainMediaCleanup,
+  listOutbox,
+  listMeta,
+  getOutbox,
   type LocalConversationRow,
 } from "../localdb";
+import { allLocalMessages } from "./messageLocalSync";
+import { prepareForgetOutbox, drainOutboxFileCleanup } from "./outboxSync";
+import {
+  commitVaultBatch,
+  prepareVaultDelete,
+  prepareVaultWrite,
+  readVaultRow,
+  withVaultWrite,
+} from "../vault/writer";
+import type { PreparedWrite, VaultContext, VaultLease } from "../vault/types";
+import { VaultError } from "../vault/types";
 import type { Conversation } from "./conversationStore";
 
-/** 取某会话在本地的全部消息 id（用于连带清理）。 */
-async function allMessageIdsOf(db: IDBDatabase, convId: string): Promise<string[]> {
-  // 取一个远超保留窗口的 limit，一次拿全（保留窗口上限 500，这里给足余量）
-  const rows = await listMessagesDesc(db, convId, 0, 10_000);
-  return rows.map((r) => r.id);
+/** 列表刷新保留本地水位和可证明来自当前最后消息的预览。 */
+async function projectedRow(
+  ctx: VaultContext,
+  conv: Conversation,
+  old: LocalConversationRow | null,
+): Promise<LocalConversationRow> {
+  const previous = old?.dto as Conversation | undefined;
+  const currentSeq = previous?.lastSeq ?? 0;
+  const incomingSeq = conv.lastSeq ?? 0;
+  const confirmedPreview =
+    old?.previewMessageId !== undefined && old.previewSeq === Math.max(currentSeq, incomingSeq);
+  const pending =
+    old?.previewMessageId && old.previewSeq === undefined && incomingSeq <= currentSeq
+      ? await getOutbox(ctx, old.previewMessageId)
+      : null;
+  const keepPreview = confirmedPreview || pending?.conversationId === conv.id;
+  return {
+    id: conv.id,
+    dto: {
+      ...conv,
+      lastSeq: Math.max(currentSeq, incomingSeq),
+      ...(keepPreview ? { lastMessage: previous?.lastMessage, lastTime: previous?.lastTime } : {}),
+    },
+    maxSeq: old?.maxSeq ?? 0,
+    clearedBeforeSeq: old?.clearedBeforeSeq ?? 0,
+    previewMessageId: keepPreview ? old?.previewMessageId : undefined,
+    previewSeq: keepPreview ? old?.previewSeq : undefined,
+    updatedAt: Date.now(),
+  };
 }
 
-/**
- * 整表替换会话列表，并清掉**不在新列表里**的会话的消息与 blob。
- *
- * 本地有、服务端列表没有的会话 = 已解散的群或自己已被踢出。留着它是一个点进去
- * 就 403 的僵尸条目；而留着它的本地消息更糟 —— 用户被踢出群之后，
- * **断网仍能翻那个群的全部历史**，等于绕过了成员校验。
- *
- * 同一会话再次落盘时**保留既有水位**（maxSeq / clearedBeforeSeq）：
- * 整表替换的是服务端 DTO 快照，水位是本地状态，冲掉它会让下次补齐从 0 开始全量重拉。
- */
-export async function persistConversationList(list: Conversation[]): Promise<void> {
-  const db = localDb();
-  if (db === null) return;
-  try {
+/** 撤销整批会话的消息/媒体、草稿/文件和会话访问，供整表刷新及主动离群共用。 */
+async function prepareForgotten(lease: VaultLease, ids: string[]): Promise<PreparedWrite[]> {
+  const ctx = lease.context;
+  const messageIds: string[] = [];
+  for (const id of ids) messageIds.push(...(await allLocalMessages(ctx, id)).map((m) => m.id));
+  const writes = await prepareMessageDeletes(lease, messageIds);
+  writes.push(...(await prepareForgetOutbox(lease, ids)));
+  for (const id of ids) {
+    const removal = await prepareConversationDelete(lease, id);
+    if (removal) writes.push(removal);
+    const address = { store: "meta" as const, key: `revoked-conversation:${id}`, index: {} };
+    const marker = await readVaultRow(ctx, address);
+    writes.push(await prepareVaultWrite(ctx, address, true, marker?.revision ?? null));
+  }
+  return writes;
+}
+
+/** 完整服务器列表才替换投影；成员移除的历史、待发与访问标记同批撤销。 */
+export async function persistConversationList(
+  ctx: VaultContext,
+  list: Conversation[],
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    if (new Set(list.map((c) => c.id)).size !== list.length) throw new VaultError("conflict");
+    const existing = await listConversations(ctx);
     const keep = new Set(list.map((c) => c.id));
-    const existing = await listConversations(db);
-
-    // 先清僵尸会话的消息与 blob（会话行本身由 replaceConversations 清掉）
-    for (const row of existing) {
-      if (keep.has(row.id)) continue;
-      const ids = await allMessageIdsOf(db, row.id);
-      if (ids.length > 0) await dropMessages(db, ids);
+    const removed = new Set(existing.filter((r) => !keep.has(r.id)).map((r) => r.id));
+    // 草稿可能先于列表水合落盘，完整成员列表也必须撤销这些孤立待发源。
+    for (const row of await listOutbox(ctx))
+      if (!keep.has(row.conversationId)) removed.add(row.conversationId);
+    for (const row of await listMeta(ctx, "outbox-file:")) {
+      const value = row.value as { conversationId?: unknown };
+      if (!value || typeof value.conversationId !== "string") throw new VaultError("corrupt");
+      if (!keep.has(value.conversationId)) removed.add(value.conversationId);
     }
-
-    const prev = new Map(existing.map((r) => [r.id, r]));
-    const rows: LocalConversationRow[] = list.map((c) => {
-      const old = prev.get(c.id);
-      return {
-        id: c.id,
-        dto: c,
-        // 水位是本地状态，不能被服务端 DTO 快照冲掉
-        maxSeq: old === undefined ? 0 : old.maxSeq,
-        clearedBeforeSeq: old === undefined ? 0 : old.clearedBeforeSeq,
-        updatedAt: Date.now(),
-      };
-    });
-    await replaceConversations(db, rows);
-  } catch {
-    // 落盘失败不影响在线功能
-  }
-}
-
-/** 从本地水合会话列表；无库或无数据返回空数组。 */
-export async function hydrateConversationList(): Promise<Conversation[]> {
-  const db = localDb();
-  if (db === null) return [];
-  try {
-    const rows = await listConversations(db);
-    return rows.map((r) => r.dto as Conversation);
-  } catch {
-    return [];
-  }
-}
-
-/** 单条会话落盘（新建/改名/未读变化）。fire-and-forget。 */
-export function persistConversationPatch(id: string, conv: Conversation): void {
-  const db = localDb();
-  if (db === null) return;
-  void (async () => {
-    try {
-      const old = await getConversation(db, id);
-      await putConversations(db, [
-        {
-          id,
-          dto: conv,
-          maxSeq: old === null ? 0 : old.maxSeq,
-          clearedBeforeSeq: old === null ? 0 : old.clearedBeforeSeq,
-          updatedAt: Date.now(),
-        },
-      ]);
-    } catch {
-      // 静默
+    const writes = await prepareForgotten(lease, [...removed]);
+    const previous = new Map(existing.map((r) => [r.id, r]));
+    for (const conv of list) {
+      writes.push(
+        await prepareConversationWrite(
+          lease,
+          await projectedRow(ctx, conv, previous.get(conv.id) ?? null),
+        ),
+      );
+      const address = { store: "meta" as const, key: `revoked-conversation:${conv.id}`, index: {} };
+      const revoked = await readVaultRow(ctx, address);
+      if (revoked) writes.push(await prepareVaultDelete(ctx, address, revoked.revision));
     }
-  })();
+    await commitVaultBatch(lease, writes);
+  });
+  await drainMediaCleanup(ctx);
+  await drainOutboxFileCleanup(ctx);
 }
 
-/** 显式遗忘一个会话（主动退群/解散）：删会话行 + 删其全部消息与 blob。 */
-export async function forgetConversation(id: string): Promise<void> {
-  const db = localDb();
-  if (db === null) return;
-  try {
-    const ids = await allMessageIdsOf(db, id);
-    if (ids.length > 0) await dropMessages(db, ids);
-    await deleteConversations(db, [id]);
-  } catch {
-    // 静默
-  }
+/** 只返回已认证会话 DTO，损坏与锁定向上报告。 */
+export async function hydrateConversationList(ctx: VaultContext): Promise<Conversation[]> {
+  return (await listConversations(ctx)).map((r) => r.dto as Conversation);
+}
+
+/** 单条完整会话投影更新；已撤销访问的迟到事件不能重建会话。 */
+export async function persistConversationPatch(
+  ctx: VaultContext,
+  id: string,
+  conv: Conversation,
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    if (id !== conv.id) throw new VaultError("conflict");
+    if (await readVaultRow(ctx, { store: "meta", key: `revoked-conversation:${id}`, index: {} }))
+      return;
+    const old = await getConversation(ctx, id);
+    await commitVaultBatch(lease, [
+      await prepareConversationWrite(lease, await projectedRow(ctx, conv, old)),
+    ]);
+  });
+}
+
+/** 主动退群/解散的所有本地访问同事务撤销，迟到历史与 ACK 不能恢复正文。 */
+export async function forgetConversation(ctx: VaultContext, id: string): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    await commitVaultBatch(lease, await prepareForgotten(lease, [id]));
+  });
+  await drainMediaCleanup(ctx);
+  await drainOutboxFileCleanup(ctx);
 }

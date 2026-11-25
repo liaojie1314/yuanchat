@@ -510,12 +510,13 @@ GC 保留全部已登记的 `app_releases.object_key`，包括草稿和回滚包
   目录卡显示名称和授权状态；搜索组合存 `shortcutStore`，校验保留键，
   忽略 IME 组合输入与长按重复事件，结果列表 Enter 选字不触发导航。
 
-### 7.4 本地保护与迁移基础（尚未接入生产启动）
+### 7.4 本地保护、迁移与业务门禁
 
-截至 2026-11-14，`packages/shared/src/vault/` 已具备按规范化服务器作用域和账号隔离的
+当前开发分支的 `packages/shared/src/vault/` 按规范化服务器作用域和账号隔离提供
 认证存储、单一 IDB lease/fence 写入、Web 独立本地口令包装、原生系统钥匙及认证分块。
-传输身份、棘轮和本地主密钥互相独立；原生主密钥入口只允许主窗口。现有聊天收发仍待
-完整切换，不能把基础层完成解释成已消除产品中的本地明文。
+传输身份、棘轮和本地主密钥互相独立；原生主密钥入口只允许主窗口。Web 与原生入口在
+React 挂载前安装来源与生命周期适配，主布局通过 VaultGate 控制正文页面和聊天 bootstrap。
+这一接线仍在整组门禁及真实升级验收中，尚未作为正式版本交付。
 
 迁移控制库唯一认领旧物理来源；先固定目标标识并认领，再初始化首个 master。
 目标写入和 journal 原子提交，认证读回后，在当前租约及生命周期仍有效时比较旧源并删除。
@@ -528,12 +529,19 @@ URL 全部密封，必要目录句柄单独保存为 capability。
 依靠保留材料恢复一致性，不能撤销。保留材料不得被普通聊天或媒体查询当成活跃数据。
 
 Web Service Worker 已移除 GET API 的 NetworkFirst 路由，保留 app shell 和公开头像；
-activate 不直接删除旧 API CacheStorage。页面版本握手及逐响应认证封存由后续启动入口
+activate 不直接删除旧 API CacheStorage。页面版本握手及逐响应认证封存由解锁入口
 调用。认证 fetch 和私有媒体 GET 使用 no-store，MinIO 两类预签名下载均签入
 `response-cache-control=private, no-store`，保留附件文件名头。
 
-迁移层已通过范围复审及定向回归；生产 VaultGate、原子业务收发、真实系统服务和三端
-保数据升级仍待验收。详见 [本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)
+业务 localdb 只接受捕获的 VaultContext；棘轮、可恢复草稿、精确发送帧、正文和预览在同库
+提交后才产生网络与界面副作用。网络等待释放写租约，返回后重读状态。WS 消费者逐帧等待
+异步持久化，重发从唯一 outbox 领取已存帧；历史采用身份匹配与可用性投影，撤销优先。
+原生附件的 writing、ready 和 cleanup 意图使用认证随机文件代次，Web 附件仍仅保留内存。
+
+生命周期在 Gate 外安装；手动锁定保留密文，主动登出选择性清内容，窗口退休仅释放内存。
+广播或持久提示不含正文，接收方及回前台先认证磁盘代次；REST、媒体 URL、下载、搜索和
+通话窗口拒绝旧上下文。迁移层已有范围复审，当前业务接线、真实系统服务和三端
+保数据升级仍待完整验收。详见 [本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)
 与 [迁移层复审](superpowers/research/2026-11-14-vault-migration-rereview.md)。
 
 ---

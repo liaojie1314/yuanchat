@@ -24,6 +24,7 @@ import {
   type RowAddress,
   type VaultContext,
   type VaultLease,
+  type VaultFileRef,
   type Versioned,
 } from "./types";
 import type { LegacyDeleteGuard } from "./legacySources";
@@ -32,6 +33,7 @@ const LEASE_MS = 15_000;
 const HEARTBEAT_MS = 5_000;
 type ReadProof = { address: RowAddress; row: VaultRow | undefined };
 type StateProof = { control: VaultControl; lifecycle: VaultLifecycle; row: VaultRow };
+type OwnedClaim = { owner: string; fence: number; release?: Promise<void> };
 type LeaseState = {
   handle: VaultHandle;
   abort: AbortController;
@@ -39,6 +41,7 @@ type LeaseState = {
   reads: Map<string, ReadProof>;
   ended: boolean;
   expiresAt: number;
+  claim: OwnedClaim;
 };
 type WriteProof = {
   context: VaultContext;
@@ -48,6 +51,7 @@ type WriteProof = {
 };
 const leases = new WeakMap<VaultLease, LeaseState>();
 const active = new WeakMap<VaultHandle, LeaseState>();
+const claims = new WeakMap<VaultHandle, OwnedClaim>();
 const prepared = new WeakMap<PreparedWrite, WriteProof>();
 
 function id(address: RowAddress): string {
@@ -107,6 +111,21 @@ export async function readAuthenticatedLifecycle(handle: VaultHandle): Promise<S
   const raw = await readVaultSnapshot(handle.db);
   assertHandle(handle);
   return authenticate(handle, raw);
+}
+
+/** Gate发布ready前只读等待旧写者释放或到期；不取得租约，续租超过15秒返回busy。 */
+export async function waitForVaultWriter(ctx: VaultContext): Promise<void> {
+  const handle = getVaultHandle(ctx);
+  const deadline = performance.now() + LEASE_MS;
+  for (;;) {
+    const proof = await readAuthenticatedLifecycle(handle);
+    assertContext(proof.control, ctx);
+    if (!proof.control.owner || proof.control.expiresAt <= Date.now()) return;
+    // 总时长使用单调时钟，轮询在IDB事务外；旧ctx每轮重新认证，不延长或清别人的租约。
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new VaultError("busy");
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(50, remaining)));
+  }
 }
 
 function remember(handle: VaultHandle, address: RowAddress, row: VaultRow | undefined): void {
@@ -251,6 +270,7 @@ async function acquire(handle: VaultHandle): Promise<VaultLease> {
   const done = txDone(tx);
   // 立即登记拒绝处理；事务中仍统一等待 done 后才能向上返回。
   void done.catch(() => undefined);
+  let claim: OwnedClaim | undefined;
   try {
     const control = parseVaultControl(
       await reqDone(tx.objectStore("vaultControl").get("state")),
@@ -265,6 +285,9 @@ async function acquire(handle: VaultHandle): Promise<VaultLease> {
     if (control.owner && control.expiresAt > Date.now()) throw new VaultError("busy");
     const fence = control.fence + 1;
     assertVaultCounter(fence);
+    // 先登记本handle的取得窗口，close可把释放事务排在本次提交之后。
+    claim = { owner, fence };
+    claims.set(handle, claim);
     tx.objectStore("vaultControl").put({
       ...control,
       owner,
@@ -287,12 +310,17 @@ async function acquire(handle: VaultHandle): Promise<VaultLease> {
       reads: new Map(),
       ended: false,
       expiresAt: Date.now() + LEASE_MS,
+      claim,
     };
     leases.set(lease, state);
     active.set(handle, state);
     return lease;
   } catch (error) {
-    return abortTransaction(tx, done, error);
+    try {
+      return await abortTransaction(tx, done, error);
+    } finally {
+      if (claim) await releaseClaim(handle, claim);
+    }
   }
 }
 
@@ -402,25 +430,50 @@ async function archivedChunkProofs(
   return { rows, prefixes, clearRevision };
 }
 
+/** 不需保留master；只能CAS释放捕获作用域的自有owner/fence，不变更生命周期。 */
+function releaseClaim(handle: VaultHandle, claim: OwnedClaim): Promise<void> {
+  if (claim.release) return claim.release;
+  claim.release = (async () => {
+    try {
+      // 在close关闭连接前同步创建事务；IDB将其排在取得租约的事务之后。
+      const tx = handle.db.transaction("vaultControl", "readwrite");
+      const done = txDone(tx);
+      void done.catch(() => undefined);
+      const control = parseVaultControl(
+        await reqDone(tx.objectStore("vaultControl").get("state")),
+        handle.context,
+      );
+      // 迟到的finally或关闭只释放自己的租约，不能触及已接管的新owner。
+      if (control.owner === claim.owner && control.fence === claim.fence)
+        tx.objectStore("vaultControl").put({ ...control, owner: "", expiresAt: 0 });
+      await done;
+    } catch {
+      /* 正常关闭的尽力释放失败时仍由15秒期限回收，不覆盖业务原结果。 */
+    } finally {
+      if (claims.get(handle) === claim) claims.delete(handle);
+    }
+  })();
+  return claim.release;
+}
+
+/** 内部关闭入口同步撤销本handle工作，并在关闭DB前排入自有租约释放。 */
+export function closeVaultWriter(handle: VaultHandle): void {
+  const state = active.get(handle);
+  if (state) {
+    state.ended = true;
+    state.abort.abort();
+    active.delete(handle);
+  }
+  const claim = claims.get(handle);
+  if (claim) void releaseClaim(handle, claim);
+}
+
 async function release(lease: VaultLease): Promise<void> {
   const state = leases.get(lease)!;
   state.ended = true;
   state.abort.abort();
   if (active.get(state.handle) === state) active.delete(state.handle);
-  try {
-    const tx = state.handle.db.transaction("vaultControl", "readwrite");
-    const done = txDone(tx);
-    void done.catch(() => undefined);
-    const control = (await reqDone(tx.objectStore("vaultControl").get("state"))) as
-      | VaultControl
-      | undefined;
-    // 迟到的 finally 只能释放自己的租约，不能触及接管者。
-    if (control?.owner === lease.owner && control.fence === lease.fence)
-      tx.objectStore("vaultControl").put({ ...control, owner: "", expiresAt: 0 });
-    await done;
-  } catch {
-    /* 释放失败由租约到期回收，不覆盖已提交结果或原始失败。 */
-  }
+  await releaseClaim(state.handle, state.claim);
 }
 
 /** 同运行时 FIFO、跨标签 IDB 租约；回调内读/运算/准备，禁止递归获取同一租约。 */
@@ -545,6 +598,74 @@ export async function commitVaultBatch(
   }
 }
 
+/** 内容退出前认证全部文件来源，密文摘要用于最终 CAS，不能凭裸路径清理。 */
+async function contentChunkProofs(handle: VaultHandle, retained: Set<string>) {
+  const stores = new Map<"outbox" | "media" | "meta", Map<string, VaultRow>>();
+  const files = new Map<string, VaultFileRef>();
+  let cleanupRevision = 0;
+  const retain = (value: unknown) => {
+    if (value === undefined) return;
+    if (!value || typeof value !== "object") throw new VaultError("corrupt");
+    const file = value as VaultFileRef;
+    if (
+      typeof file.fileId !== "string" ||
+      typeof file.generation !== "string" ||
+      !/^[a-f0-9]{32}$/.test(file.fileId) ||
+      !/^[a-f0-9]{32}$/.test(file.generation)
+    )
+      throw new VaultError("corrupt");
+    const prefix = `${file.fileId}:${file.generation}:`;
+    if (!retained.has(prefix))
+      files.set(prefix, { fileId: file.fileId, generation: file.generation });
+  };
+  for (const store of ["outbox", "media", "meta"] as const) {
+    const proofs = new Map<string, VaultRow>();
+    stores.set(store, proofs);
+    let after: string | undefined;
+    for (;;) {
+      const tx = handle.db.transaction(store);
+      const done = txDone(tx);
+      const batch = await reqDone<VaultRow[]>(
+        tx
+          .objectStore(store)
+          .getAll(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true), 50),
+      );
+      await done;
+      assertHandle(handle);
+      if (!batch.length) break;
+      for (const row of batch) {
+        const address = addressOfRow(store, row);
+        const value = rowValue<Record<string, unknown>>(handle, address, row)!.value;
+        proofs.set(address.key, archiveSnapshot(row));
+        if (!value || typeof value !== "object") {
+          if (
+            store !== "meta" ||
+            address.key === "cleanup" ||
+            address.key.startsWith("outbox-file:") ||
+            address.key.startsWith("media-cleanup:")
+          )
+            throw new VaultError("corrupt");
+          continue;
+        }
+        if (store === "outbox") {
+          retain(value.vaultFile);
+          if (value.draft && typeof value.draft === "object")
+            retain((value.draft as Record<string, unknown>).vaultFile);
+        } else if (store === "media") retain(value.manifest);
+        else if (address.key.startsWith("outbox-file:")) retain(value.fileRef);
+        else if (address.key.startsWith("media-cleanup:")) retain(value.file);
+        else if (address.key === "cleanup") {
+          cleanupRevision = row.revision;
+          if (!Array.isArray(value.files)) throw new VaultError("corrupt");
+          for (const file of value.files) retain(file);
+        }
+      }
+      after = batch[batch.length - 1][VAULT_PRIMARY_KEYS[store]] as string;
+    }
+  }
+  return { stores, files: [...files.values()], cleanupRevision };
+}
+
 /** 专用生命周期 CAS 提升 fence，立即撤销冻结写者；清理仅针对认证过的旧 session。 */
 export async function transitionVaultLifecycle(
   handle: VaultHandle,
@@ -560,6 +681,13 @@ export async function transitionVaultLifecycle(
   const revision = proof.row.revision + 1;
   const sealed = sealJson(handle.context, handle.master, LIFECYCLE_ADDRESS, revision, next);
   const retained = clearContents ? await archivedChunkProofs(handle) : undefined;
+  const content = retained ? await contentChunkProofs(handle, retained.prefixes) : undefined;
+  const cleanupAddress: RowAddress = { store: "meta", key: "cleanup", index: {} };
+  const cleanupSealed = content
+    ? sealJson(handle.context, handle.master, cleanupAddress, content.cleanupRevision + 1, {
+        files: content.files,
+      })
+    : undefined;
   const clearSealed = retained
     ? sealJson(handle.context, handle.master, CONTENT_CLEAR_ADDRESS, retained.clearRevision + 1, {
         projectionEpoch: proof.lifecycle.projectionEpoch,
@@ -583,6 +711,16 @@ export async function transitionVaultLifecycle(
     if (!sameVaultRow(row, proof.row)) throw new VaultError("conflict");
     if (control.phase !== proof.lifecycle.phase) throw new VaultError("corrupt");
     if (clearContents) {
+      // 验证整个已认证内容快照，新增/替换行都不能在清理时逃过文件登记。
+      for (const [name, rows] of content!.stores) {
+        const store = tx.objectStore(name);
+        if ((await reqDone(store.count())) !== rows.size) throw new VaultError("conflict");
+        for (const [key, before] of rows) {
+          const current = await reqDone(store.get(key));
+          assertHandle(handle);
+          if (!sameVaultRow(before, archiveSnapshot(current))) throw new VaultError("conflict");
+        }
+      }
       const archives = tx.objectStore("legacyArchive");
       if ((await reqDone(archives.count())) !== retained!.rows.size)
         throw new VaultError("conflict");
@@ -606,6 +744,7 @@ export async function transitionVaultLifecycle(
       assertHandle(handle);
       // cleanup journal 留给后续原生副本收尾；档案与密钥永远不属于会话内容。
       for (const key of keys) if (key !== "lifecycle" && key !== "cleanup") meta.delete(key);
+      meta.put({ key: "cleanup", revision: content!.cleanupRevision + 1, sealed: cleanupSealed });
       archives.put({
         key: CONTENT_CLEAR_ADDRESS.key,
         revision: retained!.clearRevision + 1,

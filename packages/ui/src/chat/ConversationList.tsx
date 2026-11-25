@@ -26,9 +26,12 @@ import { Search, Plus, Bell, BellOff, Pin, PinOff, Users, UserPlus, ScanLine } f
 import { useTranslation } from "react-i18next";
 import {
   applyConversationSetting,
+  assertVaultCurrent,
+  reportVaultFailure,
   reconcileConversation,
   useAuthStore,
   useConversationStore,
+  useVaultStore,
 } from "@yuanchat/shared";
 import type { Conversation } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
@@ -128,11 +131,20 @@ export function ConversationList({
    * 而用户下拉的动机往往就是「我怀疑现在看到的不是最新的」。
    */
   const handleRefresh = useCallback(async () => {
-    await loadConversations();
-    const activeConv = useConversationStore.getState().activeId;
-    const uid = useAuthStore.getState().user?.id;
-    if (activeConv !== null && activeConv !== "" && uid !== undefined) {
-      await reconcileConversation(activeConv, uid);
+    const snapshot = useVaultStore.getState().snapshot;
+    if (snapshot.phase !== "ready" || !snapshot.context) return;
+    const context = snapshot.context;
+    try {
+      await loadConversations();
+      assertVaultCurrent(context);
+      const activeConv = useConversationStore.getState().activeId;
+      const uid = useAuthStore.getState().user?.id;
+      if (activeConv !== null && activeConv !== "" && uid === context.userId) {
+        await reconcileConversation(context, activeConv, uid);
+      }
+    } catch (error) {
+      reportVaultFailure(error, context);
+      throw error;
     }
   }, [loadConversations]);
 

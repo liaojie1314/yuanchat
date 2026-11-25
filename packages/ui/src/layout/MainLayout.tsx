@@ -48,6 +48,7 @@ import { launchSearchWindow, SEARCH_OPEN_EVENT } from "../palette/searchWindowAc
 import { DownloadPanel } from "../download/DownloadPanel";
 import { ToastHost } from "../primitives/Toast";
 import { NetworkBanner } from "./NetworkBanner";
+import { VaultGate } from "../vault/VaultGate";
 import {
   MOBILE_NAV_ITEMS,
   DESKTOP_NAV_ITEMS,
@@ -55,10 +56,7 @@ import {
   type NavItem,
 } from "./navItems";
 
-export function MainLayout({
-  titleBar,
-  callMode = "overlay",
-}: {
+interface MainLayoutProps {
   titleBar?: ReactNode;
   /**
    * 通话界面的承载方式。
@@ -68,7 +66,18 @@ export function MainLayout({
    *   通话窗口会各建一路 `RTCPeerConnection`，同一人在房间里出现两次）
    */
   callMode?: "overlay" | "window";
-}) {
+}
+
+/** 只有保险库已就绪的当前登录会话才能挂载正文、bootstrap 和通话。 */
+export function MainLayout(props: MainLayoutProps) {
+  return (
+    <VaultGate titleBar={props.titleBar}>
+      <ReadyMainLayout {...props} />
+    </VaultGate>
+  );
+}
+
+function ReadyMainLayout({ titleBar, callMode = "overlay" }: MainLayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
   // 新 API: mode("light"/"dark"), toggleMode()

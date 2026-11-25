@@ -48,6 +48,8 @@ import {
   useAuthStore,
   useContactStore,
   pruneOnLeave,
+  reportVaultFailure,
+  useVaultStore,
   useCallStore,
   useConversationStore,
   useMessageStore,
@@ -168,9 +170,15 @@ export function ChatWindow({
   // 否则用户正往上翻历史就会把刚渲染出来的旧消息删掉，列表在手里跳。
   useEffect(() => {
     if (!activeId) return;
-    void loadHistory(activeId);
+    const snapshot = useVaultStore.getState().snapshot;
+    if (snapshot.phase !== "ready" || !snapshot.context) return;
+    const context = snapshot.context;
+    void loadHistory(activeId).catch((error) => reportVaultFailure(error, context));
     const leaving = activeId;
-    return () => pruneOnLeave(leaving);
+    return () => {
+      // 离开后只能清理进入时的会话；迟到失败不得锁住另一解锁上下文。
+      void pruneOnLeave(context, leaving).catch((error) => reportVaultFailure(error, context));
+    };
   }, [activeId, loadHistory]);
 
   // 新消息到达时自动滚动到底部（loadMore 预置不触发，避免跳动）

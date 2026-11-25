@@ -24,6 +24,87 @@ afterEach(() => {
 });
 
 describe("保险库初始化与密码生命周期", () => {
+  it("同步订阅全部打开阶段，锁定通知前已撤销原上下文，退订后不再通知", async () => {
+    const runtime = makeTestRuntime();
+    const scope = await deriveVaultScope("https://vault.test/api", "subscribed");
+    const phases: string[] = [];
+    const exposedFields: string[][] = [];
+    let revokedBeforeNotice = false;
+    const previous: { context?: ReturnType<typeof runtime.currentVault> } = {};
+    const stop = runtime.subscribe((snapshot) => {
+      phases.push(snapshot.phase);
+      exposedFields.push(Object.keys(snapshot).sort());
+      if (snapshot.phase === "locked" && previous.context) {
+        try {
+          getVaultHandle(previous.context);
+        } catch (error) {
+          revokedBeforeNotice = (error as { code: string }).code === "stale";
+        }
+      }
+    });
+    expect(await runtime.openVaultSession(scope, "session-a")).toBe("unconfigured");
+    expect(await runtime.openVaultSession(scope, "session-a", TEST_PASSWORD)).toBe("ready");
+    previous.context = runtime.currentVault();
+    const locking = runtime.lockVault();
+    expect(phases[phases.length - 1]).toBe("locked");
+    expect(revokedBeforeNotice).toBe(true);
+    await locking;
+    expect(phases).toEqual([
+      "locked",
+      "preparing",
+      "unconfigured",
+      "locked",
+      "preparing",
+      "ready",
+      "locked",
+    ]);
+    expect(
+      exposedFields.every(
+        (fields) => fields.join(",") === "phase" || fields.join(",") === "context,phase",
+      ),
+    ).toBe(true);
+    stop();
+    runtime.close();
+    expect(phases).toHaveLength(7);
+  });
+
+  it("观察者抛错或修改快照不能阻断其他观察者与状态失效", async () => {
+    const runtime = makeTestRuntime();
+    const scope = await deriveVaultScope("https://vault.test/api", "observer-error");
+    const changed = vi.fn();
+    runtime.subscribe((snapshot) => {
+      snapshot.phase = "corrupt";
+      throw new Error("observer failed");
+    });
+    runtime.subscribe(changed);
+    expect(await runtime.openVaultSession(scope, "session-a")).toBe("unconfigured");
+    expect(runtime.getVaultSnapshot().phase).toBe("unconfigured");
+    expect(changed.mock.calls.map(([snapshot]) => snapshot.phase)).toEqual([
+      "locked",
+      "preparing",
+      "unconfigured",
+    ]);
+  });
+
+  it("订阅回调开启新会话时，旧打开不能借用新 generation 发布 ready", async () => {
+    const runtime = makeTestRuntime();
+    const a = await deriveVaultScope("https://vault.test/api", "old-opening");
+    const b = await deriveVaultScope("https://vault.test/api", "new-opening");
+    let started = false;
+    let replacement: ReturnType<typeof runtime.openVaultSession> | undefined;
+    runtime.subscribe((snapshot) => {
+      if (snapshot.phase === "locked" && !started) {
+        started = true;
+        replacement = runtime.openVaultSession(b, "session-b", TEST_PASSWORD);
+      }
+    });
+    await expect(runtime.openVaultSession(a, "session-a", TEST_PASSWORD)).rejects.toMatchObject({
+      code: "stale",
+    });
+    expect(await replacement).toBe("ready");
+    expect(runtime.currentVault().userId).toBe("new-opening");
+  });
+
   it("初始化 fence 溢出时保留 preparing 控制且不提交 wrapper 或 lifecycle", async () => {
     const runtime = makeTestRuntime();
     const scope = await deriveVaultScope("https://vault.test/api", "overflow");

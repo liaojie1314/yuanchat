@@ -23,6 +23,13 @@ import { fetchConversations } from "../api/chat";
 import { chatSocket } from "../ws/chatSocket";
 import { useAuthStore } from "./authStore";
 import { useContactStore } from "./contactStore";
+import { currentVault, assertVaultCurrent } from "../vault/runtime";
+import { VaultError, type VaultContext } from "../vault/types";
+import { getConversation, prepareConversationWrite } from "../localdb/conversations";
+import { listMessagesDesc } from "../localdb/messages";
+import type { ChatMessage } from "./messageStore";
+import { withVaultWrite, commitVaultBatch } from "../vault/writer";
+import { reportVaultFailure } from "./localStoreLifecycle";
 import {
   persistConversationList,
   hydrateConversationList,
@@ -121,17 +128,17 @@ interface ConversationState {
   /** 设置当前活跃会话 */
   setActive: (id: string | null) => void;
   /** 添加新会话到列表顶部 */
-  addConversation: (conv: Conversation) => void;
+  addConversation: (conv: Conversation) => Promise<void>;
   /** 更新某个会话的部分字段 */
-  updateConversation: (id: string, partial: Partial<Conversation>) => void;
+  updateConversation: (id: string, partial: Partial<Conversation>) => Promise<void>;
   /** 收到新消息：更新预览/时间/lastSeq，非活跃会话未读 +1，会话置顶到列表首位 */
-  applyIncoming: (convId: string, preview: string, time: string, seq: number) => void;
+  applyIncoming: (convId: string, preview: string, time: string, seq: number) => Promise<void>;
   /** 增加指定会话的未读计数（收到新消息时调用） */
-  incrementUnread: (id: string) => void;
+  incrementUnread: (id: string) => Promise<void>;
   /** 清零指定会话的未读计数并上报已读进度（用户点击进入会话时调用） */
-  clearUnread: (id: string) => void;
+  clearUnread: (id: string) => Promise<void>;
   /** 从列表移除会话（被踢/退群/解散）；若正是活跃会话则回到未选中态 */
-  removeConversation: (id: string) => void;
+  removeConversation: (id: string) => Promise<void>;
   /** presence 帧：按 peerId 单点更新单聊在线态 */
   applyPresence: (userId: string, online: boolean) => void;
   /** 登录/重连快照：命中集合的单聊 online，其余单聊 offline（群聊不动） */
@@ -139,9 +146,9 @@ interface ConversationState {
   /** role_changed 帧：递增会话 memberVersion，驱动详情面板重拉成员 */
   applyRoleChanged: (conversationId: string) => void;
   /** 群消息 @ 我：置 mentionUnread 为 true（非活跃会话时列表红点） */
-  markMentioned: (conversationId: string) => void;
+  markMentioned: (conversationId: string) => Promise<void>;
   /** MarkRead 清零 mentionUnread（配合 clearUnread 内部调用） */
-  clearMention: (conversationId: string) => void;
+  clearMention: (conversationId: string) => Promise<void>;
 }
 
 /**
@@ -157,27 +164,58 @@ interface ConversationState {
  * setActive("uuid-123"); // 切换到指定会话
  * setActive(null);       // 取消选择
  */
+/** 从最新认证行应用局部变更，避免迟到的公开资料更新覆盖并发消息预览或未读。 */
+async function persistPartial(
+  ctx: VaultContext,
+  id: string,
+  partial: Partial<Conversation>,
+): Promise<Conversation> {
+  return withVaultWrite(ctx, async (lease) => {
+    const old = await getConversation(ctx, id);
+    if (!old) throw new VaultError("conflict");
+    const previous = old.dto as Conversation;
+    const dto: Conversation = { ...previous, ...partial };
+    dto.lastSeq = Math.max(previous.lastSeq ?? 0, partial.lastSeq ?? 0);
+    if (partial.myLastReadSeq !== undefined) {
+      const confirmed = previous.myLastReadSeq ?? 0;
+      if (
+        !Number.isSafeInteger(confirmed) ||
+        confirmed < 0 ||
+        !Number.isSafeInteger(partial.myLastReadSeq) ||
+        partial.myLastReadSeq < 0
+      )
+        throw new VaultError("corrupt");
+      dto.myLastReadSeq = Math.max(confirmed, partial.myLastReadSeq);
+    }
+    await commitVaultBatch(lease, [
+      await prepareConversationWrite(lease, { ...old, dto, updatedAt: Date.now() }),
+    ]);
+    return dto;
+  });
+}
+
+/** 会话列表与选择状态，业务变更先等待受保护投影。 */
 export const useConversationStore = create<ConversationState>()((set, get) => ({
   conversations: [],
   activeId: null,
   loading: false,
 
   loadConversations: async () => {
-    const auth = useAuthStore.getState();
-    const sessionId = auth.sessionId ?? auth.accessToken;
-    set({ loading: true });
-    // 冷启动先渲染本地：断网时这是用户唯一能看到的内容
-    if (get().conversations.length === 0) {
-      const local = await hydrateConversationList();
-      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
-      if (local.length > 0) set({ conversations: local });
-    }
+    let ctx: VaultContext | undefined;
     try {
+      ctx = currentVault();
+      const sessionId = ctx.sessionId;
+      set({ loading: true });
+      if (!get().conversations.length) {
+        const local = await hydrateConversationList(ctx);
+        assertVaultCurrent(ctx);
+        if (local.length) set({ conversations: local });
+      }
       const before = useContactStore.getState().profiles;
       const fetched = await fetchConversations();
+      assertVaultCurrent(ctx);
       if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
-      // 单聊列表也能恢复漏掉的资料推送；请求途中更新的头像与昵称保留。
-      useContactStore.getState().mergeProfiles(
+      await useContactStore.getState().mergeProfiles(
         fetched.flatMap((c) =>
           c.type === "private" && c.peerId
             ? [{ id: c.peerId, nickname: c.name, avatarUrl: c.avatarUrl }]
@@ -185,44 +223,69 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
         ),
         before,
       );
+      assertVaultCurrent(ctx);
       const profiles = useContactStore.getState().profiles;
       const conversations = fetched.map((c) => {
         const profile = c.type === "private" && c.peerId ? profiles[c.peerId] : undefined;
         return profile ? { ...c, name: profile.nickname, avatarUrl: profile.avatarUrl } : c;
       });
-      set({ conversations, loading: false });
-      // 整表替换 + 清僵尸会话（含其本地消息与 blob）
-      void persistConversationList(conversations);
-    } catch {
-      // 失败时刻意保留已水合的本地列表，只关掉 loading
-      if (useAuthStore.getState().isCurrentSession(sessionId)) set({ loading: false });
+      await persistConversationList(ctx, conversations);
+      const projected = await hydrateConversationList(ctx);
+      assertVaultCurrent(ctx);
+      set({ conversations: projected, loading: false });
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+      if (ctx) {
+        try {
+          assertVaultCurrent(ctx);
+          set({ loading: false });
+        } catch {
+          /* 旧请求不能回填新加载状态。 */
+        }
+      }
     }
   },
 
   setActive: (id) => set({ activeId: id }),
 
-  // 新会话插入到列表最前面（最近聊天排最上）
-  addConversation: (conv) => {
-    set((s) => ({ conversations: [conv, ...s.conversations] }));
-    persistConversationPatch(conv.id, conv);
+  addConversation: async (conv) => {
+    let ctx: VaultContext | undefined;
+    try {
+      ctx = currentVault();
+      await persistConversationPatch(ctx, conv.id, conv);
+      assertVaultCurrent(ctx);
+      set((s) => ({ conversations: [conv, ...s.conversations.filter((c) => c.id !== conv.id)] }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
   },
 
-  // 使用 Partial<Conversation> 实现部分更新，无需传递完整对象
-  updateConversation: (id, partial) => {
-    set((s) => ({
-      conversations: s.conversations.map((c) => (c.id === id ? { ...c, ...partial } : c)),
-    }));
-    const updated = get().conversations.find((c) => c.id === id);
-    if (updated !== undefined) persistConversationPatch(id, updated);
+  updateConversation: async (id, partial) => {
+    if (!get().conversations.some((c) => c.id === id)) return;
+    let ctx: VaultContext | undefined;
+    try {
+      ctx = currentVault();
+      const updated = await persistPartial(ctx, id, partial);
+      assertVaultCurrent(ctx);
+      set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? updated : c)) }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
   },
 
-  removeConversation: (id) => {
-    set((s) => ({
-      conversations: s.conversations.filter((c) => c.id !== id),
-      activeId: s.activeId === id ? null : s.activeId,
-    }));
-    // 主动退群/解散：连本地消息与 blob 一起忘掉
-    void forgetConversation(id);
+  removeConversation: async (id) => {
+    let ctx: VaultContext | undefined;
+    try {
+      ctx = currentVault();
+      await forgetConversation(ctx, id);
+      assertVaultCurrent(ctx);
+      set((s) => ({
+        conversations: s.conversations.filter((c) => c.id !== id),
+        activeId: s.activeId === id ? null : s.activeId,
+      }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
   },
 
   applyPresence: (userId, online) =>
@@ -252,62 +315,100 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
       ),
     })),
 
-  markMentioned: (conversationId) =>
-    set((s) => ({
-      conversations: s.conversations.map((c) =>
-        c.id === conversationId ? { ...c, mentionUnread: true } : c,
-      ),
-    })),
+  markMentioned: (id) => get().updateConversation(id, { mentionUnread: true }),
+  clearMention: (id) => get().updateConversation(id, { mentionUnread: false }),
 
-  clearMention: (conversationId) =>
-    set((s) => ({
-      conversations: s.conversations.map((c) =>
-        c.id === conversationId ? { ...c, mentionUnread: false } : c,
-      ),
-    })),
-
-  applyIncoming: (convId, preview, time, seq) =>
-    set((s) => {
-      const conv = s.conversations.find((c) => c.id === convId);
-      if (!conv) return s;
-      const isActive = s.activeId === convId;
-      const updated: Conversation = {
-        ...conv,
-        lastMessage: preview,
-        lastTime: time,
-        lastSeq: seq,
-        unreadCount: isActive ? conv.unreadCount : conv.unreadCount + 1,
-      };
-      // 收到消息的会话移到列表最前
-      return {
-        conversations: [updated, ...s.conversations.filter((c) => c.id !== convId)],
-      };
-    }),
-
-  incrementUnread: (id) =>
-    set((s) => ({
-      conversations: s.conversations.map((c) =>
-        c.id === id ? { ...c, unreadCount: c.unreadCount + 1 } : c,
-      ),
-    })),
-
-  clearUnread: (id) => {
+  applyIncoming: async (id, preview, time, seq) => {
     const conv = get().conversations.find((c) => c.id === id);
-    // 有未读或已读进度落后时上报服务端（demo 会话无 lastSeq，自然跳过）
-    if (conv && conv.lastSeq && (conv.myLastReadSeq ?? 0) < conv.lastSeq) {
-      chatSocket.send("message.read", { conversation_id: id, seq: conv.lastSeq });
+    if (!conv || seq < (conv.lastSeq ?? 0)) return;
+    const ctx = currentVault();
+    await get().updateConversation(id, {
+      lastMessage: preview,
+      lastTime: time,
+      lastSeq: seq,
+      unreadCount:
+        get().activeId === id || seq <= (conv.lastSeq ?? 0)
+          ? conv.unreadCount
+          : conv.unreadCount + 1,
+    });
+    try {
+      assertVaultCurrent(ctx);
+      set((s) => ({
+        conversations: [
+          ...s.conversations.filter((c) => c.id === id),
+          ...s.conversations.filter((c) => c.id !== id),
+        ],
+      }));
+    } catch {
+      /* 锁定后不重新排序新会话的列表。 */
     }
-    set((s) => ({
-      conversations: s.conversations.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              unreadCount: 0,
-              mentionUnread: false,
-              myLastReadSeq: c.lastSeq ?? c.myLastReadSeq,
-            }
-          : c,
-      ),
-    }));
+  },
+
+  incrementUnread: async (id) => {
+    const conv = get().conversations.find((c) => c.id === id);
+    if (conv) await get().updateConversation(id, { unreadCount: conv.unreadCount + 1 });
+  },
+
+  clearUnread: async (id) => {
+    if (!get().conversations.some((conv) => conv.id === id)) return;
+    let ctx: VaultContext | undefined;
+    try {
+      ctx = currentVault();
+      const context = ctx;
+      const result = await withVaultWrite(context, async (lease) => {
+        const old = await getConversation(context, id);
+        if (!old) throw new VaultError("conflict");
+        const previous = old.dto as Conversation;
+        const confirmed = previous.myLastReadSeq ?? 0;
+        const requested = Math.max(confirmed, previous.lastSeq ?? confirmed);
+        if (
+          !Number.isSafeInteger(confirmed) ||
+          confirmed < 0 ||
+          !Number.isSafeInteger(requested) ||
+          requested < 0
+        )
+          throw new VaultError("corrupt");
+        const rows = await listMessagesDesc(
+          context,
+          id,
+          requested === Number.MAX_SAFE_INTEGER ? 0 : requested + 1,
+          Number.MAX_SAFE_INTEGER,
+        );
+        const blocked = rows.filter(
+          (row) =>
+            row.seq > confirmed &&
+            (row.dto as ChatMessage).availability === "unavailable" &&
+            !(row.dto as ChatMessage).recalled,
+        );
+        const target = Math.max(
+          confirmed,
+          Math.min(requested, blocked[0]?.seq === undefined ? requested : blocked[0].seq - 1),
+        );
+        const partial = blocked.length > 0;
+        const dto = {
+          ...previous,
+          myLastReadSeq: target,
+          unreadCount: partial ? Math.max(previous.unreadCount, blocked.length) : 0,
+          mentionUnread: partial
+            ? Boolean(
+                previous.mentionUnread ||
+                blocked.some((row) => (row.dto as ChatMessage).mentions?.includes(context.userId)),
+              )
+            : false,
+        };
+        await commitVaultBatch(lease, [
+          await prepareConversationWrite(lease, { ...old, dto, updatedAt: Date.now() }),
+        ]);
+        return { dto, target, confirmed };
+      });
+      assertVaultCurrent(context);
+      set((s) => ({
+        conversations: s.conversations.map((conv) => (conv.id === id ? result.dto : conv)),
+      }));
+      if (result.target > result.confirmed && result.target > 0)
+        chatSocket.send("message.read", { conversation_id: id, seq: result.target });
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
   },
 }));

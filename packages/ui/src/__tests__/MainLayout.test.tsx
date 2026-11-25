@@ -5,7 +5,9 @@
  * 依赖：react-router-dom (MemoryRouter)、themeStore、authStore
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
+import type { StoreApi, UseBoundStore } from "zustand";
+import type { VaultState, VaultContext } from "@yuanchat/shared";
 import { MemoryRouter } from "react-router-dom";
 import { MainLayout } from "../layout/MainLayout";
 import { TAB_ROOT_PATHS } from "../layout/navItems";
@@ -15,7 +17,39 @@ import {
   useMomentsStore,
   useShortcutStore,
   DEFAULT_SEARCH_SHORTCUT,
+  useVaultStore,
+  useChatBootstrap,
 } from "@yuanchat/shared";
+
+// 布局测试使用受保护存储的已解锁边界，保留真实 Gate、认证和布局组件。
+vi.mock("@yuanchat/shared", async (original) => {
+  const mod = await original<typeof import("@yuanchat/shared")>();
+  const { create } = await import("zustand");
+  const store: UseBoundStore<StoreApi<VaultState>> = create<VaultState>()(() => ({
+    snapshot: { phase: "locked" },
+    native: false,
+    busy: false,
+    sources: [],
+    error: undefined,
+    e2eeEnabled: null,
+    sessionPeers: [],
+    prepare: vi.fn().mockResolvedValue(undefined),
+    open: vi.fn().mockResolvedValue(undefined),
+    lock: vi.fn().mockResolvedValue(undefined),
+    changePassword: vi.fn().mockResolvedValue(undefined),
+    refreshE2EE: vi.fn().mockResolvedValue(undefined),
+  }));
+  return { ...mod, useVaultStore: store, useChatBootstrap: vi.fn() };
+});
+const vaultContext: VaultContext = {
+  userId: "1",
+  serverScope: "0".repeat(64),
+  vaultId: "1".repeat(32),
+  sessionId: "layout-session",
+  runtimeEpoch: 1,
+  projectionEpoch: 1,
+  lockEpoch: 0,
+};
 
 /** jsdom 默认宽度，落在平板/桌面分支（≥768） */
 const WIDE = 1024;
@@ -31,6 +65,14 @@ function setMobileViewport() {
 }
 
 beforeEach(() => {
+  vi.mocked(useChatBootstrap).mockClear();
+  useAuthStore.setState({
+    user: { id: "1", nickname: "Test" },
+    sessionId: "layout-session",
+    accessToken: "token",
+    isAuthenticated: true,
+  });
+  useVaultStore.setState({ snapshot: { phase: "ready", context: vaultContext } });
   // 只对 DOM API 打 spy，不整体替换 document
   //（jsdom 已提供可用的 document.body / head 供 React 渲染）
   vi.spyOn(document.documentElement.style, "setProperty").mockImplementation(() => {});
@@ -47,6 +89,19 @@ beforeEach(() => {
 });
 
 describe("MainLayout", () => {
+  it("未解锁时不挂导航或聊天初始化，ready 后才初始化正文", () => {
+    useVaultStore.setState({ snapshot: { phase: "locked" } });
+    render(
+      <MemoryRouter>
+        <MainLayout />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(useChatBootstrap).not.toHaveBeenCalled();
+    act(() => useVaultStore.setState({ snapshot: { phase: "ready", context: vaultContext } }));
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(useChatBootstrap).toHaveBeenCalledOnce();
+  });
   it("使用已保存的精确搜索组合，旧组合不再打开面板", () => {
     useShortcutStore.getState().setSearchShortcut({ key: "k", shift: true, alt: false });
     render(
@@ -116,7 +171,7 @@ describe("MainLayout", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByTitle("Sign Out"));
+    await act(async () => fireEvent.click(screen.getByTitle("Sign Out")));
 
     // logout 是异步的，等待状态更新
     await vi.waitFor(() => {

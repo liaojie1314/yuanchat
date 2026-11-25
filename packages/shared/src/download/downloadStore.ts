@@ -15,8 +15,10 @@ import { getDownloadUrl } from "../api/files";
 import { captureException } from "../observability/sentry";
 import { getFileSink } from "./fileSink";
 import { API_BASE } from "../api/client";
-import { localDb } from "../localdb/session";
-import { reqDone, txDone, STORE_META } from "../localdb/db";
+import { listMeta } from "../localdb/db";
+import { assertVaultCurrent, currentVault } from "../vault/runtime";
+import type { VaultContext } from "../vault/types";
+import { readVaultMetadata, updateVaultMetadata } from "../vault/metadata";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
@@ -53,7 +55,8 @@ const downloadHistory = new Map<string, DownloadEntry[]>();
 let downloadGeneration = 0;
 let refreshGeneration = 0;
 let downloadScope: string | null = null;
-const DOWNLOAD_PREFIX = `download:${JSON.stringify(API_BASE)}:`;
+const DOWNLOAD_PREFIX = "download:";
+const LEGACY_DOWNLOAD_PREFIX = `download:${JSON.stringify(API_BASE)}:`;
 
 /** 兼容旧单条记录，过滤损坏元数据；无摘要记录稍后回到下载入口。 */
 function savedCandidates(value: unknown): DownloadEntry[] {
@@ -113,89 +116,73 @@ export async function refreshDownloads(): Promise<void> {
   }
 }
 
-/** 只持久化已落盘的完成记录；默认浏览器下载没有可核验结果。 */
+/** 只持久化明确落盘的完成记录；敏感路径和文件摘要都受保险库保护。 */
 async function persistCompletedDownload(
-  db: IDBDatabase | null,
+  ctx: VaultContext,
   messageId: string,
   entry: DownloadEntry,
 ): Promise<void> {
   if (!entry.savedPath) return;
   const generation = downloadGeneration;
-  const append = (previous: DownloadEntry[]) => [
-    entry,
-    ...previous.filter((old) => old.savedPath !== entry.savedPath),
-  ];
-  if (!db) {
-    downloadHistory.set(messageId, append(downloadHistory.get(messageId) ?? []));
-    return;
-  }
-  try {
-    const tx = db.transaction(STORE_META, "readwrite");
-    const store = tx.objectStore(STORE_META);
-    const key = DOWNLOAD_PREFIX + messageId;
-    const row = await reqDone<{ value: unknown } | undefined>(store.get(key));
-    const candidates = append(savedCandidates(row?.value));
-    store.put({ key, value: candidates });
-    await txDone(tx);
-    if (generation === downloadGeneration && db === localDb())
-      downloadHistory.set(messageId, candidates);
-  } catch (error) {
-    // 本地库受限时仍保留本页已落盘结果，不能因此重复下载覆盖用户文件。
-    captureException(error, { context: "download.persist" });
-    if (generation === downloadGeneration && db === localDb())
-      downloadHistory.set(messageId, append(downloadHistory.get(messageId) ?? []));
-  }
+  const inherited = await readVaultMetadata<unknown>(ctx, LEGACY_DOWNLOAD_PREFIX + messageId);
+  let candidates: DownloadEntry[] = [];
+  await updateVaultMetadata<DownloadEntry[]>(ctx, DOWNLOAD_PREFIX + messageId, (previous) => {
+    candidates = [
+      entry,
+      ...savedCandidates(previous ?? inherited).filter((old) => old.savedPath !== entry.savedPath),
+    ];
+    return candidates;
+  });
+  assertVaultCurrent(ctx);
+  if (generation === downloadGeneration) downloadHistory.set(messageId, candidates);
 }
 
-/** 仅移除仍指向本次产物的记录，不能删掉另一窗口刚完成的新下载记录。 */
+/** 只删除仍指向本次保存产物的结果，不改另一窗口的新记录。 */
 async function forgetCompletedDownload(
-  db: IDBDatabase | null,
+  ctx: VaultContext,
   messageId: string,
   savedPath: string,
 ): Promise<void> {
-  if (db === localDb())
-    downloadHistory.set(
-      messageId,
-      (downloadHistory.get(messageId) ?? []).filter((entry) => entry.savedPath !== savedPath),
-    );
-  if (!db) return;
-  try {
-    const tx = db.transaction(STORE_META, "readwrite");
-    const store = tx.objectStore(STORE_META);
-    const key = DOWNLOAD_PREFIX + messageId;
-    const row = await reqDone<{ value: unknown } | undefined>(store.get(key));
-    const candidates = savedCandidates(row?.value).filter((entry) => entry.savedPath !== savedPath);
-    if (candidates.length) store.put({ key, value: candidates });
-    else store.delete(key);
-    await txDone(tx);
-  } catch (error) {
-    captureException(error, { context: "download.forget" });
-  }
+  const generation = downloadGeneration;
+  let candidates: DownloadEntry[] = [];
+  await updateVaultMetadata<DownloadEntry[]>(ctx, DOWNLOAD_PREFIX + messageId, (previous) => {
+    candidates = savedCandidates(previous).filter((entry) => entry.savedPath !== savedPath);
+    return candidates.length ? candidates : undefined;
+  });
+  assertVaultCurrent(ctx);
+  if (generation === downloadGeneration) downloadHistory.set(messageId, candidates);
 }
 
-/** 登录后恢复本账号、本服务器的完成结果；只把明确不存在的文件视为丢失。 */
-export async function restoreDownloads(): Promise<void> {
-  const db = localDb();
-  const scope = db ? `${db.name}:${API_BASE}` : null;
+/** 解锁后恢复完成结果；损坏或锁定不能冒充没有下载历史。 */
+export async function restoreDownloads(ctx: VaultContext): Promise<void> {
+  const scope = `${ctx.serverScope}:${ctx.userId}:${ctx.vaultId}:${ctx.sessionId}`;
   if (downloadScope !== scope) resetDownloads();
   downloadScope = scope;
-  if (!db) return;
   const generation = downloadGeneration;
-  try {
-    const rows = await reqDone<Array<{ key: string; value: unknown }>>(
-      db
-        .transaction(STORE_META)
-        .objectStore(STORE_META)
-        .getAll(IDBKeyRange.bound(DOWNLOAD_PREFIX, DOWNLOAD_PREFIX + "\uffff")),
+  const rows = [
+    ...(await listMeta(ctx, "legacy-meta:")),
+    ...(await listMeta(ctx, DOWNLOAD_PREFIX)),
+  ];
+  assertVaultCurrent(ctx);
+  if (generation !== downloadGeneration) return;
+  for (const row of rows) {
+    const wrapped = row.value as { key?: unknown; value?: unknown };
+    if (!wrapped || typeof wrapped.key !== "string") continue;
+    const prefix = wrapped.key.startsWith(LEGACY_DOWNLOAD_PREFIX)
+      ? LEGACY_DOWNLOAD_PREFIX
+      : DOWNLOAD_PREFIX;
+    if (!wrapped.key.startsWith(prefix)) continue;
+    const id = wrapped.key.slice(prefix.length);
+    const candidates = [...savedCandidates(wrapped.value), ...(downloadHistory.get(id) ?? [])];
+    downloadHistory.set(
+      id,
+      candidates.filter(
+        (entry, i) => candidates.findIndex((other) => other.savedPath === entry.savedPath) === i,
+      ),
     );
-    if (generation !== downloadGeneration || db !== localDb()) return;
-    for (const { key, value } of rows) {
-      downloadHistory.set(key.slice(DOWNLOAD_PREFIX.length), savedCandidates(value));
-    }
-    await refreshDownloads();
-  } catch (error) {
-    captureException(error, { context: "download.restore" });
   }
+  await refreshDownloads();
+  assertVaultCurrent(ctx);
 }
 
 /** 登出或切账号时终止在途下载并清空内存；不删除任何已下载文件。 */
@@ -245,8 +232,10 @@ export async function startDownload(
   initEntry(messageId);
 
   try {
+    const ctx = currentVault();
     const url = await getDownloadUrl(objectKey, fileName);
-    await streamToSink(messageId, url, fileName, ctrl);
+    assertVaultCurrent(ctx);
+    await streamToSink(messageId, url, fileName, ctrl, fetch, ctx);
   } catch (err) {
     failDownload(messageId, err, ctrl);
   } finally {
@@ -373,8 +362,8 @@ async function streamToSink(
   fileName: string,
   ctrl: AbortController,
   fetcher: typeof fetch = fetch,
+  ctx?: VaultContext,
 ): Promise<void> {
-  const db = localDb();
   const update = (next: Partial<DownloadEntry>) => {
     if (inflight.get(messageId) === ctrl) patch(messageId, next);
   };
@@ -449,7 +438,8 @@ async function streamToSink(
     savedPath: savedPath ?? undefined,
     sha256: savedPath ? bytesToHex(sha256(bytes)) : undefined,
   };
-  if (!ctrl.signal.aborted) await persistCompletedDownload(db, messageId, completed);
+  // 公共 OTA 包只保留当前下载进度；聊天附件必须在原账号上下文持久化结果。
+  if (!ctrl.signal.aborted && ctx) await persistCompletedDownload(ctx, messageId, completed);
   // 写盘不能被 AbortController 中断；结束后复查取消，并只清理这次创建的产物。
   if (ctrl.signal.aborted) {
     if (savedPath && sink.remove) {
@@ -457,7 +447,7 @@ async function streamToSink(
         captureException(err, { context: "cancelDownload.cleanup" });
       });
     }
-    if (savedPath) await forgetCompletedDownload(db, messageId, savedPath);
+    if (savedPath && ctx) await forgetCompletedDownload(ctx, messageId, savedPath);
     update({ phase: "canceled" });
     return;
   }

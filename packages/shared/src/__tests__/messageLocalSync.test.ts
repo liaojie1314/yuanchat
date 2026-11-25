@@ -20,6 +20,26 @@ function text(over: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe("localRowOf —— 剥掉瞬态字段", () => {
+  it("确认投影不保留已清理的原生草稿manifest或上传MIME", () => {
+    const back = chatMessageOf(
+      localRowOf(
+        text({
+          uploadMimeType: "image/png",
+          vaultFile: {
+            format: 1,
+            fileId: "1".repeat(32),
+            generation: "2".repeat(32),
+            plainBytes: 1,
+            chunkBytes: 512 * 1024,
+            count: 1,
+            sha256: "3".repeat(64),
+          },
+        }),
+      ),
+    );
+    expect(back.vaultFile).toBeUndefined();
+    expect(back.uploadMimeType).toBeUndefined();
+  });
   it("剥掉 image.localUrl（刷新后即为死链）", () => {
     const m = text({
       kind: "image",
@@ -158,5 +178,126 @@ describe("mediaKeysOf —— 撤回时要删哪些 blob", () => {
     expect(
       mediaKeysOf(text({ kind: "image", image: { width: 1, height: 1 } } as Partial<ChatMessage>)),
     ).toEqual([]);
+  });
+});
+
+import { beforeEach, afterEach } from "vitest";
+import {
+  persistMessages,
+  hydrateMessages,
+  replayRecall,
+  replayClear,
+  replayEdit,
+  noteIncoming,
+} from "../store/messageLocalSync";
+import { persistConversationList, forgetConversation } from "../store/conversationLocalSync";
+import { getMessage, getConversation, putMedia, getMedia } from "../localdb";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, resetTestStorage, readRawRow } from "../vault/__tests__/fixtures";
+import { failStoreWrite } from "../vault/__tests__/messagingFixtures";
+
+/** 按真实Store投影形状检验历史合并、撤销和事务回滚。 */
+describe("受保护历史同步", () => {
+  let ctx: VaultContext;
+  beforeEach(async () => {
+    resetTestStorage();
+    ctx = await makeTestVault();
+  });
+  afterEach(resetTestStorage);
+  const base = () =>
+    text({ seq: 1, senderId: "alice", transport: "e2ee", availability: "decrypted" });
+  const conv = () => ({
+    id: "c1",
+    type: "private" as const,
+    name: "对端",
+    peerId: "bob",
+    unreadCount: 0,
+    isMuted: false,
+    lastSeq: 0,
+  });
+
+  it("历史占位经实际persist保留同源可读正文，不把翻译字符串落盘", async () => {
+    await persistConversationList(ctx, [conv()]);
+    await persistMessages(ctx, "c1", [base()]);
+    await persistMessages(ctx, "c1", [
+      { ...base(), text: undefined, availability: "unavailable", senderName: "最新昵称" },
+    ]);
+    expect(await hydrateMessages(ctx, "c1")).toMatchObject([
+      { text: "hi", senderName: "最新昵称", availability: "decrypted" },
+    ]);
+    expect(JSON.stringify(await readRawRow(ctx, "messages", "m1"))).not.toContain("hi");
+  });
+  it("未水合的消息先撤回，后来历史也只能得到无正文墓碑", async () => {
+    await replayRecall(ctx, "m1");
+    await persistMessages(ctx, "c1", [base()]);
+    expect((await getMessage(ctx, "m1"))?.dto).toMatchObject({
+      recalled: true,
+      availability: "unavailable",
+    });
+    expect((await hydrateMessages(ctx, "c1"))[0].text).toBeUndefined();
+  });
+  it("撤回清媒体引用但保留其他消息仍引用的共享缓存", async () => {
+    await persistMessages(ctx, "c1", [
+      { ...base(), kind: "image", image: { key: "shared", width: 1, height: 1 } },
+    ]);
+    await persistMessages(ctx, "c2", [
+      {
+        ...base(),
+        id: "other",
+        conversationId: "c2",
+        kind: "image",
+        image: { key: "shared", width: 1, height: 1 },
+      },
+    ]);
+    await putMedia(ctx, "shared", new Uint8Array([1, 2, 3]).buffer, "image/png");
+    await replayRecall(ctx, "m1");
+    expect(await getMedia(ctx, "shared")).not.toBeNull();
+    expect((await getMessage(ctx, "m1"))?.mediaKeys).toEqual([]);
+    expect((await hydrateMessages(ctx, "c1"))[0].image).toBeUndefined();
+    await persistMessages(ctx, "c1", [base()]);
+    expect((await hydrateMessages(ctx, "c1"))[0].text).toBeUndefined();
+  });
+  it("会话未水合也保存清空屏障，旧历史不能重新写回", async () => {
+    await persistMessages(ctx, "c1", [base()]);
+    await replayClear(ctx, "c1");
+    await persistMessages(ctx, "c1", [base()]);
+    expect(await hydrateMessages(ctx, "c1")).toEqual([]);
+    await persistMessages(ctx, "c1", [{ ...base(), id: "new", seq: 2 }]);
+    expect((await hydrateMessages(ctx, "c1")).map((m) => m.id)).toEqual(["new"]);
+  });
+  it("乱序编辑不能把新版本回退，撤回后编辑不复活", async () => {
+    await persistConversationList(ctx, [conv()]);
+    await persistMessages(ctx, "c1", [base()]);
+    await replayEdit(ctx, "m1", "新版", 2);
+    await replayEdit(ctx, "m1", "旧版", 1);
+    expect((await hydrateMessages(ctx, "c1"))[0].text).toBe("新版");
+    await replayRecall(ctx, "m1");
+    await replayEdit(ctx, "m1", "复活", 3);
+    expect((await hydrateMessages(ctx, "c1"))[0].text).toBeUndefined();
+  });
+  it("发现空洞不跨过缺失序号推进连续水位", async () => {
+    await persistConversationList(ctx, [conv()]);
+    await persistMessages(ctx, "c1", [base(), { ...base(), id: "m3", seq: 3 }]);
+    expect((await getConversation(ctx, "c1"))?.maxSeq).toBe(1);
+    expect(await noteIncoming(ctx, "c1", 3)).toBe(true);
+  });
+  it("消息写失败时预览和水位也回滚", async () => {
+    await persistConversationList(ctx, [conv()]);
+    const before = await readRawRow(ctx, "conversations", "c1");
+    const restore = failStoreWrite("messages", "m1");
+    try {
+      await expect(persistMessages(ctx, "c1", [base()])).rejects.toMatchObject({ code: "quota" });
+    } finally {
+      restore();
+    }
+    expect(await getMessage(ctx, "m1")).toBeNull();
+    expect(await readRawRow(ctx, "conversations", "c1")).toEqual(before);
+  });
+  it("成员访问已撤销时迟到历史不能写回本地正文", async () => {
+    await persistConversationList(ctx, [conv()]);
+    await persistMessages(ctx, "c1", [base()]);
+    await forgetConversation(ctx, "c1");
+    await persistMessages(ctx, "c1", [base()]);
+    expect(await hydrateMessages(ctx, "c1")).toEqual([]);
   });
 });

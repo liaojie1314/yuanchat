@@ -807,8 +807,15 @@ gh workflow run release.yml --ref main -f tag=v0.4.0 -f ref=main -f only=desktop
 
 ## 通用故障排查流程
 
+本地保险库暂停时先查看页面给出的错误类型：Web 密码错误使用原本地密码重试；系统
+保护不可用检查当前桌面会话的钥匙服务或 Android Keystore；密文损坏保留原库和文件，
+不要清缓存或删库重建。来源冲突先关闭旧版本和未响应协议的页面，再核对服务器与账号
+归属。手动锁定清画面并保留密文，重新打开页面不代表已经解锁。
+
+完整界面与原生验收状态见[本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)。
+
 1. **确认所有基础设施已启动**：`docker compose -f deploy/docker-compose.yml ps`
-2. **确认后端可访问**：`curl http://localhost:8080/api/v1/health`
+2. **确认后端可访问**：`curl http://localhost:8085/api/v1/health`
 3. **确认前端 dev server 可访问**：浏览器打开 `http://localhost:5173`（Web）或 `http://localhost:1420`（Desktop Vite）
 4. **查看终端日志**：前端、后端、Tauri 各有独立日志输出
 5. **清理重来**：

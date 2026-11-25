@@ -17,6 +17,8 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
 import { applyConversationSetting } from "@yuanchat/shared";
 
 beforeEach(() => {
+  // 这里只验证会话选择；已读的受保护持久提交由共享层回归覆盖。
+  vi.spyOn(useConversationStore.getState(), "clearUnread").mockResolvedValue(undefined);
   // 只对 DOM API 打 spy，不整体替换 document
   //（jsdom 已提供可用的 document.body / document.head 供 React 使用）
   vi.spyOn(document.documentElement.style, "setProperty");

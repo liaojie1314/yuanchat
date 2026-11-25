@@ -17,6 +17,9 @@ import { fileURLToPath } from "node:url";
 import { setMessageMockMode, setE2EEContext, useMessageStore } from "../store/messageStore";
 import { chatSocket } from "../ws/chatSocket";
 import * as filesApi from "../api/files";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import { enqueueOutbox } from "../localdb/outbox";
+import type { E2EEContent } from "../crypto/e2eeManager";
 import * as e2eeManager from "../crypto/e2eeManager";
 
 const GOLDEN_PATH = join(
@@ -62,7 +65,25 @@ function expectMatchesGolden(name: string) {
   expect(lastSendPayload()).toEqual(c.frame.payload);
 }
 
-beforeEach(() => {
+/** 黄金值固定协议字节；仍使用真实认证 outbox，保持提交先于发送的门禁。 */
+function mockEncryptedContent(content: E2EEContent): void {
+  vi.spyOn(e2eeManager, "encryptFor").mockImplementation(async (intent) => {
+    const payload = { ...intent.payload, content };
+    await enqueueOutbox(intent.context, {
+      clientMsgId: payload.client_msg_id,
+      conversationId: payload.conversation_id,
+      createdAt: intent.draft.createdAtMs!,
+      status: "pending",
+      attempts: 0,
+      draft: intent.draft,
+      payload,
+    });
+    return payload;
+  });
+}
+
+beforeEach(async () => {
+  await openStoreFixture([CONV], "self-user");
   setMessageMockMode(false);
   useMessageStore.setState({
     messagesByConv: {},
@@ -70,12 +91,13 @@ beforeEach(() => {
     typingByConv: {},
     replyingTo: null,
   });
-  vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+  vi.spyOn(chatSocket, "send").mockImplementation(() => true);
   vi.stubGlobal("URL", { createObjectURL: () => "blob:golden", revokeObjectURL: () => {} });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  closeStoreFixture();
   vi.unstubAllGlobals();
   setE2EEContext(
     () => undefined,
@@ -84,17 +106,17 @@ afterEach(() => {
 });
 
 describe("message.send 黄金契约（前端产出 == contracts/message-send.golden.json）", () => {
-  it("text", () => {
+  it("text", async () => {
     useMessageStore.getState().sendText(CONV, "你好，golden");
-    expectMatchesGolden("text");
+    await vi.waitFor(() => expectMatchesGolden("text"));
   });
 
-  it("text_with_reply_and_mentions", () => {
+  it("text_with_reply_and_mentions", async () => {
     useMessageStore.getState().sendText(CONV, "@张伟 看下这条", {
       quote: { messageId: REPLY_TO, senderName: "张伟", excerpt: "上一条" },
       mentions: [{ id: MENTION_ID, name: "张伟" }],
     });
-    expectMatchesGolden("text_with_reply_and_mentions");
+    await vi.waitFor(() => expectMatchesGolden("text_with_reply_and_mentions"));
   });
 
   it("image", async () => {
@@ -166,14 +188,14 @@ describe("message.send 黄金契约（前端产出 == contracts/message-send.gol
     expectMatchesGolden("video");
   });
 
-  it("sticker", () => {
+  it("sticker", async () => {
     useMessageStore.getState().sendSticker(CONV, {
       id: STICKER_ID,
       objectKey: "images/2026/08/0f5a1c00-0004.png",
       width: 96,
       height: 96,
     });
-    expectMatchesGolden("sticker");
+    await vi.waitFor(() => expectMatchesGolden("sticker"));
   });
 
   it("e2ee_subsequent", async () => {
@@ -181,7 +203,7 @@ describe("message.send 黄金契约（前端产出 == contracts/message-send.gol
       () => "self-user",
       () => "peer-user",
     );
-    vi.spyOn(e2eeManager, "encryptFor").mockResolvedValue({
+    mockEncryptedContent({
       type: "e2ee",
       ratchet_key: "cmF0Y2hldC1rZXktYmFzZTY0",
       n: 3,
@@ -202,7 +224,7 @@ describe("message.send 黄金契约（前端产出 == contracts/message-send.gol
       () => "self-user",
       () => "peer-user",
     );
-    vi.spyOn(e2eeManager, "encryptFor").mockResolvedValue({
+    mockEncryptedContent({
       type: "e2ee",
       ratchet_key: "cmF0Y2hldC1rZXktYmFzZTY0",
       n: 0,

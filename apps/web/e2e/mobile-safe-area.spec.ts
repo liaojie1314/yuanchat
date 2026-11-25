@@ -1,7 +1,7 @@
 /** 手机状态栏背景延伸、内容避让及返回恢复的浏览器几何回归。 */
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 const SAFE_TOP = 28;
@@ -53,7 +53,7 @@ for (const mode of ["light", "dark"]) {
     });
 
     test("聊天标题背景延伸到状态栏，返回消息列表不重复安全区", async ({ page }) => {
-      await page.goto("/chat");
+      await gotoAuthenticated(page, "/chat");
       await page.getByRole("button", { name: /产品研发群/ }).click();
       const title = page.getByRole("heading", { name: "产品研发群", exact: true });
       const header = page.locator("header").filter({ has: title });
@@ -77,7 +77,7 @@ for (const mode of ["light", "dark"]) {
     });
 
     test("好友横幅延伸到状态栏，返回恢复通讯录安全区", async ({ page }) => {
-      await page.goto("/contacts");
+      await gotoAuthenticated(page, "/contacts");
       const title = page.getByRole("heading", { name: "通讯录", exact: true });
       const initialTitle = await title.boundingBox();
       expect(initialTitle!.y).toBeGreaterThanOrEqual(SAFE_TOP);
@@ -105,7 +105,7 @@ for (const mode of ["light", "dark"]) {
 
     test("窄高屏特大字号滚动资料时，状态栏不出现头像文字或操作", async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 360 });
-      await page.goto("/settings");
+      await gotoAuthenticated(page, "/settings");
       await page.getByRole("button", { name: /^通用设置/ }).click();
       await page.getByRole("button", { name: "特大", exact: true }).click();
       await expect
@@ -115,7 +115,7 @@ for (const mode of ["light", "dark"]) {
           ),
         )
         .toBeCloseTo(20 / 14);
-      await page.goto("/contacts");
+      await gotoAuthenticated(page, "/contacts");
       await expect(page.getByRole("heading", { name: "通讯录", exact: true })).toBeVisible();
       await page.getByRole("button", { name: /陈曦/ }).click();
       const nickname = page.getByRole("heading", { name: "陈曦", exact: true });
@@ -146,7 +146,7 @@ for (const mode of ["light", "dark"]) {
     });
 
     test("朋友圈信息流、发布和互动页连续背景且不挤掉底栏", async ({ page }) => {
-      await page.goto("/moments");
+      await gotoAuthenticated(page, "/moments");
       await expectImmersiveHeader(
         page,
         page.getByRole("heading", { name: "朋友圈", exact: true }).locator(".."),
@@ -175,7 +175,7 @@ test("宽屏朋友圈不采用手机安全区负边距", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 891 });
   await setAuth(page);
   await waitForMSW(page);
-  await page.goto("/moments");
+  await gotoAuthenticated(page, "/moments");
   await page.evaluate(() => document.documentElement.style.setProperty("--safe-area-top", "28px"));
   const header = page.getByRole("heading", { name: "朋友圈", exact: true }).locator("..");
   expect((await header.boundingBox())!.y).toBeCloseTo(SAFE_TOP, 1);

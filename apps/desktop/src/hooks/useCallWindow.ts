@@ -20,6 +20,12 @@ import { useEffect } from "react";
 import { useCallStore } from "@yuanchat/shared";
 import { setCallLauncher } from "@yuanchat/ui";
 import type { CallLaunchRequest } from "@yuanchat/ui";
+import {
+  closeVaultWindow,
+  issueVaultWindowTicket,
+  isVaultWindowTicketCurrent,
+  openVaultWindow,
+} from "../vault/windowAccess";
 
 /** 通话窗口的固定 label：同时用于去重与 capabilities 授权 */
 const CALL_WINDOW_LABEL = "call";
@@ -59,15 +65,17 @@ export function callWindowQuery(p: CallWindowParams): string {
  * @remarks url 用相对路径：Tauri 会按 dev 的 `devUrl` / 生产的 `frontendDist`
  *   各自解析，两边都无需判断环境。
  */
-async function openCallWindow(p: CallWindowParams): Promise<void> {
+async function openCallWindow(p: CallWindowParams, nonce: string): Promise<void> {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  if (!isVaultWindowTicketCurrent("call", nonce)) return;
   const existing = await WebviewWindow.getByLabel(CALL_WINDOW_LABEL);
+  if (!isVaultWindowTicketCurrent("call", nonce)) return;
   if (existing) {
     await existing.setFocus();
     return;
   }
-  new WebviewWindow(CALL_WINDOW_LABEL, {
-    url: "/call?" + callWindowQuery(p),
+  const win = new WebviewWindow(CALL_WINDOW_LABEL, {
+    url: "/call?" + callWindowQuery(p) + "&vault_ticket=" + nonce,
     title: "YuanChat",
     width: CALL_WINDOW_SIZE.width,
     height: CALL_WINDOW_SIZE.height,
@@ -77,6 +85,14 @@ async function openCallWindow(p: CallWindowParams): Promise<void> {
     // 留着原生边框会让通话窗口在四个窗口里显得格格不入
     decorations: false,
   });
+  await new Promise<void>((resolve, reject) => {
+    void win.once("tauri://created", () => resolve());
+    void win.once("tauri://error", (event) => reject(event.payload));
+  });
+  if (!isVaultWindowTicketCurrent("call", nonce))
+    void closeVaultWindow("call", nonce).catch((error) =>
+      console.error("[call] 迟到窗口关闭失败:", error),
+    );
 }
 
 /**
@@ -87,15 +103,26 @@ async function openCallWindow(p: CallWindowParams): Promise<void> {
 export function useCallWindow(enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
+    let cancelled = false;
+    let pending = Promise.resolve();
+    let latestNonce: string | undefined;
 
     const launch = (p: CallWindowParams) => {
-      void openCallWindow(p).catch((e) => {
-        // 开窗失败与「没开窗」外观完全一致 —— 按钮点了没反应，没有任何线索。
-        // 缺 capabilities 权限就是这么失败的（实测漏了
-        // core:webview:allow-create-webview-window 时，四个入口全部静默失效）。
-        // 浏览器里跑桌面 SPA 时这里也会抛，属预期，故只记不弹
-        console.error("[call] 通话窗口打开失败:", e);
-      });
+      const nonce = issueVaultWindowTicket("call");
+      if (!nonce) return;
+      latestNonce = nonce;
+      pending = pending
+        .then(async () => {
+          if (!cancelled && isVaultWindowTicketCurrent("call", nonce))
+            await openVaultWindow("call", nonce, () => openCallWindow(p, nonce));
+        })
+        .catch((e) => {
+          // 开窗失败与「没开窗」外观完全一致 —— 按钮点了没反应，没有任何线索。
+          // 缺 capabilities 权限就是这么失败的（实测漏了
+          // core:webview:allow-create-webview-window 时，四个入口全部静默失效）。
+          // 浏览器里跑桌面 SPA 时这里也会抛，属预期，故只记不弹
+          console.error("[call] 通话窗口打开失败:", e);
+        });
       // 通话态归通话窗口所有：主窗口留着半个状态会在挂断时互相打架
       useCallStore.getState().reset();
     };
@@ -117,6 +144,11 @@ export function useCallWindow(enabled: boolean): void {
     });
 
     return () => {
+      cancelled = true;
+      if (latestNonce)
+        void closeVaultWindow("call", latestNonce).catch((error) =>
+          console.error("[call] 通话窗口卸载关闭失败:", error),
+        );
       setCallLauncher(null);
       unsubscribe();
     };

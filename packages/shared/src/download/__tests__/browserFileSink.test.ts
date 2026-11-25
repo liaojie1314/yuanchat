@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
 import { __resetFileSink, getFileSink } from "../fileSink";
+import { defaultVaultRuntime } from "../../vault/runtime";
+import { makeTestVault, resetTestStorage } from "../../vault/__tests__/fixtures";
+import { setNativeVaultProvider } from "../../vault/nativeProvider";
+import type { VaultContext } from "../../vault/types";
 import {
   stageOutboxFile,
   readStagedOutboxFile,
@@ -8,6 +13,8 @@ import {
 } from "../../store/outboxSync";
 
 const control = vi.hoisted(() => ({ directory: null as unknown }));
+let ctx: VaultContext;
+let directories: WeakSet<object>;
 vi.mock("../browserDirectory", () => ({
   loadBrowserDownloadDirectory: async () => control.directory,
 }));
@@ -23,6 +30,7 @@ function directoryFixture() {
   const locations = new Map<object, string>();
   const modified = new Map<string, number>();
   const directory = {
+    kind: "directory",
     name: "Downloads",
     isSameEntry: async (other: unknown) => other === directory,
     queryPermission: async () => permission,
@@ -72,6 +80,7 @@ function directoryFixture() {
       handles.delete(name);
     },
   };
+  directories.add(directory);
   control.directory = directory;
   return {
     directory,
@@ -103,7 +112,30 @@ function directoryFixture() {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  defaultVaultRuntime.close();
+  resetTestStorage();
+  setNativeVaultProvider(null);
+  vi.stubGlobal("crypto", webcrypto);
+  directories = new WeakSet();
+  const clone = globalThis.structuredClone;
+  // Node 不认识原生目录句柄；仅保留已登记能力，其余密文按真实克隆转回当前 realm。
+  function inRealm(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(inRealm);
+    if (ArrayBuffer.isView(value))
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+    if (Object.prototype.toString.call(value) === "[object ArrayBuffer]")
+      return new Uint8Array(value as ArrayBuffer).slice().buffer;
+    if (Object.prototype.toString.call(value) === "[object Object]")
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, inRealm(item)]),
+      );
+    return value;
+  }
+  vi.stubGlobal("structuredClone", (value: { handle?: object }) =>
+    value?.handle && directories.has(value.handle) ? { ...value } : inRealm(clone(value)),
+  );
+  ctx = await makeTestVault({ runtime: defaultVaultRuntime, userId: "browser-download-owner" });
   __resetFileSink();
   vi.stubGlobal("URL", {
     ...URL,
@@ -227,17 +259,22 @@ it("未设置目录的默认浏览器下载不声称知道位置，仍可重复�
 
 it("Web读取下载能力不改变发送附件行为：appdata暂存不触发浏览器下载", async () => {
   const disk = directoryFixture();
-  await stageOutboxFile("sending", new Uint8Array([1]), "a.txt", "text/plain");
-  await expect(readStagedOutboxFile("sending", "a.txt")).rejects.toThrow("no disk sink");
-  await clearStagedOutboxFile("sending", "a.txt");
+  await stageOutboxFile(ctx, "sending", new Uint8Array([1]), "a.txt", "text/plain");
+  await expect(readStagedOutboxFile(ctx, "sending", "a.txt")).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  await clearStagedOutboxFile(ctx, "sending", "a.txt");
   expect(disk.files.size).toBe(0);
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
 });
 
 afterEach(() => {
+  defaultVaultRuntime.close();
+  setNativeVaultProvider(null);
   control.directory = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetTestStorage();
 });
 
 it("授权目录直接落盘，关闭写入流后才完成，不交给浏览器下载", async () => {

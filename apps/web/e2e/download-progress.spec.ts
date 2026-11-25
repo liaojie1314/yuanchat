@@ -17,7 +17,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { ChatMessage, DownloadEntry } from "../../../packages/shared/src";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** 手机视口：进度条与气泡列在窄屏下才可能互相顶到（桌面 1920px 永远碰不上） */
@@ -41,7 +41,7 @@ async function setProgress(page: Page, id: string, entry: DownloadEntry | null) 
 }
 
 async function openConversationWithFile(page: Page) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   await page.getByText("产品研发群").first().click();
   const bubble = page.locator('[data-testid="file-bubble"]').first();
   await expect(bubble).toBeVisible();

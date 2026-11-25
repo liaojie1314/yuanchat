@@ -67,6 +67,8 @@ afterEach(() => {
   chatSocket.disconnect();
   chatSocket.onReconnect = null;
   chatSocket.onSessionRevoked = null;
+  chatSocket.onConnected = null;
+  chatSocket.onFrameError = null;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -133,7 +135,7 @@ describe("chatSocket", () => {
     expect(revoked).toHaveBeenCalledWith("original-session");
   });
 
-  it("queues frames before open and flushes in order after open", () => {
+  it("离线临时信令不滞留，连接建立后显式发送保持顺序", () => {
     chatSocket.connect();
     chatSocket.send("typing", { conversation_id: "c1" });
     chatSocket.send("message.read", { conversation_id: "c1", seq: 5 });
@@ -142,6 +144,9 @@ describe("chatSocket", () => {
     expect(ws.sent).toHaveLength(0);
 
     ws.simulateOpen();
+    expect(ws.sent).toHaveLength(0);
+    expect(chatSocket.send("typing", { conversation_id: "c1" })).toBe(true);
+    expect(chatSocket.send("message.read", { conversation_id: "c1", seq: 5 })).toBe(true);
     expect(ws.sent).toHaveLength(2);
     expect(JSON.parse(ws.sent[0]).type).toBe("typing");
     expect(JSON.parse(ws.sent[1]).type).toBe("message.read");
@@ -154,7 +159,7 @@ describe("chatSocket", () => {
     expect(latest().sent).toHaveLength(1);
   });
 
-  it("dispatches frames to registered handlers", () => {
+  it("dispatches frames to registered handlers", async () => {
     const onTyping = vi.fn();
     chatSocket.setHandlers({ typing: onTyping });
     chatSocket.connect();
@@ -165,14 +170,16 @@ describe("chatSocket", () => {
       type: "typing",
       payload: { conversation_id: "c1", user_id: "u2", nickname: "Bob" },
     });
-    expect(onTyping).toHaveBeenCalledWith({
-      conversation_id: "c1",
-      user_id: "u2",
-      nickname: "Bob",
-    });
+    await vi.waitFor(() =>
+      expect(onTyping).toHaveBeenCalledWith({
+        conversation_id: "c1",
+        user_id: "u2",
+        nickname: "Bob",
+      }),
+    );
   });
 
-  it("忽略账号已切换但 React 尚未关闭的旧连接资料帧，刷新令牌仍可接收", () => {
+  it("忽略账号已切换但 React 尚未关闭的旧连接资料帧，刷新令牌仍可接收", async () => {
     let session = "account-a";
     let token = "token-a";
     const profile = vi.fn();
@@ -189,9 +196,10 @@ describe("chatSocket", () => {
     };
     token = "refreshed-token-a";
     latest().simulateMessage(frame);
-    expect(profile).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(profile).toHaveBeenCalledTimes(1));
     session = "account-b";
     latest().simulateMessage(frame);
+    await Promise.resolve();
     expect(profile).toHaveBeenCalledTimes(1);
   });
 

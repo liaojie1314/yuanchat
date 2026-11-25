@@ -6,7 +6,7 @@
  * 就拖不了、尺寸跑偏、路由打错开成主界面），且只在真机上才暴露。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { useAuthStore, useThemeStore } from "@yuanchat/shared";
 import { launchSearchWindow } from "@yuanchat/ui";
 import {
@@ -16,6 +16,9 @@ import {
   SEARCH_WINDOW_SIZE,
   useSearchWindow,
 } from "../hooks/useSearchWindow";
+
+import { readyWindowVault, resetWindowVault } from "./vaultFixture";
+import { issueVaultWindowTicket, waitVaultWindowCleanup } from "../vault/windowAccess";
 
 const native = vi.hoisted(() => ({
   getByLabel: vi.fn(),
@@ -40,8 +43,9 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: native.emitTo, listen: native.listen }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "linux" }));
-beforeEach(() => {
-  useAuthStore.setState({ isAuthenticated: true, user: { id: "user-a", nickname: "甲" } });
+beforeEach(async () => {
+  resetWindowVault();
+  await readyWindowVault();
   native.getByLabel.mockReset();
   native.close.mockReset().mockResolvedValue(undefined);
   native.once.mockReset().mockImplementation((event: string, cb: () => void) => {
@@ -49,14 +53,17 @@ beforeEach(() => {
     return Promise.resolve(() => {});
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
+  await waitVaultWindowCleanup("search");
+  resetWindowVault();
   vi.clearAllMocks();
 });
 
 describe("原生搜索范围", () => {
   it("首次就绪与主窗换肤均同步当前皮肤，卸载后停止同步", async () => {
     useThemeStore.getState().setSkin("yuan-dark");
-    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus });
+    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus, close: native.close });
     const hook = renderHook(() => useSearchWindow(true));
     launchSearchWindow("c1");
     await waitFor(() => expect(native.setFocus).toHaveBeenCalledTimes(1));
@@ -65,11 +72,13 @@ describe("原生搜索范围", () => {
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "c1",
       skinId: "yuan-dark",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     useThemeStore.getState().setSkin("ocean-light");
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "c1",
       skinId: "ocean-light",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     hook.unmount();
     native.emitTo.mockClear();
@@ -111,6 +120,7 @@ describe("原生搜索范围", () => {
     launchSearchWindow("old");
     await waitFor(() => expect(native.create).toHaveBeenCalledTimes(1));
     useAuthStore.setState({ user: { id: "user-b", nickname: "乙" } });
+    await readyWindowVault("user-b", "new-session");
     launchSearchWindow("new");
     created();
     await waitFor(() => expect(native.close).toHaveBeenCalledTimes(1));
@@ -120,7 +130,7 @@ describe("原生搜索范围", () => {
     expect(native.create).toHaveBeenLastCalledWith(
       "search",
       expect.objectContaining({
-        url: "/search-window?conversation_id=new",
+        url: expect.stringContaining("/search-window?conversation_id=new&vault_ticket="),
       }),
     );
     hook.unmount();
@@ -151,7 +161,11 @@ describe("原生搜索范围", () => {
     await waitFor(() =>
       expect(native.create).toHaveBeenCalledWith(
         "search",
-        expect.objectContaining({ url: "/search-window?conversation_id=scope%20%2F%E4%B8%AD" }),
+        expect.objectContaining({
+          url: expect.stringContaining(
+            "/search-window?conversation_id=scope%20%2F%E4%B8%AD&vault_ticket=",
+          ),
+        }),
       ),
     );
     hook.unmount();
@@ -161,7 +175,7 @@ describe("原生搜索范围", () => {
     const hook = renderHook(() => useSearchWindow(true));
     launchSearchWindow("old");
     await waitFor(() => expect(native.create).toHaveBeenCalledTimes(1));
-    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus });
+    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus, close: native.close });
     launchSearchWindow("new");
     await waitFor(() =>
       expect(native.listen).toHaveBeenCalledWith(
@@ -176,6 +190,7 @@ describe("原生搜索范围", () => {
       expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
         conversationId: "new",
         skinId: useThemeStore.getState().skinId,
+        windowNonce: issueVaultWindowTicket("search"),
       }),
     );
     hook.unmount();
@@ -186,7 +201,9 @@ describe("原生搜索范围", () => {
       created = cb;
       return Promise.resolve(() => {});
     });
-    native.getByLabel.mockResolvedValueOnce(null).mockResolvedValue({ setFocus: native.setFocus });
+    native.getByLabel
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ setFocus: native.setFocus, close: native.close });
     const hook = renderHook(() => useSearchWindow(true));
     launchSearchWindow("old");
     await waitFor(() => expect(native.create).toHaveBeenCalledTimes(1));
@@ -197,27 +214,31 @@ describe("原生搜索范围", () => {
     expect(native.create).toHaveBeenCalledTimes(1);
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "new",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     hook.unmount();
   });
   it("全局面板不复用会话窗口，切换会话时同步新范围并聚焦", async () => {
-    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus });
+    native.getByLabel.mockResolvedValue({ setFocus: native.setFocus, close: native.close });
     const hook = renderHook(() => useSearchWindow(true));
     launchSearchWindow("c1");
     await waitFor(() => expect(native.setFocus).toHaveBeenCalledTimes(1));
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "c1",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     expect(launchSearchWindow()).toBe(false);
     await Promise.resolve();
     expect(native.setFocus).toHaveBeenCalledTimes(1);
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "c1",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     launchSearchWindow("c2");
     await waitFor(() => expect(native.setFocus).toHaveBeenCalledTimes(2));
     expect(native.emitTo).toHaveBeenLastCalledWith("search", "search:scope", {
       conversationId: "c2",
+      windowNonce: issueVaultWindowTicket("search"),
     });
     expect(native.create).not.toHaveBeenCalled();
     hook.unmount();

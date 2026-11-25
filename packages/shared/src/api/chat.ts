@@ -10,6 +10,9 @@ import i18n from "@yuanchat/design-system/i18n";
 import { previewBodyOf, quoteExcerptOf } from "../utils/messagePreview";
 import type { Conversation } from "../store/conversationStore";
 import type { ChatMessage } from "../store/messageStore";
+import type { E2EEContent } from "../crypto/e2eeManager";
+import type { VaultContext } from "../vault/types";
+import { assertVaultCurrent } from "../vault/runtime";
 
 // ========================================
 // 后端 DTO（与 server/internal/service 的 JSON 结构一致）
@@ -30,6 +33,7 @@ interface LastMessageDTO {
   created_at: string;
 }
 
+/** 会话接口原始投影，映射后交由保险库存取。 */
 export interface ConversationDTO {
   id: string;
   /** 1=单聊 2=群聊 3=系统 */
@@ -192,6 +196,7 @@ export function formatDateDivider(dateKey: string): string {
 // DTO → 前端模型映射
 // ========================================
 
+/** 把会话网络投影映射为共享界面模型。 */
 export function mapConversation(dto: ConversationDTO): Conversation {
   // 非文本类消息的占位文案由前端按当前语言产出，与 WS 实时路径同源（见 previewBodyOf）
   const body = dto.last_message
@@ -440,6 +445,38 @@ export function pseudoWave(duration: number): number[] {
  * @param dto - `GET /conversations/:id/messages` 返回的单条消息
  * @param selfUserId - 当前登录用户 id，用于判定气泡左右
  */
+/** 保留合法密文字段供共同接收入口处理；坏结构只产生不可用投影。 */
+export function parseEncryptedContent(content: string): E2EEContent | undefined {
+  try {
+    const value = JSON.parse(content) as E2EEContent;
+    if (
+      !value ||
+      (value.type !== undefined && value.type !== "e2ee") ||
+      !Number.isSafeInteger(value.n) ||
+      value.n < 0 ||
+      !Number.isSafeInteger(value.pn) ||
+      value.pn < 0 ||
+      typeof value.ratchet_key !== "string" ||
+      value.ratchet_key.length !== 44 ||
+      typeof value.nonce !== "string" ||
+      value.nonce.length !== 16 ||
+      typeof value.ciphertext !== "string" ||
+      value.ciphertext.length > 64 * 1024 ||
+      value.ciphertext.length < 24 ||
+      (value.identity_key !== undefined &&
+        (typeof value.identity_key !== "string" || value.identity_key.length !== 44)) ||
+      (value.ephemeral_key !== undefined &&
+        (typeof value.ephemeral_key !== "string" || value.ephemeral_key.length !== 44)) ||
+      (value.otk_id !== undefined && (!Number.isSafeInteger(value.otk_id) || value.otk_id < 0))
+    )
+      return undefined;
+    return { ...value, type: "e2ee" };
+  } catch {
+    return undefined;
+  }
+}
+
+/** 映射消息身份、媒体与结构化可用性，解密及受保护提交由调用链处理。 */
 export function mapMessage(dto: MessageDTO, selfUserId: string, othersMinReadSeq = 0): ChatMessage {
   const isSelf = dto.sender_id === selfUserId;
   const kindMap: Record<number, ChatMessage["kind"]> = {
@@ -497,11 +534,14 @@ export function mapMessage(dto: MessageDTO, selfUserId: string, othersMinReadSeq
     senderName: dto.sender_nickname,
     senderId: dto.sender_id,
     senderAvatarUrl: dto.sender_avatar_url,
-    text: isEncrypted
-      ? i18n.t("e2ee.historyNotStored")
-      : dto.message_type === 1 || dto.message_type === 6
+    // 密文历史以结构化状态交给共同接收入口，提示文案由 UI 派生，不能当正文落盘。
+    text:
+      !recalled && (dto.message_type === 1 || dto.message_type === 6)
         ? parseTextContent(dto.content)
         : undefined,
+    transport: isEncrypted ? "e2ee" : "plain",
+    availability: isEncrypted ? "unavailable" : "decrypted",
+    encryptedContent: isEncrypted && !recalled ? parseEncryptedContent(dto.content) : undefined,
     // 历史图片：解析 key + 宽高，渲染时按 key 签下载 URL（无 localUrl）
     image: isImage ? parseImageContent(dto.content) : undefined,
     file,
@@ -568,6 +608,7 @@ export function backfillQuotes(messages: ChatMessage[]): void {
 // API 调用
 // ========================================
 
+/** 读取当前账号可见的会话列表。 */
 export async function fetchConversations(): Promise<Conversation[]> {
   const data = await apiGet<{ conversations: ConversationDTO[] }>("/api/v1/conversations");
   return (data.conversations || []).map(mapConversation);
@@ -592,7 +633,9 @@ export async function createGroup(
   return mapConversation(dto);
 }
 
+/** 在捕获的保险库上下文中读取并合并一页历史消息。 */
 export async function fetchMessages(
+  ctx: VaultContext,
   conversationId: string,
   beforeSeq: number,
   limit: number,
@@ -600,6 +643,7 @@ export async function fetchMessages(
   /** 别人最落后的已读水位；用于如实判定自己的消息是否真被看到 */
   othersMinReadSeq = 0,
 ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+  assertVaultCurrent(ctx);
   const data = await apiGet<{ messages: MessageDTO[]; has_more: boolean }>(
     "/api/v1/conversations/" +
       conversationId +
@@ -608,6 +652,7 @@ export async function fetchMessages(
       "&limit=" +
       limit,
   );
+  assertVaultCurrent(ctx);
   // 后端返回 seq 降序，前端消息流按时间升序展示
   const messages = (data.messages || [])
     .map((m) => mapMessage(m, selfUserId, othersMinReadSeq))
@@ -623,11 +668,13 @@ export async function fetchMessages(
  * 断线期间的空洞（升序）。两者的 `before_seq` / `after_seq` 在服务端互斥。
  */
 export async function fetchMessagesAfter(
+  ctx: VaultContext,
   conversationId: string,
   afterSeq: number,
   limit: number,
   selfUserId: string,
 ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+  assertVaultCurrent(ctx);
   const data = await apiGet<{ messages: MessageDTO[]; has_more: boolean }>(
     "/api/v1/conversations/" +
       conversationId +
@@ -636,6 +683,7 @@ export async function fetchMessagesAfter(
       "&limit=" +
       limit,
   );
+  assertVaultCurrent(ctx);
   // 服务端已按 seq 升序返回，与前端展示序一致，**不要 reverse**
   const messages = (data.messages || []).map((m) => mapMessage(m, selfUserId));
   backfillQuotes(messages);
@@ -727,6 +775,7 @@ export async function fetchConversationMedia(
   return { items, hasMore: !!data.has_more };
 }
 
+/** 会话成员公开资料与群内角色。 */
 export interface ConversationMember {
   userId: string;
   nickname: string;

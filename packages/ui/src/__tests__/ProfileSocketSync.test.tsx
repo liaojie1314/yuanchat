@@ -8,10 +8,12 @@ import {
   useMessageStore,
 } from "@yuanchat/shared";
 import { useChatBootstrap } from "@yuanchat/shared/hooks/useChatBootstrap";
+import { readyUiVault, seedUiConversations, closeUiVault } from "./vaultFixture";
 
 // 本测试只隔离启动时的磁盘和 REST 拉取，WS 分发、登录与联系人 Store 使用实际实现。
-vi.mock("../../../shared/src/store/localStoreLifecycle", () => ({
-  startLocalStore: async () => false,
+vi.mock("../../../shared/src/store/localStoreLifecycle", async (original) => ({
+  ...(await original<typeof import("../../../shared/src/store/localStoreLifecycle")>()),
+  startLocalStore: async () => undefined,
   reconcileOnForeground: () => undefined,
 }));
 vi.mock("../../../shared/src/api/presence", () => ({ fetchPresence: async () => [] }));
@@ -36,7 +38,8 @@ class Socket {
 }
 
 describe("资料 WS 端到 Store 接线", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    const context = await readyUiVault("self", "session-a");
     Socket.instances = [];
     vi.stubGlobal("WebSocket", Socket);
     vi.stubEnv("VITE_ENABLE_MOCK", "false");
@@ -75,9 +78,11 @@ describe("资料 WS 端到 Store 接线", () => {
     });
     vi.spyOn(useContactStore.getState(), "loadRequests").mockResolvedValue();
     vi.spyOn(useConversationStore.getState(), "loadConversations").mockResolvedValue();
+    await seedUiConversations(context, useConversationStore.getState().conversations);
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    closeUiVault();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
@@ -86,7 +91,7 @@ describe("资料 WS 端到 Store 接线", () => {
     const hook = renderHook(() => useChatBootstrap());
     await waitFor(() => expect(Socket.instances).toHaveLength(1));
     const socket = Socket.instances[0];
-    act(() => {
+    await act(async () => {
       socket.onopen?.();
       socket.receive("user.profile_updated", {
         id: "self",
@@ -105,19 +110,25 @@ describe("资料 WS 端到 Store 接线", () => {
         timestamp: Date.now(),
       });
     });
-    expect(useAuthStore.getState().user).toMatchObject({
-      nickname: "新本人",
-      avatarUrl: "/new-self.png",
-    });
+    await waitFor(() =>
+      expect(useAuthStore.getState().user).toMatchObject({
+        nickname: "新本人",
+        avatarUrl: "/new-self.png",
+      }),
+    );
     expect(useContactStore.getState().friends[0]).toMatchObject({
       nickname: "新好友",
       avatarUrl: null,
     });
-    expect(useConversationStore.getState().conversations[0]).toMatchObject({
-      name: "新好友",
-      avatarUrl: null,
-    });
-    expect(useMessageStore.getState().messagesByConv.c[0].senderAvatarUrl).toBe("/snapshot.png");
+    await waitFor(() =>
+      expect(useConversationStore.getState().conversations[0]).toMatchObject({
+        name: "新好友",
+        avatarUrl: null,
+      }),
+    );
+    await waitFor(() =>
+      expect(useMessageStore.getState().messagesByConv.c[0].senderAvatarUrl).toBe("/snapshot.png"),
+    );
     act(() => {
       useAuthStore.setState({
         user: { id: "new-account", nickname: "新账号" },

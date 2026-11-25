@@ -34,7 +34,13 @@ import { Menu } from "@tauri-apps/api/menu";
 import { defaultWindowIcon } from "@tauri-apps/api/app";
 import { exit } from "@tauri-apps/plugin-process";
 import i18next from "i18next";
-import { useConversationStore, selectTotalUnread, selectFirstUnreadId } from "@yuanchat/shared";
+import {
+  useConversationStore,
+  selectTotalUnread,
+  selectFirstUnreadId,
+  currentVault,
+  assertVaultCurrent,
+} from "@yuanchat/shared";
 
 /** Windows 任务栏红点以 bundle.resources 打包，运行时必须先解析资源路径。 */
 const BADGE_DOT_ICON = "icons/badge-dot-32.png";
@@ -123,9 +129,18 @@ export async function installTray(opts: {
       }
     }
     const id = selectFirstUnreadId(useConversationStore.getState().conversations);
-    opts.onOpenConversation(id);
     // 托盘导航不经过会话列表，也要推进共享已读水位并同步系统角标。
-    if (id) useConversationStore.getState().clearUnread(id);
+    if (id) {
+      try {
+        const ctx = currentVault();
+        await useConversationStore.getState().clearUnread(id);
+        assertVaultCurrent(ctx);
+      } catch (error) {
+        console.warn("[tray] 未读更新未完成，已停止旧会话导航", error);
+        return;
+      }
+    }
+    opts.onOpenConversation(id);
   };
 
   const menu = await Menu.new({

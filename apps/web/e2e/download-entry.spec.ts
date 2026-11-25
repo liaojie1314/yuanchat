@@ -9,7 +9,7 @@
  * linux/x86_64 恒有已发布版本，因此推荐区必须是 Linux。
  */
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated, unlockVault } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.use({
@@ -32,7 +32,7 @@ test.describe("Web 端下载入口", () => {
 
   test("web 端侧栏下载入口：面板打开且当前系统项高亮", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
     await page.getByTitle(/下载客户端|Download apps/).click();
     await expect(page.getByTestId("recommended")).toBeVisible();
     // Playwright 的 chromium 跑在 Linux runner 上
@@ -56,6 +56,7 @@ test("客户端下载从骨架切到结果时面板高度与位置不变", async
   await page.getByPlaceholder(/邮箱.*元聊号/).fill("alice@example.com");
   await page.getByPlaceholder("密码", { exact: true }).fill("Test@1234");
   await page.getByRole("button", { name: /^登录$/ }).click();
+  await unlockVault(page);
   await page.getByTitle(/下载客户端|Download apps/).click();
   const panel = page.getByRole("dialog", { name: "下载客户端" }).locator(":scope > div").first();
   await expect(page.getByTestId("download-skeleton")).toBeVisible();

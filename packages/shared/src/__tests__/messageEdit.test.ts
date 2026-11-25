@@ -13,21 +13,51 @@ import type { ChatMessage } from "../store/messageStore";
 import { EDIT_WINDOW_MS, canEdit } from "../utils/messageActions";
 import { backfillQuotes, fetchMessages, mapMessage } from "../api/chat";
 import type { MessageDTO } from "../api/chat";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import type { VaultContext } from "../vault/types";
+import { persistMessages } from "../store/messageLocalSync";
+
+let ctx: VaultContext;
+beforeEach(async () => {
+  ctx = await openStoreFixture(["c1"], "u1");
+});
+afterEach(() => closeStoreFixture());
 
 describe("applyEdited", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     useMessageStore.setState({
       messagesByConv: {
         c1: [
-          { id: "m1", kind: "text", text: "原文", isSelf: true, seq: 10, status: "sent" },
-          { id: "m2", kind: "text", text: "别人的", isSelf: false, seq: 11, status: "sent" },
+          {
+            id: "m1",
+            conversationId: "c1",
+            senderId: "u1",
+            time: "",
+            kind: "text",
+            text: "原文",
+            isSelf: true,
+            seq: 10,
+            status: "sent",
+          },
+          {
+            id: "m2",
+            conversationId: "c1",
+            senderId: "peer",
+            time: "",
+            kind: "text",
+            text: "别人的",
+            isSelf: false,
+            seq: 11,
+            status: "sent",
+          },
         ],
       },
     } as never);
+    await persistMessages(ctx, "c1", useMessageStore.getState().messagesByConv.c1);
   });
 
-  it("就地替换正文并置 edited 与 editCount", () => {
-    useMessageStore.getState().applyEdited("c1", "m1", "改后", 1);
+  it("就地替换正文并置 edited 与 editCount", async () => {
+    await useMessageStore.getState().applyEdited("c1", "m1", "改后", 1);
     const list = useMessageStore.getState().messagesByConv.c1;
     const m1 = list.find((m) => m.id === "m1");
     expect(m1?.text).toBe("改后");
@@ -35,21 +65,23 @@ describe("applyEdited", () => {
     expect(m1?.editCount).toBe(1);
   });
 
-  it("不影响同会话其他消息", () => {
-    useMessageStore.getState().applyEdited("c1", "m1", "改后", 1);
+  it("不影响同会话其他消息", async () => {
+    await useMessageStore.getState().applyEdited("c1", "m1", "改后", 1);
     const m2 = useMessageStore.getState().messagesByConv.c1.find((m) => m.id === "m2");
     expect(m2?.text).toBe("别人的");
     expect(m2?.edited).toBeUndefined();
   });
 
-  it("未命中的 id 原样返回，不产生新引用", () => {
+  it("未命中的 id 原样返回，不产生新引用", async () => {
     const before = useMessageStore.getState().messagesByConv;
-    useMessageStore.getState().applyEdited("c1", "不存在", "改后", 1);
+    await useMessageStore.getState().applyEdited("c1", "不存在", "改后", 1);
     expect(useMessageStore.getState().messagesByConv).toBe(before);
   });
 
-  it("未知会话不抛错", () => {
-    expect(() => useMessageStore.getState().applyEdited("no-such", "m1", "x", 1)).not.toThrow();
+  it("未知会话不抛错", async () => {
+    await expect(
+      useMessageStore.getState().applyEdited("no-such", "m1", "x", 1),
+    ).resolves.toBeUndefined();
   });
 });
 
@@ -195,7 +227,7 @@ describe("fetchMessages 引用回填接线", () => {
       }),
     );
 
-    const { messages } = await fetchMessages("c1", 0, 30, "u1");
+    const { messages } = await fetchMessages(ctx, "c1", 0, 30, "u1");
     const reply = messages.find((m) => m.id === "m9");
     expect(reply?.replyToId).toBe("src");
     expect(reply?.quote).toEqual({

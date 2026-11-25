@@ -17,7 +17,7 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** locale 固定为 zh-CN（见 playwright.config.ts），故直接用中文文案定位。 */
@@ -33,7 +33,7 @@ const TXT = {
 
 /** 打开第一个会话（demo 数据的「产品研发群」，内含图片消息）。 */
 async function openFirstConversation(page: Page) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   const conv = page.getByText("产品研发群").first();
   await conv.click();
   // 图片气泡出现即说明消息流已渲染

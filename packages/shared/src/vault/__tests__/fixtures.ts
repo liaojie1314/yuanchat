@@ -114,23 +114,31 @@ export function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T)
 /** 旧五 store 与真实 localStorage 序列化夹具，不预先建立保险库 master。 */
 export async function seedLegacySources(scope: import("../types").VaultScope, count = 501) {
   const { openLocalDb } = await import("../../localdb/db");
-  const { saveKeyMaterial, saveSession } = await import("../../crypto/keyStore");
+  const { serializeKeyMaterial } = await import("../../crypto/keyStore");
   const { generateIdentityKeyPair, generateSignedPreKey, generateOneTimePreKeys } =
     await import("../../crypto/x3dh");
-  const { initSessionAsSender } = await import("../../crypto/doubleRatchet");
+  const { initSessionAsSender, serializeSession } = await import("../../crypto/doubleRatchet");
   const { generateDHKeyPair } = await import("../../crypto/primitives");
   const { legacySourceId } = await import("../legacySources");
   const identity = generateIdentityKeyPair();
-  saveKeyMaterial(scope.userId, {
-    identity,
-    signedPreKey: generateSignedPreKey(identity, 1),
-    oneTimePreKeys: generateOneTimePreKeys(1, 2),
-    nextOneTimeKeyId: 3,
-  });
-  saveSession(
-    scope.userId,
-    "peer",
-    initSessionAsSender(new Uint8Array(32).fill(8), generateDHKeyPair().publicKey),
+  localStorage.setItem(
+    `yuanchat-e2ee:${scope.userId}:identity`,
+    JSON.stringify(
+      serializeKeyMaterial({
+        identity,
+        signedPreKey: generateSignedPreKey(identity, 1),
+        oneTimePreKeys: generateOneTimePreKeys(1, 2),
+        nextOneTimeKeyId: 3,
+      }),
+    ),
+  );
+  localStorage.setItem(
+    `yuanchat-e2ee:${scope.userId}:session:peer`,
+    JSON.stringify(
+      serializeSession(
+        initSessionAsSender(new Uint8Array(32).fill(8), generateDHKeyPair().publicKey),
+      ),
+    ),
   );
   const db = (await openLocalDb(scope.userId))!;
   const tx = db.transaction(["conversations", "messages", "outbox", "media", "meta"], "readwrite");

@@ -16,8 +16,19 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { apiGet, apiPost } from "./client";
-import { localDb, cacheMedia, readMediaBlob } from "../localdb";
-import { VaultError } from "../vault/types";
+import {
+  cacheMedia,
+  readMediaBlob,
+  readProtectedRow,
+  readProtectedRows,
+  setMediaReleaseHandler,
+} from "../localdb";
+import { VaultError, type VaultContext } from "../vault/types";
+import { assertVaultCurrent, currentVault, getVaultSnapshot } from "../vault/runtime";
+import { readVaultRow } from "../vault/writer";
+import { LIFECYCLE_ADDRESS } from "../vault/db";
+import type { LocalMessageRow } from "../localdb/types";
+import type { ChatMessage } from "../store/messageStore";
 
 /** 预签名上传票据：客户端凭 uploadUrl PUT 直传，objectKey 用于后续 message.send / 下载 */
 export interface UploadTicket {
@@ -97,18 +108,23 @@ interface DownloadUrlDTO {
 
 interface CacheEntry {
   url: string;
+  context?: VaultContext;
+  keyEpoch: number;
+  messageBound: boolean;
   /** epoch ms：过缓存视为失效需重取（已减去提前量） */
   expiresAt: number;
 }
 
 /** objectKey → 预签名下载 URL 缓存（进程内，模块级） */
 const downloadCache = new Map<string, CacheEntry>();
+let fileCacheEpoch = 0;
 
 /** 提前过期量：在服务端 TTL 到期前 5 分钟就重取，规避「拿到即失效」的边界 */
 const EARLY_EXPIRE_MS = 5 * 60 * 1000;
 
 /** 测试辅助：清空下载 URL 缓存 */
 export function __resetDownloadUrlCache(): void {
+  fileCacheEpoch++;
   downloadCache.clear();
   signInflight.clear();
 }
@@ -119,7 +135,45 @@ export function __resetDownloadUrlCache(): void {
  * 没有这张表，一屏 8 个 `<img>` 同时挂载时 8 次调用全在首个响应落地前撞空缓存，
  * 于是同一个 key 连发 8 个 `download-url` —— 进程内缓存只防「先后」，不防「同时」。
  */
-const signInflight = new Map<string, Promise<string>>();
+interface UrlTask {
+  promise: Promise<string>;
+  context?: VaultContext;
+  keyEpoch: number;
+  messageBound: boolean;
+}
+const signInflight = new Map<string, UrlTask>();
+const keyEpochs = new WeakMap<VaultContext, Map<string, number>>();
+function fileKeyEpoch(ctx: VaultContext | undefined, key: string): number {
+  return ctx ? (keyEpochs.get(ctx)?.get(key) ?? 0) : 0;
+}
+async function hasVisibleFileReference(ctx: VaultContext, key: string): Promise<boolean> {
+  return (await readProtectedRows<LocalMessageRow>(ctx, "messages")).some(
+    (row) => !(row.dto as ChatMessage).recalled && row.mediaKeys.includes(key),
+  );
+}
+/** 缓存不是权限证明；每次命中和迟到回填都认证捕获的磁盘生命周期。 */
+async function assertFileAccess(
+  ctx: VaultContext | undefined,
+  key: string,
+  epoch: number,
+  keyEpoch: number,
+  messageBound = false,
+): Promise<void> {
+  if (ctx) {
+    await readVaultRow(ctx, LIFECYCLE_ADDRESS);
+    assertVaultCurrent(ctx);
+    if (
+      messageBound &&
+      !(await readProtectedRow(ctx, "media", key)) &&
+      !(await hasVisibleFileReference(ctx, key))
+    ) {
+      releaseFileKeys(ctx, [key]);
+      throw new VaultError("stale");
+    }
+  }
+  if (epoch !== fileCacheEpoch || keyEpoch !== fileKeyEpoch(ctx, key))
+    throw new VaultError("stale");
+}
 
 /**
  * 换取对象的预签名下载 URL，带进程内缓存与并发去重。
@@ -134,30 +188,50 @@ const signInflight = new Map<string, Promise<string>>();
  *   缓存条目在服务端 TTL 到期前 5 分钟即失效重取，防止渲染时正好过期。
  */
 export async function getDownloadUrl(key: string, attachmentName?: string): Promise<string> {
+  const epoch = fileCacheEpoch;
+  const snapshot = getVaultSnapshot();
+  const ctx = snapshot.phase === "ready" ? snapshot.context : undefined;
+  const keyEpoch = fileKeyEpoch(ctx, key);
+  const messageBound = ctx ? await hasVisibleFileReference(ctx, key) : false;
+  await assertFileAccess(ctx, key, epoch, keyEpoch, messageBound);
   // 附件与内联是两条不同的签名（签名覆盖查询串），必须分开缓存，
   // 否则先渲染过缩略图的对象点下载就会复用内联 URL，附件头丢失。
   // \n 不可能出现在对象键里，用它当分隔符不会撞车。
   const cacheKey = attachmentName ? key + "\n" + attachmentName : key;
   const hit = downloadCache.get(cacheKey);
   if (hit && hit.expiresAt > Date.now()) {
+    await assertFileAccess(hit.context, key, epoch, hit.keyEpoch, hit.messageBound);
     return hit.url;
   }
   const pending = signInflight.get(cacheKey);
-  if (pending !== undefined) return pending;
+  if (pending !== undefined) {
+    const url = await pending.promise;
+    await assertFileAccess(pending.context, key, epoch, pending.keyEpoch, pending.messageBound);
+    await assertFileAccess(ctx, key, epoch, keyEpoch, messageBound);
+    return url;
+  }
   const task = (async () => {
     let path = "/api/v1/files/download-url?key=" + encodeURIComponent(key);
     if (attachmentName) path += "&name=" + encodeURIComponent(attachmentName);
     const dto = await apiGet<DownloadUrlDTO>(path);
+    await assertFileAccess(ctx, key, epoch, keyEpoch, messageBound);
     const ttlMs = Math.max(0, dto.expires_in * 1000 - EARLY_EXPIRE_MS);
-    downloadCache.set(cacheKey, { url: dto.url, expiresAt: Date.now() + ttlMs });
+    downloadCache.set(cacheKey, {
+      url: dto.url,
+      expiresAt: Date.now() + ttlMs,
+      context: ctx,
+      keyEpoch,
+      messageBound,
+    });
     return dto.url;
   })();
-  signInflight.set(cacheKey, task);
+  const entry = { promise: task, context: ctx, keyEpoch, messageBound };
+  signInflight.set(cacheKey, entry);
   try {
     return await task;
   } finally {
     // 失败也要清表，否则这个 key 永久卡在一个已 reject 的 Promise 上，再也签不出来
-    signInflight.delete(cacheKey);
+    if (signInflight.get(cacheKey) === entry) signInflight.delete(cacheKey);
   }
 }
 
@@ -548,7 +622,7 @@ export async function hashBlob(blob: Blob): Promise<string> {
 // ========================================
 
 /** objectKey → 正在进行中的「取可用 URL」任务（含取字节与写缓存） */
-const objectUrlInflight = new Map<string, Promise<string>>();
+const objectUrlInflight = new Map<string, UrlTask>();
 
 /**
  * objectKey → 已创建的 blob URL，一个 key 只建一个。
@@ -556,23 +630,32 @@ const objectUrlInflight = new Map<string, Promise<string>>();
  * 消息列表是虚拟滚动的：同一张图随滚动反复挂载，不复用就是每次一个新 blob URL，
  * 每个都钉住一份字节直到进程退出。上限到了按插入序淘汰最老的并 revoke。
  */
-const blobUrls = new Map<string, string>();
+const blobUrls = new Map<
+  string,
+  { url: string; context: VaultContext; keyEpoch: number; messageBound: boolean }
+>();
 
 /** blob URL 复用表上限（超出按插入序淘汰最老的） */
 const MAX_BLOB_URLS = 200;
 
 /** 建一个 blob URL 并登记进复用表；同 key 已有则直接复用。 */
-function rememberBlobUrl(objectKey: string, blob: Blob): string {
+function rememberBlobUrl(
+  ctx: VaultContext,
+  objectKey: string,
+  blob: Blob,
+  keyEpoch: number,
+  messageBound: boolean,
+): string {
   const existing = blobUrls.get(objectKey);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) return existing.url;
   const url = URL.createObjectURL(blob);
-  blobUrls.set(objectKey, url);
+  blobUrls.set(objectKey, { url, context: ctx, keyEpoch, messageBound });
   if (blobUrls.size > MAX_BLOB_URLS) {
     const oldest = blobUrls.keys().next();
     if (!oldest.done) {
       const stale = blobUrls.get(oldest.value);
       blobUrls.delete(oldest.value);
-      if (stale !== undefined) URL.revokeObjectURL(stale);
+      if (stale !== undefined) URL.revokeObjectURL(stale.url);
     }
   }
   return url;
@@ -580,9 +663,16 @@ function rememberBlobUrl(objectKey: string, blob: Blob): string {
 
 /** 测试辅助：清空 objectUrl in-flight 表与 blob URL 复用表 */
 export function __resetObjectUrlInflight(): void {
+  fileCacheEpoch++;
   objectUrlInflight.clear();
-  for (const url of blobUrls.values()) URL.revokeObjectURL(url);
+  for (const entry of blobUrls.values()) URL.revokeObjectURL(entry.url);
   blobUrls.clear();
+}
+
+/** 锁定和换号时释放全部私有 URL；迟到请求另按捕获上下文拒绝回填。 */
+export function clearFileCaches(): void {
+  __resetDownloadUrlCache();
+  __resetObjectUrlInflight();
 }
 
 /**
@@ -605,49 +695,100 @@ export async function resolveObjectUrl(
   opts?: { cache?: boolean },
 ): Promise<string> {
   if (opts?.cache === false) return getDownloadUrl(objectKey);
+  const ctx = currentVault();
+  const epoch = fileCacheEpoch;
+  const keyEpoch = fileKeyEpoch(ctx, objectKey);
+  const messageBound = await hasVisibleFileReference(ctx, objectKey);
+  const check = () => assertFileAccess(ctx, objectKey, epoch, keyEpoch, messageBound);
+  await check();
 
   const pending = objectUrlInflight.get(objectKey);
-  if (pending !== undefined) return pending;
+  if (pending !== undefined) {
+    const url = await pending.promise;
+    await assertFileAccess(
+      pending.context,
+      objectKey,
+      epoch,
+      pending.keyEpoch,
+      pending.messageBound,
+    );
+    await check();
+    return url;
+  }
 
   const reused = blobUrls.get(objectKey);
-  if (reused !== undefined) return reused;
+  if (reused !== undefined) {
+    await assertFileAccess(reused.context, objectKey, epoch, reused.keyEpoch, reused.messageBound);
+    return reused.url;
+  }
 
   const task = (async () => {
-    const db = localDb();
-    if (db === null) return getDownloadUrl(objectKey);
     try {
-      const cached = await readMediaBlob(db, objectKey);
-      if (cached !== null) return rememberBlobUrl(objectKey, cached);
+      const cached = await readMediaBlob(ctx, objectKey);
+      await check();
+      if (cached !== null) return rememberBlobUrl(ctx, objectKey, cached, keyEpoch, messageBound);
     } catch (error) {
       // 保护状态失败不是缓存未命中，不能改走网络绕过解锁边界。
       if (error instanceof VaultError) throw error;
       // 本地读失败就当未命中，继续走网络
     }
     const signed = await getDownloadUrl(objectKey);
+    await check();
     let buf: ArrayBuffer;
     let mime: string;
     try {
       const res = await fetch(signed, { cache: "no-store" });
+      await check();
       if (!res.ok) return signed;
       buf = await res.arrayBuffer();
+      await check();
       mime = res.headers.get("content-type") ?? "application/octet-stream";
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
+      await check();
       // 取字节失败（离线/CORS）：预签名 URL 交给 <img> 自己去试
       return signed;
     }
     try {
-      await cacheMedia(db, objectKey, buf, mime);
+      await cacheMedia(ctx, objectKey, buf, mime, check);
     } catch (error) {
       if (error instanceof VaultError) throw error;
       // 配额或事务异常：不缓存，但 URL 照给
     }
-    return rememberBlobUrl(objectKey, new Blob([buf], { type: mime }));
+    await check();
+    return rememberBlobUrl(ctx, objectKey, new Blob([buf], { type: mime }), keyEpoch, messageBound);
   })();
 
-  objectUrlInflight.set(objectKey, task);
+  const entry = { promise: task, context: ctx, keyEpoch, messageBound };
+  objectUrlInflight.set(objectKey, entry);
   try {
     return await task;
   } finally {
-    objectUrlInflight.delete(objectKey);
+    if (objectUrlInflight.get(objectKey) === entry) objectUrlInflight.delete(objectKey);
   }
 }
+
+// 回调只删除同一捕获上下文的代次；旧会话的迟到清理不能触碰新账号缓存。
+function releaseFileKeys(ctx: VaultContext, keys: readonly string[]): void {
+  let epochs = keyEpochs.get(ctx);
+  if (!epochs) {
+    epochs = new Map();
+    keyEpochs.set(ctx, epochs);
+  }
+  for (const key of keys) {
+    epochs.set(key, fileKeyEpoch(ctx, key) + 1);
+    const blob = blobUrls.get(key);
+    if (blob?.context === ctx) {
+      blobUrls.delete(key);
+      URL.revokeObjectURL(blob.url);
+    }
+    if (objectUrlInflight.get(key)?.context === ctx) objectUrlInflight.delete(key);
+    for (const [cacheKey, entry] of downloadCache)
+      if ((cacheKey === key || cacheKey.startsWith(key + "\n")) && entry.context === ctx)
+        downloadCache.delete(cacheKey);
+    for (const [cacheKey, entry] of signInflight)
+      if ((cacheKey === key || cacheKey.startsWith(key + "\n")) && entry.context === ctx)
+        signInflight.delete(cacheKey);
+  }
+}
+setMediaReleaseHandler(releaseFileKeys);

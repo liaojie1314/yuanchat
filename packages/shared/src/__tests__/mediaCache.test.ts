@@ -1,8 +1,11 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { initLocalStore, purgeLocalStore, localDb, getMedia } from "../localdb";
+import { initLocalStore, closeLocalStore, getMedia } from "../localdb";
 import * as localStore from "../localdb";
-import { VaultError } from "../vault/types";
+import { VaultError, type VaultContext } from "../vault/types";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import { defaultVaultRuntime } from "../vault/runtime";
+import { failStoreWrite } from "../vault/__tests__/messagingFixtures";
 import {
   resolveObjectUrl,
   getDownloadUrl,
@@ -18,8 +21,11 @@ vi.mock("../api/client", async (importOriginal) => {
 
 /** 记录 fetch 取字节的次数 */
 let fetched = 0;
+let ctx: VaultContext;
 
 beforeEach(async () => {
+  ctx = await openStoreFixture([]);
+  await initLocalStore(ctx);
   fetched = 0;
   apiGet.mockReset();
   apiGet.mockImplementation(() =>
@@ -39,12 +45,12 @@ beforeEach(async () => {
     createObjectURL: (b: Blob) => "blob:local/" + b.size,
     revokeObjectURL: () => undefined,
   });
-  await initLocalStore("media-cache-test");
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await purgeLocalStore();
+  closeLocalStore();
+  closeStoreFixture();
   vi.unstubAllGlobals();
 });
 
@@ -70,7 +76,7 @@ describe("resolveObjectUrl —— 本地优先", () => {
     expect(apiGet).toHaveBeenCalledTimes(1);
     expect(fetched).toBe(1);
     expect(first).toContain("blob:local/");
-    expect(await getMedia(localDb()!, "images/a.jpg")).not.toBeNull();
+    expect(await getMedia(ctx, "images/a.jpg")).not.toBeNull();
 
     const second = await resolveObjectUrl("images/a.jpg");
     expect(apiGet).toHaveBeenCalledTimes(1); // 没再签
@@ -93,7 +99,7 @@ describe("resolveObjectUrl —— 本地优先", () => {
     await resolveObjectUrl("files/movie.mp4", { cache: false });
     expect(apiGet).toHaveBeenCalledTimes(1);
     expect(fetched).toBe(0); // 不缓存就不该去取字节
-    expect(await getMedia(localDb()!, "files/movie.mp4")).toBeNull();
+    expect(await getMedia(ctx, "files/movie.mp4")).toBeNull();
 
     // TTL 缓存清掉后只能重签 —— 证明它从不读本地库
     __resetDownloadUrlCache();
@@ -109,23 +115,25 @@ describe("resolveObjectUrl —— 本地优先", () => {
     expect(url).toContain("https://minio.local/signed");
   });
 
-  it("写缓存失败时照常返回可用 URL", async () => {
-    vi.spyOn(localDb()!, "transaction").mockImplementation((() => {
-      throw new DOMException("boom", "QuotaExceededError");
-    }) as IDBDatabase["transaction"]);
-    const url = await resolveObjectUrl("images/d.jpg");
-    expect(url).toMatch(/^(blob:local\/|https:\/\/minio\.local)/);
+  it("纯缓存配额不足可放弃落盘，认证成功的网络字节仍可展示", async () => {
+    const restore = failStoreWrite("media", "images/d.jpg");
+    try {
+      await expect(resolveObjectUrl("images/d.jpg")).resolves.toBe("blob:local/64");
+    } finally {
+      restore();
+    }
+    expect(await getMedia(ctx, "images/d.jpg")).toBeNull();
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(fetched).toBe(1);
   });
 
-  it("降级模式（无本地库）下行为与今天一致：每次都签 URL", async () => {
-    await purgeLocalStore();
-    const a = await resolveObjectUrl("images/e.jpg");
+  it("关闭保险库后拒绝私有缓存读取，不签 URL 或取字节", async () => {
+    defaultVaultRuntime.close();
+    await expect(resolveObjectUrl("images/e.jpg")).rejects.toMatchObject({ code: "locked" });
     __resetDownloadUrlCache();
-    const b = await resolveObjectUrl("images/e.jpg");
-    expect(apiGet).toHaveBeenCalledTimes(2);
-    expect(a).toContain("https://minio.local/signed");
-    expect(b).toContain("https://minio.local/signed");
-    await initLocalStore("media-cache-test");
+    await expect(resolveObjectUrl("images/e.jpg")).rejects.toMatchObject({ code: "locked" });
+    expect(apiGet).not.toHaveBeenCalled();
+    expect(fetched).toBe(0);
   });
 });
 

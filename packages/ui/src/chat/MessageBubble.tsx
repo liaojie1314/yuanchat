@@ -545,7 +545,9 @@ export function MessageBubble({
 
             {msg.kind === "text" && (
               <span className="text-body-lg leading-relaxed whitespace-pre-wrap">
-                {renderTextWithMentions(msg.text ?? "", msg.mentions)}
+                {msg.availability === "unavailable"
+                  ? t("e2ee.undecryptable")
+                  : renderTextWithMentions(msg.text ?? "", msg.mentions)}
               </span>
             )}
 

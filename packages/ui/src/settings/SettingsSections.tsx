@@ -20,6 +20,7 @@ import { SUPPORTED_LOCALES } from "@yuanchat/design-system/i18n";
 import { cn } from "@yuanchat/shared/utils";
 import { copyText } from "../util/copyText";
 import { E2EESection } from "../e2ee/E2EESection";
+import { LocalVaultSection } from "../vault/LocalVaultSection";
 import { FavoritesView } from "../favorites/FavoritesView";
 import { ServerEndpointEditor } from "./ServerEndpointEditor";
 import { BrandMark } from "../primitives/BrandMark";
@@ -115,6 +116,7 @@ export function AccountSection({
   return (
     <div>
       <SectionHeader title={t("settings.account")} desc={t("settings.accountDesc")} />
+      <LocalVaultSection />
       {/* 端到端加密：开关 + PIN 备份/恢复 */}
       <E2EESection />
       <InfoCard>

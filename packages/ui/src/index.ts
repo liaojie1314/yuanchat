@@ -150,6 +150,8 @@ export { detectPlatform, type DetectedPlatform } from "./download/detectPlatform
 export { E2EEIndicator } from "./e2ee/E2EEIndicator";
 export { SafetyNumberDialog } from "./e2ee/SafetyNumberDialog";
 export { E2EESection } from "./e2ee/E2EESection";
+export { VaultGate } from "./vault/VaultGate";
+export { LocalVaultSection } from "./vault/LocalVaultSection";
 
 // 认证组件
 export { ForgotPasswordScreen } from "./auth/ForgotPasswordScreen";

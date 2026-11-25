@@ -67,7 +67,7 @@ describe("localdb/db", () => {
     await expect(openLocalDb("quota-zero")).resolves.toBeNull();
   });
 
-  it("降级安装（本地版本更高）时删库重建", async () => {
+  it("降级安装返回不可用并保留原库内容", async () => {
     // 先用未来版本建库，再用当前版本打开：应当删库重建而不是抛 VersionError
     await new Promise<void>((resolve) => {
       const req = indexedDB.open(dbNameOf("downgrade"), SCHEMA_VERSION + 1);
@@ -77,11 +77,14 @@ describe("localdb/db", () => {
         resolve();
       };
     });
-    const db = await openLocalDb("downgrade");
-    expect(db).not.toBeNull();
-    expect(Array.from(db!.objectStoreNames)).not.toContain("legacy");
-    expect(Array.from(db!.objectStoreNames)).toContain(STORE_MESSAGES);
-    db!.close();
+    expect(await openLocalDb("downgrade")).toBeNull();
+    const original = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(dbNameOf("downgrade"), SCHEMA_VERSION + 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    expect(Array.from(original.objectStoreNames)).toContain("legacy");
+    original.close();
     await deleteLocalDb("downgrade");
   });
 });

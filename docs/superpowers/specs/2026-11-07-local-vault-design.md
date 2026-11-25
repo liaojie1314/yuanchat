@@ -120,7 +120,7 @@ WebCrypto、可靠随机数或 IDB 不可用时不给持久化明文后门。普
 
 登出同步关闭普通读写后，专用清理闭包可短时持有旧master验证和准备清理，完成/超时后清引用；不能恢复用户读写。待删除原生副本的随机引用保存在加密cleanup journal，随内容清理保留，实际删除完成才清journal。只清记录过的generation，不递归删除会被新会话使用的scope目录；强制退休没有可用master时只关闭，下一次有效登录先处理旧journal。
 
-认证主动结束仍立即清 token、断 WS，不等待磁盘成功；复用 `useChatBootstrap` 现有认证订阅，在 `clearSession` 已通过 `ownsSession`、真实状态由已登录变未登录后，捕获旧 vault 上下文并同步失效内存，异步执行受上述条件保护的内容清理。清理失败保留旧 activeSessionId，下次登录先清再水合。无需新增 authStore 回调 API；该订阅与 `setSessionRetirementHandler` 分开，绝不复位 retired 或把新凭据 rehydrate 到旧上下文。native 现有主窗 reload、call 释放媒体后关闭及其他子窗关闭继续适用。
+认证主动结束仍立即清 token、断 WS，不等待磁盘成功；复用 `useChatBootstrap` 现有认证订阅，在 `clearSession` 已通过 `ownsSession`、真实状态由已登录变未登录后，捕获旧 vault 上下文并同步失效内存，异步执行受上述条件保护的内容清理。清理失败保留旧 activeSessionId，下次登录先清再水合。另保留一个仅观察当前上下文退休的窄订阅：`ownsSession` 的 retired 分支不改变认证 Store，普通状态订阅无法发现它；观察者同步阻断保险库并清内存，不清共享凭据或内容。它与 `setSessionRetirementHandler` 的宿主动作组合，不能替换该动作，观察者失败也不能阻止宿主退出。绝不复位 retired 或把新凭据 rehydrate 到旧上下文。native 现有主窗 reload、call 释放媒体后关闭及其他子窗关闭继续适用。
 
 订阅从wireSocket移到独立幂等生命周期安装点，先于VaultGate运行；首次解锁或迁移尚未完成时退出，也必须失效旧任务。内存清理从现有resetChatStores中分离，锁定不调用带purge的旧入口。
 
@@ -140,6 +140,13 @@ WebCrypto、可靠随机数或 IDB 不可用时不给持久化明文后门。普
 每个 `[serverScope,userId,vaultId]` 使用同一异步 mutation入口，所有端只使用 vaultControl 的 IDB 租约和递增 fencing token，不增加 Web Locks 外层。租约默认15秒、5秒续期，取锁/续期通过短 IDB事务；每次提交必须在事务内验证owner、token、有效期、activeSessionId、scope/projection epoch和读入revision。即使两个标签都支持 Web Locks，冻结且仍打开的旧标签也不会阻止另一标签在租约过期后取得新 fence；旧标签恢复后不能续租或提交旧 token。此约束仅针对保险库协调，不改变既有下载目录占名使用的 Web Locks。
 
 排他范围包含完整的“读当前棘轮/OTK与已处理状态→运算→准备密文→提交”，不是只锁 put。加解密和网络请求全部在 IDB事务外。读数据和准备期间持有逻辑租约；提交的readwrite事务内只使用IDB请求和已准备字节。revision或租约不符则放弃未提交结果，重新读状态，不能重用已推进的内存会话。
+
+网络等待同时位于逻辑写租约之外。身份和 OTK 发布先持久化单个尝试意图，再释放租约
+请求服务器；新意图记录可选的 15 秒到期值，旧的无到期值记录仍视为已尝试。其他连接
+在该意图未到期时不生成新批次，到期后重新查询服务器数量，只按全新编号补充，并保留
+旧批私钥。响应回来后重新取得写权并读取最新材料，仅清除仍属于该批的发布标记，不能
+从请求前副本复活已消费 OTK 或清除新批标记。首次对端 bundle 同样在租约外取得，随后
+重读 session 和 outbox，已有会话或发送意图优先于刚返回的 bundle。
 
 同页用FIFO队列，内部调用携带现有写上下文，避免再次获取同一锁造成自锁。不把“后台标签计时器会准时运行”当正确性前提；正确性依赖fence，心跳只改善可用性。每条异步链绑定scope epoch，登出/切号后不得继续发起旧账号副作用。
 

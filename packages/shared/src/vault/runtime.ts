@@ -14,7 +14,7 @@ import {
 } from "./db";
 import { createWebMaster, rewrapWebMaster, unwrapWebMaster } from "./webKey";
 import { createNativeMaster, getNativeVaultProvider, unwrapNativeMaster } from "./nativeProvider";
-import { readAuthenticatedLifecycle, transitionVaultLifecycle } from "./writer";
+import { closeVaultWriter, readAuthenticatedLifecycle, transitionVaultLifecycle } from "./writer";
 import {
   VaultError,
   type VaultContext,
@@ -210,18 +210,38 @@ export function createVaultRuntime() {
   let handle: VaultHandle | undefined;
   let protection: "web" | "native" | undefined;
   let snapshot: VaultSnapshot = { phase: "unconfigured" };
+  const listeners = new Set<(next: VaultSnapshot) => void>();
+
+  /** 状态失效先完成，再同步发布不含密钥的副本；观察者失败不能中断生命周期。 */
+  function publishSnapshot(next: VaultSnapshot): void {
+    snapshot = next;
+    for (const listener of listeners) {
+      try {
+        listener({ ...next });
+      } catch {
+        // 一个界面订阅失败不能阻止其他界面收到锁定或退休状态。
+      }
+    }
+  }
+
+  /** 订阅运行时阶段变化；调用方在离开时退订，初始状态由快照读取。 */
+  function subscribe(listener: (next: VaultSnapshot) => void): () => void {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
 
   function invalidate(): VaultHandle | undefined {
     epoch += 1;
     const previous = handle;
     handle = undefined;
     protection = undefined;
-    snapshot = { phase: "locked" };
+    publishSnapshot({ phase: "locked" });
     return previous;
   }
   function dispose(previous: VaultHandle | undefined): void {
     if (!previous) return;
     previous.master.fill(0);
+    closeVaultWriter(previous);
     previous.db.close();
   }
   function makeHandle(
@@ -247,11 +267,11 @@ export function createVaultRuntime() {
       isCurrent: () => epoch === generation,
       publishMigrationPhase: (phase) => {
         if (epoch !== generation || handle?.context !== context) throw new VaultError("stale");
-        snapshot = {
+        publishSnapshot({
           phase,
           context,
           ...(phase === "corrupt" ? { error: "corrupt" as const } : {}),
-        };
+        });
       },
     };
     handles.set(context, next);
@@ -265,8 +285,9 @@ export function createVaultRuntime() {
     password?: string,
     options: { phase?: VaultLifecycle["phase"] } = {},
   ): Promise<VaultPhase> {
+    // 同步订阅可能开始另一次打开，不能在通知后借用它的 generation。
+    const generation = epoch + 1;
     dispose(invalidate());
-    const generation = epoch;
     let db: IDBDatabase | undefined;
     let master: Uint8Array | undefined;
     let accepted = false;
@@ -287,7 +308,7 @@ export function createVaultRuntime() {
         vaultId: createVaultId(),
       };
       assertVaultRef(candidate);
-      snapshot = { phase: "preparing" };
+      publishSnapshot({ phase: "preparing" });
       db = await openVaultDb(candidate);
       assertOpening();
       const { ref, control, wrapper } = await prepareControl(db, candidate);
@@ -297,7 +318,7 @@ export function createVaultRuntime() {
       if (wrapper !== undefined && (native ? wrapperKind !== "native" : wrapperKind === "native"))
         throw new VaultError("unavailable");
       if (!native && password === undefined) {
-        snapshot = { phase: wrapper === undefined ? "unconfigured" : "locked" };
+        publishSnapshot({ phase: wrapper === undefined ? "unconfigured" : "locked" });
         return snapshot.phase;
       }
       let lifecycle: VaultLifecycle;
@@ -367,14 +388,15 @@ export function createVaultRuntime() {
       }
       handle = makeHandle(ref, sessionId, lifecycle, db, master, generation);
       protection = native ? "native" : "web";
-      snapshot = { phase: lifecycle.phase, context: handle.context };
+      publishSnapshot({ phase: lifecycle.phase, context: handle.context });
+      assertOpening();
       accepted = true;
       return snapshot.phase;
     } catch (error) {
       const failure = storageError(error);
       if (epoch !== generation) throw new VaultError("stale");
       if (failure.code === "stale") {
-        snapshot = { phase: "locked", error: "stale" };
+        publishSnapshot({ phase: "locked", error: "stale" });
         throw failure;
       }
       const phase: VaultPhase =
@@ -383,7 +405,7 @@ export function createVaultRuntime() {
           : failure.code === "corrupt" || failure.code === "unsupported-version"
             ? "corrupt"
             : "unavailable";
-      snapshot = { phase, error: failure.code };
+      publishSnapshot({ phase, error: failure.code });
       return phase;
     } finally {
       if (!accepted) {
@@ -481,6 +503,7 @@ export function createVaultRuntime() {
   return {
     openVaultSession,
     getVaultSnapshot,
+    subscribe,
     currentVault,
     lockVault,
     endVaultSession,
@@ -489,17 +512,18 @@ export function createVaultRuntime() {
   };
 }
 
-const runtime = createVaultRuntime();
+/** 业务和迁移共用的默认窗口运行时；此内部实例不向 UI 暴露数据库或主密钥。 */
+export const defaultVaultRuntime = createVaultRuntime();
 
 /** 默认窗口运行时的打开/解锁入口。 */
-export const openVaultSession = runtime.openVaultSession;
+export const openVaultSession = defaultVaultRuntime.openVaultSession;
 /** 默认窗口只读状态。 */
-export const getVaultSnapshot = runtime.getVaultSnapshot;
+export const getVaultSnapshot = defaultVaultRuntime.getVaultSnapshot;
 /** 默认窗口的已解锁上下文。 */
-export const currentVault = runtime.currentVault;
+export const currentVault = defaultVaultRuntime.currentVault;
 /** 锁定默认窗口的保险库。 */
-export const lockVault = runtime.lockVault;
+export const lockVault = defaultVaultRuntime.lockVault;
 /** 清理默认窗口捕获的旧会话。 */
-export const endVaultSession = runtime.endVaultSession;
+export const endVaultSession = defaultVaultRuntime.endVaultSession;
 /** 修改默认窗口当前保险库的本地密码。 */
-export const changeVaultPassword = runtime.changeVaultPassword;
+export const changeVaultPassword = defaultVaultRuntime.changeVaultPassword;

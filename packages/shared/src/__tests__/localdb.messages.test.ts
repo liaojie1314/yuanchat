@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, resetTestStorage } from "../vault/__tests__/fixtures";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
-  openLocalDb,
-  deleteLocalDb,
   putMessages,
   listMessagesDesc,
   maxStoredSeq,
@@ -12,20 +12,35 @@ import {
 
 const USER = "msg-test";
 const CONV = "c1";
-let db: IDBDatabase;
+let db: VaultContext;
 
 /** 造一行消息 */
 function msg(seq: number, convId = CONV, mediaKeys: string[] = []): LocalMessageRow {
-  return { id: convId + "-" + seq, conversationId: convId, seq, dto: { seq }, mediaKeys };
+  return {
+    id: convId + "-" + seq,
+    conversationId: convId,
+    seq,
+    dto: {
+      id: convId + "-" + seq,
+      conversationId: convId,
+      seq,
+      kind: "text",
+      isSelf: false,
+      senderId: "peer",
+      text: "正文" + seq,
+      time: "00:00",
+    },
+    mediaKeys,
+  };
 }
 
 beforeEach(async () => {
-  db = (await openLocalDb(USER))!;
+  resetTestStorage();
+  db = await makeTestVault({ userId: USER });
 });
 
 afterEach(async () => {
-  db.close();
-  await deleteLocalDb(USER);
+  resetTestStorage();
 });
 
 describe("advanceWatermark（纯函数）", () => {
@@ -84,7 +99,7 @@ describe("localdb/messages", () => {
 
   it("同 id 重复写入是覆盖而非重复行", async () => {
     await putMessages(db, [msg(1)]);
-    await putMessages(db, [{ ...msg(1), dto: { seq: 1, edited: true } }]);
+    await putMessages(db, [{ ...msg(1), dto: { ...(msg(1).dto as object), edited: true } }]);
     const got = await listMessagesDesc(db, CONV, 0, 10);
     expect(got).toHaveLength(1);
     expect((got[0].dto as { edited?: boolean }).edited).toBe(true);

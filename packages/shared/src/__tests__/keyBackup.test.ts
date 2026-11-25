@@ -6,7 +6,12 @@
  *
  * 服务端 API 用内存桩替代，聚焦本地加解密与序列化的正确性。
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import type { VaultContext } from "../vault/types";
+import type { LocalKeyMaterial } from "../crypto/keyStore";
+import type { SessionState } from "../crypto/doubleRatchet";
+import { makeTestVault, resetTestStorage } from "../vault/__tests__/fixtures";
+import { withVaultWrite, commitVaultBatch } from "../vault/writer";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // api/e2ee 桩：内存存一份 blob，模拟服务端只存不解
 interface RemoteBlob {
@@ -43,10 +48,9 @@ import {
 } from "../crypto/keyBackup";
 import {
   loadKeyMaterial,
-  saveKeyMaterial,
-  saveSession,
+  saveKeyMaterial as prepareKeyMaterial,
+  saveSession as prepareSession,
   loadSession,
-  clearAllKeys,
 } from "../crypto/keyStore";
 import {
   generateIdentityKeyPair,
@@ -54,72 +58,115 @@ import {
   generateOneTimePreKeys,
 } from "../crypto/x3dh";
 import { initSessionAsSender, encryptMessage, decryptMessage } from "../crypto/doubleRatchet";
-import { generateDHKeyPair, toBase64, utf8ToBytes, bytesToUtf8 } from "../crypto/primitives";
+import {
+  generateDHKeyPair,
+  toBase64,
+  fromBase64,
+  concatBytes,
+  encrypt,
+  utf8ToBytes,
+  bytesToUtf8,
+} from "../crypto/primitives";
+import { scrypt } from "@noble/hashes/scrypt.js";
 
 const USER = "user-1";
 const PEER = "peer-9";
 const PIN = "824193";
 
 /** 造一份完整本地密钥材料 + 一个会话 */
-function seedLocalKeys() {
+async function seedLocalKeys() {
   const identity = generateIdentityKeyPair();
   const signedPreKey = generateSignedPreKey(identity, 1);
   const oneTimePreKeys = generateOneTimePreKeys(1, 3);
-  saveKeyMaterial(USER, { identity, signedPreKey, oneTimePreKeys, nextOneTimeKeyId: 4 });
+  await putTestMaterial({ identity, signedPreKey, oneTimePreKeys, nextOneTimeKeyId: 4 });
 
   const session = initSessionAsSender(new Uint8Array(32).fill(3), generateDHKeyPair().publicKey);
-  saveSession(USER, PEER, session);
+  await putTestSession(session);
   return { identity, signedPreKey, oneTimePreKeys, session };
 }
 
-/**
- * vitest 环境为 node，无 localStorage。
- * keyStore 以 localStorage 为存储介质，此处注入最小内存实现，
- * 只覆盖被用到的 API（getItem/setItem/removeItem/clear/key/length）。
- */
-function installMemoryStorage() {
-  const map = new Map<string, string>();
-  const storage: Storage = {
-    get length() {
-      return map.size;
-    },
-    key: (i: number) => Array.from(map.keys())[i] ?? null,
-    getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => void map.set(k, v),
-    removeItem: (k: string) => void map.delete(k),
-    clear: () => map.clear(),
-  };
-  vi.stubGlobal("localStorage", storage);
+let ctx: VaultContext;
+async function moveToEmptyDevice(): Promise<void> {
+  resetTestStorage();
+  ctx = await makeTestVault({ userId: USER });
 }
-
-beforeEach(() => {
-  installMemoryStorage();
+async function putTestMaterial(material: LocalKeyMaterial): Promise<void> {
+  await withVaultWrite(ctx, async (lease) =>
+    commitVaultBatch(lease, [await prepareKeyMaterial(lease, material)]),
+  );
+}
+async function putTestSession(state: SessionState): Promise<void> {
+  await withVaultWrite(ctx, async (lease) =>
+    commitVaultBatch(lease, [await prepareSession(lease, PEER, state)]),
+  );
+}
+beforeEach(async () => {
+  await moveToEmptyDevice();
   remote = null;
 });
+afterEach(resetTestStorage);
 
 describe("createBackup / restoreBackup", () => {
+  it("认证通过但明文是 null 时也拒绝，错误统一为 BackupDecryptError", async () => {
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
+    const key = scrypt(utf8ToBytes(PIN), fromBase64(remote!.salt), {
+      N: 2 ** 15,
+      r: 8,
+      p: 1,
+      dkLen: 32,
+    });
+    const sealed = encrypt(key, utf8ToBytes("null"));
+    remote = { ...remote!, blob: toBase64(concatBytes(sealed.nonce, sealed.ciphertext)) };
+    await moveToEmptyDevice();
+    await expect(restoreBackup(ctx, PIN)).rejects.toThrow(BackupDecryptError);
+    expect(await loadKeyMaterial(ctx)).toBeNull();
+  });
+  it.each(["blob", "salt"] as const)(
+    "非法 Base64 %s 统一拒绝，空保险库不部分导入",
+    async (field) => {
+      await seedLocalKeys();
+      await createBackup(ctx, PIN);
+      remote = { ...remote!, [field]: "%%%" };
+      await moveToEmptyDevice();
+      await expect(restoreBackup(ctx, PIN)).rejects.toThrow(BackupDecryptError);
+      expect(await loadKeyMaterial(ctx)).toBeNull();
+      expect(await loadSession(ctx, PEER)).toBeNull();
+    },
+  );
+
+  it("已有身份与活跃棘轮时拒绝恢复且保留原材料", async () => {
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
+    const identity = await loadKeyMaterial(ctx);
+    const session = await loadSession(ctx, PEER);
+    await expect(restoreBackup(ctx, PIN)).rejects.toMatchObject({ code: "conflict" });
+    expect(await loadKeyMaterial(ctx)).toEqual(identity);
+    expect(await loadSession(ctx, PEER)).toEqual(session);
+  });
+
   it("备份往返后身份密钥完全一致", async () => {
-    const { identity } = seedLocalKeys();
+    const { identity } = await seedLocalKeys();
     const before = toBase64(identity.dhKeyPair.secretKey);
 
-    await createBackup(USER, PIN);
-    clearAllKeys(USER); // 模拟换设备：本地全清
-    expect(loadKeyMaterial(USER)).toBeNull();
+    await createBackup(ctx, PIN);
+    await moveToEmptyDevice(); // 模拟换设备：本地全清
+    expect(await loadKeyMaterial(ctx)).toBeNull();
 
-    expect(await restoreBackup(USER, PIN)).toBe(true);
-    const restored = loadKeyMaterial(USER);
+    expect(await restoreBackup(ctx, PIN)).toBe(true);
+    const restored = await loadKeyMaterial(ctx);
     expect(restored).not.toBeNull();
     expect(toBase64(restored!.identity.dhKeyPair.secretKey)).toBe(before);
   });
 
   it("备份往返后 signed prekey 与一次性预密钥完整恢复", async () => {
-    const { signedPreKey, oneTimePreKeys } = seedLocalKeys();
+    const { signedPreKey, oneTimePreKeys } = await seedLocalKeys();
 
-    await createBackup(USER, PIN);
-    clearAllKeys(USER);
-    await restoreBackup(USER, PIN);
+    await createBackup(ctx, PIN);
+    await moveToEmptyDevice();
+    await restoreBackup(ctx, PIN);
 
-    const restored = loadKeyMaterial(USER)!;
+    const restored = (await loadKeyMaterial(ctx))!;
     expect(restored.signedPreKey.id).toBe(signedPreKey.id);
     expect(toBase64(restored.signedPreKey.keyPair.secretKey)).toBe(
       toBase64(signedPreKey.keyPair.secretKey),
@@ -135,59 +182,59 @@ describe("createBackup / restoreBackup", () => {
     const sender = initSessionAsSender(shared, peerRatchet.publicKey);
 
     const identity = generateIdentityKeyPair();
-    saveKeyMaterial(USER, {
+    await putTestMaterial({
       identity,
       signedPreKey: generateSignedPreKey(identity, 1),
       oneTimePreKeys: [],
       nextOneTimeKeyId: 1,
     });
-    saveSession(USER, PEER, sender);
+    await putTestSession(sender);
 
-    await createBackup(USER, PIN);
-    clearAllKeys(USER);
-    await restoreBackup(USER, PIN);
+    await createBackup(ctx, PIN);
+    await moveToEmptyDevice();
+    await restoreBackup(ctx, PIN);
 
     // 恢复出的发送会话继续加密，序号应接续（ns 已持久化）
-    const restoredSession = loadSession(USER, PEER)!;
+    const restoredSession = (await loadSession(ctx, PEER))!;
     const msg = encryptMessage(restoredSession, utf8ToBytes("after restore"));
     expect(msg.n).toBe(0);
 
     // 用同一根密钥的接收端可解（验证 rootKey/链密钥被正确带回）
-    const mirror = loadSession(USER, PEER)!;
+    const mirror = (await loadSession(ctx, PEER))!;
     expect(toBase64(mirror.rootKey)).toBe(toBase64(restoredSession.rootKey));
   });
 
   it("PIN 错误时解密失败并抛 BackupDecryptError", async () => {
-    seedLocalKeys();
-    await createBackup(USER, PIN);
-    clearAllKeys(USER);
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
+    await moveToEmptyDevice();
 
-    await expect(restoreBackup(USER, "999999")).rejects.toThrow(BackupDecryptError);
+    await expect(restoreBackup(ctx, "999999")).rejects.toThrow(BackupDecryptError);
     // 失败不应写入任何本地密钥
-    expect(loadKeyMaterial(USER)).toBeNull();
+    expect(await loadKeyMaterial(ctx)).toBeNull();
   });
 
   it("PIN 过短时拒绝创建备份", async () => {
-    seedLocalKeys();
-    await expect(createBackup(USER, "1".repeat(MIN_PIN_LENGTH - 1))).rejects.toThrow(WeakPinError);
+    await seedLocalKeys();
+    await expect(createBackup(ctx, "1".repeat(MIN_PIN_LENGTH - 1))).rejects.toThrow(WeakPinError);
   });
 
   it("服务器无备份时恢复返回 false", async () => {
-    expect(await restoreBackup(USER, PIN)).toBe(false);
+    expect(await restoreBackup(ctx, PIN)).toBe(false);
     expect(await hasRemoteBackup()).toBe(false);
   });
 
   it("hasRemoteBackup 在备份后为 true", async () => {
-    seedLocalKeys();
-    await createBackup(USER, PIN);
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
     expect(await hasRemoteBackup()).toBe(true);
   });
 });
 
 describe("服务端可见性", () => {
   it("上传的 blob 不含任何明文私钥（服务器无从解读）", async () => {
-    const { identity, signedPreKey } = seedLocalKeys();
-    await createBackup(USER, PIN);
+    const { identity, signedPreKey } = await seedLocalKeys();
+    await createBackup(ctx, PIN);
 
     expect(remote).not.toBeNull();
     const blob = remote!.blob;
@@ -199,23 +246,23 @@ describe("服务端可见性", () => {
   });
 
   it("相同密钥两次备份产出不同密文（盐与 nonce 随机）", async () => {
-    seedLocalKeys();
-    await createBackup(USER, PIN);
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
     const first = { blob: remote!.blob, salt: remote!.salt };
-    await createBackup(USER, PIN);
+    await createBackup(ctx, PIN);
     expect(remote!.blob).not.toBe(first.blob);
     expect(remote!.salt).not.toBe(first.salt);
   });
 
   it("旧盐配新密文无法解密（盐随密文成对更新）", async () => {
-    seedLocalKeys();
-    await createBackup(USER, PIN);
+    await seedLocalKeys();
+    await createBackup(ctx, PIN);
     const staleSalt = remote!.salt;
-    await createBackup(USER, PIN);
+    await createBackup(ctx, PIN);
     remote = { ...remote!, salt: staleSalt };
 
-    clearAllKeys(USER);
-    await expect(restoreBackup(USER, PIN)).rejects.toThrow(BackupDecryptError);
+    await moveToEmptyDevice();
+    await expect(restoreBackup(ctx, PIN)).rejects.toThrow(BackupDecryptError);
   });
 });
 
@@ -223,12 +270,12 @@ describe("解密后的明文可用性", () => {
   it("恢复的密钥能解密备份前收到的消息", async () => {
     // 构造：对端 → 我方 的一条消息，我方备份后清空再恢复，仍应解得开
     const shared = new Uint8Array(32).fill(11);
-    const mySPK = generateDHKeyPair();
-
     const identity = generateIdentityKeyPair();
-    saveKeyMaterial(USER, {
+    const signed = generateSignedPreKey(identity, 1);
+    const mySPK = signed.keyPair;
+    await putTestMaterial({
       identity,
-      signedPreKey: { id: 1, keyPair: mySPK, signature: new Uint8Array(64) },
+      signedPreKey: signed,
       oneTimePreKeys: [],
       nextOneTimeKeyId: 1,
     });
@@ -240,13 +287,13 @@ describe("解密后的明文可用性", () => {
     // 我方接收会话（用 SPK 私钥）
     const { initSessionAsReceiver } = await import("../crypto/doubleRatchet");
     const mySession = initSessionAsReceiver(shared, mySPK);
-    saveSession(USER, PEER, mySession);
+    await putTestSession(mySession);
 
-    await createBackup(USER, PIN);
-    clearAllKeys(USER);
-    await restoreBackup(USER, PIN);
+    await createBackup(ctx, PIN);
+    await moveToEmptyDevice();
+    await restoreBackup(ctx, PIN);
 
-    const restored = loadSession(USER, PEER)!;
+    const restored = (await loadSession(ctx, PEER))!;
     expect(bytesToUtf8(decryptMessage(restored, encrypted))).toBe("secret before backup");
   });
 });

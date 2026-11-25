@@ -1,10 +1,11 @@
 /** 资料变更应更新已显示与后续消息，快照仅在当前资料未知时兜底。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { useAuthStore, useContactStore, useConversationStore } from "@yuanchat/shared";
 import type { ChatMessage } from "@yuanchat/shared";
 import { MessageBubble } from "../chat/MessageBubble";
 import * as contactsApi from "../../../shared/src/api/contacts";
+import { closeUiVault, readyUiVault } from "./vaultFixture";
 
 // 图片解码不属于资料投影测试；保留实际传给头像的 URL 与可访问名称。
 vi.mock("../primitives/Avatar", () => ({
@@ -25,15 +26,21 @@ const message: ChatMessage = {
 };
 
 describe("消息头像资料同步", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await readyUiVault("self", "message-profile-session");
     useAuthStore.setState({ user: { id: "self", nickname: "本人昵称", avatarUrl: "/self.png" } });
     useContactStore.setState({ friends: [], profiles: {} });
     useConversationStore.setState({ conversations: [] });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    cleanup();
+    closeUiVault();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("旧推送之后刷新好友列表，已显示气泡和新气泡一起采用 HTTP 新资料", async () => {
-    useContactStore
+    await useContactStore
       .getState()
       .applyProfile({ id: "peer", nickname: "推送旧名", avatarUrl: "/push.png" });
     const { rerender } = render(<MessageBubble msg={message} />);

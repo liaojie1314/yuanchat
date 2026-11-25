@@ -269,6 +269,33 @@ export async function inspectLegacySources(scope: VaultScope): Promise<LegacySou
   }
 }
 
+/** 恢复迁移使用原目标已确认的选择；源已删但完成标记未写时仍能继续同一 journal。 */
+export async function readClaimedLegacyDecisions(ref: VaultRef): Promise<LegacyDecision[]> {
+  const db = await controlDb();
+  try {
+    const tx = db.transaction("claims");
+    const done = txDone(tx);
+    const rows = await reqDone(tx.objectStore("claims").getAll());
+    await done;
+    return rows
+      .filter(
+        (row) =>
+          row.vaultId === ref.vaultId &&
+          row.serverScope === ref.serverScope &&
+          row.userId === ref.userId,
+      )
+      .map((row) => {
+        if (typeof row.id !== "string" || !["import", "archive"].includes(row.action))
+          throw new VaultError("corrupt");
+        return { sourceId: row.id, action: row.action as LegacyDecision["action"] };
+      });
+  } catch (error) {
+    throw storageError(error);
+  } finally {
+    db.close();
+  }
+}
+
 /** 所有选择在同一短事务 claim，任一冲突不留下部分认领；旧写者检查先于认领。 */
 export async function claimLegacySources(
   ref: VaultRef,

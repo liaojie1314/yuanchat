@@ -36,7 +36,12 @@ beforeEach(() => {
       storage.set(key, value);
     },
   };
-  vi.stubGlobal("window", { localStorage, location: { reload }, addEventListener() {} });
+  vi.stubGlobal("window", {
+    localStorage,
+    location: { reload },
+    addEventListener() {},
+    removeEventListener() {},
+  });
   vi.stubGlobal("localStorage", localStorage);
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -53,17 +58,18 @@ it.each(["account-a", "account-b"])(
     const { useAuthStore: store } = await import("../store/authStore");
     const { apiGet, getAccessToken } = await import("../api/client");
     const { chatSocket } = await import("../ws/chatSocket");
-    const { openLocalDb, STORE_META, reqDone, txDone } = await import("../localdb/db");
-    const { initLocalStore, localDb, closeLocalStore } = await import("../localdb/session");
+    const { initLocalStore, closeLocalStore } = await import("../localdb/session");
+    const { makeTestVault, TEST_PASSWORD } = await import("../vault/__tests__/fixtures");
+    const { defaultVaultRuntime, createVaultRuntime } = await import("../vault/runtime");
+    const { readVaultMetadata, updateVaultMetadata } = await import("../vault/metadata");
+    const { installVaultLifecycle } = await import("../store/localStoreLifecycle");
+    const uninstall = installVaultLifecycle();
     disconnect = () => {
       chatSocket.disconnect();
       closeLocalStore();
+      defaultVaultRuntime.close();
+      uninstall();
     };
-    await initLocalStore("account-a");
-    const db = localDb()!;
-    const writing = db.transaction(STORE_META, "readwrite");
-    writing.objectStore(STORE_META).put({ key: "retirement-check", value: "keep shared data" });
-    await txDone(writing);
     store.setState({
       user: { id: "account-a", nickname: "A" },
       sessionId: "old-session",
@@ -72,6 +78,13 @@ it.each(["account-a", "account-b"])(
       expiresAt: Date.now() + 900_000,
       isAuthenticated: true,
     });
+    const ctx = await makeTestVault({
+      runtime: defaultVaultRuntime,
+      userId: "account-a",
+      sessionId: "old-session",
+    });
+    await initLocalStore(ctx);
+    await updateVaultMetadata(ctx, "retirement-check", () => "keep shared data");
     chatSocket.setTokenProvider(() =>
       store.getState().isCurrentSession() ? store.getState().accessToken : null,
     );
@@ -122,12 +135,16 @@ it.each(["account-a", "account-b"])(
     expect(reload).toHaveBeenCalledTimes(1);
     expect(store.getState().user?.id).toBe("account-a");
     expect(storage.get("yuanchat-auth")).toBe(persisted);
-    const reopened = (await openLocalDb("account-a"))!;
-    const record = await reqDone(
-      reopened.transaction(STORE_META).objectStore(STORE_META).get("retirement-check"),
-    );
-    expect(record).toEqual({ key: "retirement-check", value: "keep shared data" });
-    reopened.close();
+    // 退休只释放本窗口，不清共享密文；独立运行时用原口令认证后仍能读取。
+    const reopened = createVaultRuntime();
+    try {
+      expect(await reopened.openVaultSession(ctx, "old-session", TEST_PASSWORD)).toBe("ready");
+      expect(await readVaultMetadata(reopened.currentVault(), "retirement-check")).toBe(
+        "keep shared data",
+      );
+    } finally {
+      reopened.close();
+    }
     chatSocket.disconnect();
   },
 );

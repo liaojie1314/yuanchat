@@ -5,13 +5,13 @@
  * 群内昵称编辑入口可见并可保存。
  */
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.beforeEach(async ({ page }) => {
   await setAuth(page);
   await waitForMSW(page);
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
 });
 
 test("清空聊天记录：确认弹窗出现 → 确认 → 消息流清空", async ({ page }) => {

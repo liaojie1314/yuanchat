@@ -2,6 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 
 const native = vi.hoisted(() => ({ probe: vi.fn(), close: vi.fn(), closeMedia: vi.fn() }));
+// 本组验证真实auth退休链，保险库窗口许可独立由vaultCallWindow/windowAccess覆盖。
+vi.mock("../vault/windowAccess", () => ({
+  useVaultWindowAccess: () => ({ allowed: true, nonce: "fixture", isAllowed: () => true }),
+}));
 vi.mock("@yuanchat/ui", () => ({ CallView: () => null, probeLocalMedia: native.probe }));
 vi.mock("../nativeRtc", () => ({
   isNativeRtc: () => false,

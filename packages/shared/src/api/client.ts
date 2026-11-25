@@ -15,6 +15,9 @@ import { ensureFreshToken, forceRefresh } from "./tokenManager";
 import type { ApiResponse } from "../types";
 import { captureException } from "../observability/sentry";
 import { resolveApiBase } from "../config/serverEndpoint";
+import { getVaultSnapshot } from "../vault/runtime";
+import { LIFECYCLE_ADDRESS } from "../vault/db";
+import { readVaultRow } from "../vault/writer";
 
 /**
  * REST 基址。优先取用户在设置页自定义的服务器地址，其次是构建期注入的
@@ -100,6 +103,14 @@ async function doFetch<T>(path: string, init: RequestInit, token: string | null)
  */
 export async function request<T>(path: string, init: RequestInit): Promise<T> {
   const sessionId = sessionIdProvider?.();
+  // 退休/手动锁定也会失效同账号请求；刷新凭据本身仍独立于本地解锁状态。
+  const snapshot = getVaultSnapshot();
+  const ctx = path !== REFRESH_PATH && snapshot.phase === "ready" ? snapshot.context : undefined;
+  const assertRequest = async () => {
+    assertSession(sessionId);
+    if (ctx) await readVaultRow(ctx, LIFECYCLE_ADDRESS);
+    assertSession(sessionId);
+  };
   // 登录/刷新等无 token 请求直接发出；刷新端点不做前置刷新（防递归）
   let token = tokenProvider();
   if (token && path !== REFRESH_PATH) {
@@ -107,23 +118,28 @@ export async function request<T>(path: string, init: RequestInit): Promise<T> {
     assertSession(sessionId);
     if (fresh) token = fresh;
   }
+  if (ctx) await assertRequest();
+  else assertSession(sessionId);
 
   try {
     const data = await doFetch<T>(path, init, token);
-    assertSession(sessionId);
+    if (ctx) await assertRequest();
+    else assertSession(sessionId);
     return data;
   } catch (err) {
     // 先确认仍属于原登录，再决定是否刷新，避免拿 B 的令牌重试 A 的请求。
-    assertSession(sessionId);
+    if (ctx) await assertRequest();
+    else assertSession(sessionId);
     // 401 兜底：主动刷新没拦住（时钟偏差/服务端提前失效），刷新后重试一次
     const is401 = err instanceof ApiError && err.code === 401;
     if (!is401 || !token || path === REFRESH_PATH) throw err;
 
     const renewed = await forceRefresh();
-    assertSession(sessionId);
+    if (ctx) await assertRequest();
+    else assertSession(sessionId);
     if (!renewed) throw err;
     // 重试的成功和失败都校验归属，旧 401 不能交给新登录的错误处理器。
-    return doFetch<T>(path, init, renewed).finally(() => assertSession(sessionId));
+    return doFetch<T>(path, init, renewed).finally(assertRequest);
   }
 }
 

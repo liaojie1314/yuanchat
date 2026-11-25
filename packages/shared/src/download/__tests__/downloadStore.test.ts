@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelDownload, revealDownload, startDownload, useDownloadStore } from "../downloadStore";
+import {
+  cancelDownload,
+  resetDownloads,
+  revealDownload,
+  startDownload,
+  useDownloadStore,
+} from "../downloadStore";
 import { __resetFileSink, setFileSink } from "../fileSink";
+import { defaultVaultRuntime } from "../../vault/runtime";
+import { makeTestVault, resetTestStorage } from "../../vault/__tests__/fixtures";
 
 // 签名接口整个 mock 掉：下载器只关心「拿到一个 URL」，不关心签名细节。
 // vi.mock 必须写在顶层（会被提升到 import 之前），不能放进 beforeEach。
@@ -33,8 +41,11 @@ function mockFetch(body: ReadableStream<Uint8Array> | null, contentLength?: stri
   return vi.fn().mockResolvedValue({ ok: true, status: 200, body, headers });
 }
 
-beforeEach(() => {
-  useDownloadStore.setState({ entries: {} });
+beforeEach(async () => {
+  defaultVaultRuntime.close();
+  resetTestStorage();
+  await makeTestVault({ runtime: defaultVaultRuntime, userId: "download-store-owner" });
+  resetDownloads();
   setFileSink({
     read: async () => new Uint8Array([1]),
     save: vi.fn().mockResolvedValue("/tmp/a.pdf"),
@@ -42,9 +53,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDownloads();
+  defaultVaultRuntime.close();
   __resetFileSink();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetTestStorage();
 });
 
 describe("downloadStore", () => {

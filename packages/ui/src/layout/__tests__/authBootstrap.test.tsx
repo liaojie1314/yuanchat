@@ -6,6 +6,7 @@ import { useChatBootstrap } from "@yuanchat/shared/hooks/useChatBootstrap";
 import { useAuthStore } from "@yuanchat/shared/store/authStore";
 import { useContactStore } from "@yuanchat/shared/store/contactStore";
 import { useConversationStore } from "@yuanchat/shared/store/conversationStore";
+import { readyUiVault, closeUiVault } from "../../__tests__/vaultFixture";
 
 // 外部在线快照与连接不参与会话身份接线，保留真实 Hook、认证 Store 和 REST 客户端。
 vi.mock("@yuanchat/shared/api/presence", () => ({ fetchPresence: async () => [] }));
@@ -24,7 +25,8 @@ function response(status: number, data: unknown): Response {
   return new Response(JSON.stringify({ code: status === 200 ? 0 : status, data }), { status });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await readyUiVault("account-a", "session-a");
   vi.stubEnv("VITE_ENABLE_MOCK", "false");
   useAuthStore.setState({
     user: { id: "account-a", nickname: "A" },
@@ -42,6 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  closeUiVault();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

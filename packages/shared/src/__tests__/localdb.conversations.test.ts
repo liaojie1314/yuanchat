@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, resetTestStorage } from "../vault/__tests__/fixtures";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
-  openLocalDb,
-  deleteLocalDb,
   putConversations,
   replaceConversations,
   listConversations,
@@ -13,20 +13,26 @@ import {
 } from "../localdb";
 
 const USER = "conv-test";
-let db: IDBDatabase;
+let db: VaultContext;
 
 /** 造一行会话投影 */
 function row(id: string, updatedAt: number, maxSeq = 0): LocalConversationRow {
-  return { id, dto: { id, name: "会话" + id }, maxSeq, clearedBeforeSeq: 0, updatedAt };
+  return {
+    id,
+    dto: { id, name: "会话" + id, type: "private", isMuted: false, unreadCount: 0 },
+    maxSeq,
+    clearedBeforeSeq: 0,
+    updatedAt,
+  };
 }
 
 beforeEach(async () => {
-  db = (await openLocalDb(USER))!;
+  resetTestStorage();
+  db = await makeTestVault({ userId: USER });
 });
 
 afterEach(async () => {
-  db.close();
-  await deleteLocalDb(USER);
+  resetTestStorage();
 });
 
 describe("localdb/conversations", () => {

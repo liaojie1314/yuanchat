@@ -28,7 +28,7 @@
 - 每组测试通过后才进入下一组；所有生产接线完成前，基础模块不标为已交付产品，不运行旧链路上的真实迁移。
 - 前端测试与覆盖率统一 `LANG=C.UTF-8`，不降低断言/门槛/既有包并发。真实验收连接真实后端，MSW 结果单列。
 - 原生重新构建安装；Android 先记录系统、ABI、WebView、包版本。模拟器不外推 ARM/ROM，Linux 不外推 Windows/macOS。
-- 完成后同步 `docs/FEATURE_MECHANISMS.md` 的图表与文字及相关架构/开发/排错说明；本次只写本计划和指定设计。
+- 完成后同步 `docs/FEATURE_MECHANISMS.md` 的图表与文字及相关架构/开发/排错说明；最初编写计划时仅修改计划和指定设计，已授权的实施阶段按下列完整组执行。
 
 ## 代码事实、文件边界与依赖
 
@@ -394,7 +394,7 @@ function consumeOneTimePreKey(material: LocalKeyMaterial, keyId: number): OneTim
 
 save/delete 只准备写集合，调用方一次 commit；不再有独立保存 session 的隐性副作用。`clearAllKeys` 删除其未使用的生产导出（经 trace 确认仍无调用才删），不新建无用户入口的危险清空API。备份 create/restore、init/enable/disable/reset/safetyNumber 都改为首参 VaultContext、返回 Promise；UI 用 vaultStore 的解锁后快照展示 enabled/hasSession，不能以 locked 映射 false。
 
-- [ ] **Step 1：先锁定原子行为测试。** 在 atomicMessaging.test.ts 用两套 X3DH 测试身份和真实 fake-indexeddb 连接；fixture `makeE2eePair()` 返回 `{alice,bob,makeIntent(text,id),deliver(payload)}`：两个 ctx、创建 ChatMessage+ClientFrames 意图、构造带 seq/message_id 的 receive 帧。`reloadTestVault(ctx)` 关所有 JS材料后以同一测试 wrapper 重开，`readSessionBytes(ctx,peerId)` 用 serializeSession 后比对。
+- [x] **Step 1：先锁定原子行为测试。** 在 atomicMessaging.test.ts 用两套 X3DH 测试身份和真实 fake-indexeddb 连接；fixture `makeE2eePair()` 返回 `{alice,bob,makeIntent(text,id),deliver(payload)}`：两个 ctx、创建 ChatMessage+ClientFrames 意图、构造带 seq/message_id 的 receive 帧。`reloadTestVault(ctx)` 关所有 JS材料后以同一测试 wrapper 重开，`readSessionBytes(ctx,peerId)` 用 serializeSession 后比对。
 
 ```ts
 it("重启后重试仍发相同首帧，只推进一次棘轮", async () => {
@@ -412,16 +412,16 @@ it("重启后重试仍发相同首帧，只推进一次棘轮", async () => {
 
 另外写：两个标签发送不同意图得到不同 n；重复 receive 只有一次 OTK消费/棘轮推进；坏首帧/commit abort保留原身份、OTK和session；commit失败禁止 chatSocket.send；ACK在发前/发送后/重启/重复回调均不丢正文。运行这些测试确认先失败，再改实现。
 
-- [ ] **Step 2：替换全部敏感 IO，保留框架层次。** localdb返回解密后的原 Local\*Row，不让调用方自行识别封套；DTO 用 existing serializers，binary字段明确转 Uint8Array。批量写先准备全部封套，再单事务；cursor按原索引分页，读到坏行报 corrupt并保留行。downloadStore已完成记录/候选SHA/实际路径、fileSink的名字与 snapshot改写 encrypted meta。directory capability随机引用存专用store；删除下载前保留 isSameEntry+size/lastModified/必要摘要检查，不能因不再保存file handle误删同名替换文件。
-- [ ] **Step 3：一次性修复发送和 ACK。** messageStore 的 maybeEncryptAndSend/sendWithOutbox、image/file/voice/video/sticker派发全部 await durable prepare。writer内先查clientMsgId：已有精确 payload直接复用；新消息工作副本上推进棘轮，首X3DH头随 payload保存，不再使用 pendingHeaders Map。E2EE文本同样保存可恢复 draft，不能只保存附件或仅密文。payload和draft连同session、会话preview同事务，完成后再 WS 发送。自动补发先 fenced 领取每行发送租约，最多重复发相同帧，仍由服务端client_msg_id幂等；不同时保留 chatSocket 旧离线队列和 outbox两套补发真源。
-- [ ] **Step 4：把附件写盘纳入提交。** stageOutboxFile先保存encrypted meta意图 `{clientMsgId,fileRef,state:"writing"}`，写并验证chunks，再单事务写 draft+manifest引用、state=ready；null payload仍不自动发。readStagedOutboxFile只按加密draft中的fileRef读取且全文件认证后才调用上传器；坏格式禁止回落读取旧平铺文件。ACK在message/outbox原子提交里留下 cleanup 意图，再删自有副本，失败可重试；锁定/换号中断只清当前 generation。Web仍只使用现有内存附件来源，不新增磁盘附件恢复；文本所有端都可恢复。
-- [ ] **Step 5：接收 FIFO 与一次推进。** ChatSocket 的 Handler允许 `void|Promise<void>`；pong与认证吊销即时处理，其余影响持久化的 frame 进入有界 FIFO，逐条 await，捕获对应 connection sessionId。队列上限256，溢出断开并标需要 after_seq 对账，不继续消费部分棘轮；错误显示存储状态，不跳过失败帧继续宣称连续水位。进writer先按messageId读取并验证sender/conversation/seq；已提交投影复用；新的首帧用材料工作副本消费OTK，GCM成功才提交所有keys/message/preview/maxSeq。UI、通知与已读回执只在提交成功且ctx仍有效后触发。
-- [ ] **Step 6：统一历史与撤销规则。** ChatMessage增加本地 `transport?:"e2ee"|"plain"|"legacy-unknown"`、`availability?:"decrypted"|"unavailable"`；api.mapMessage 的 type7保留原E2EE载荷给同一解密入口，不再落盘翻译字符串。loadHistory/loadMore/reconcile/replay按id+conversation+seq+sender合并，服务器占位不覆盖可读正文；先经过清空/撤回/成员移除控制，再保留正文。preview记录其来源messageId/seq；新last_seq不得借旧正文冒充新预览。编辑、撤回、清空、保留窗口更新都用writer，先认证mediaKeys和其他消息引用再删chunks；删记录与清空水位同提交。500窗口淘汰不扩大历史可恢复承诺。
-- [ ] **Step 7：完成身份发布、备份和重置边界。** init仅在真正missing时生成一次身份；OTK生成/nextId/发布状态同事务。身份公钥无OTK可重试；含OTK请求在发前mark attempted，失败或重启后不再发送该批，查询服务端count并必要时新编号补充；旧私钥保留，不把“请求没回”当未分发。并行补充共享writer和单个待处理意图。keyBackup version1、scrypt参数保持；创建在writer下取一致快照后释放锁再加密上传，恢复在完整结构/长度/公私钥配对/签名/seq边界验证后一次导入。已有身份/活跃session/E2EE outbox时拒绝恢复冲突，不覆盖；resetSession有待发时拒绝，空队列才删session且保留本地正文。对应四态MSW都不能把500当无备份/对端未启用。
-- [ ] **Step 8：接入稳定 sessionId 与锁定。** 复用 useChatBootstrap现有 auth订阅捕获 `prev.sessionId ?? prev.accessToken`；只有真实的主动 clearSession造成 true→false才调用endVaultSession，先同步阻断runtime再异步清捕获scope。退休未清auth state，不进purge分支；现有 setSessionRetirementHandler 的宿主动作保留，新增vault内存释放通过组合而非覆盖注册。activeSessionId 不同的新登录先 fenced 清旧内容再登记新session，最后水合；旧清理提交发现activeSessionId变更立即退出。测试同账号重新登录的迟到ACK/文件写/清理和跨账号登录，两种都不得污染或删除新数据。
-- [ ] **Step 9：UI只在ready挂聊天子树。** MainLayout外层保留标题栏/退出入口，VaultGate内层才挂现有调用 useChatBootstrap 的内容，不能在conditional JSX之前先运行bootstrap Hook。setup/unlock/migrating/error页用现有Input/Button/Toast、固定占位；密码双输入仅setup/改口令，错误保留旧密文；成功即清密码state。LocalVaultSection放账号与安全，提供状态、Web改本地口令、手动锁定；原生显示系统保护与重试。手动锁定先明确结束通话/关搜索的影响，不在切后台自动锁；尚未ready时不拉联系人/朋友圈/搜索/通话正文。native provider在createRoot之前安装；search仍REST只读、无key/IDB/WS，main锁定时关闭并拒绝迟到导航。
-- [ ] **Step 10：完整四语、Mock与E2E夹具。** 新vault._ keys覆盖状态、setup/unlock、密码规则、来源确认/隔离、空间不足/损坏/系统存储不可用、历史不可恢复说明、锁定影响；复用common._。以各locale的现有文风翻译，不把错误对象文本展示给用户。MSW复用现有API handlers并补keys/count/bundle/backup以及会话/媒体正常/空/500/延迟四态，UI原生异常用provider fake单列。auth.fixture给稳定sessionId并在setAuth后通过真实VaultGate设置/解锁固定测试口令；需要检查未配置/锁定的用例使用单独seedAuth helper，不用生产旁路跳gate。VaultGate在MSW模式照常执行，只有实际网络由MSW接管。
-- [ ] **Step 11：回归门禁及完整提交。** 先跑新增atomic/history/lifecycle/UI用例，再 shared、UI、desktop全量，全部workspace typecheck、i18n与Web E2E。重点保留认证组authSessionGuard/authSessionRetirement/callSessionRetirement回归。对本组范围运行 `rg 'localStorage|\.transaction\(|\.put\(|\.setItem\(' packages/shared/src/{crypto,localdb,store,download,vault}`，逐处核对只有旧源读取、明确控制/capability、主题/认证例外或codec写入；`rg 'encryptFor|decryptFrom|loadKeyMaterial|saveSession|enqueueSend|persistMessages|localDb\('`核对所有调用方、测试、导出。完整通过后提交 `feat(vault): integrate protected messaging and lifecycle`，随后立即做组5真实验收，未通过不开始下一子系统。
+- [x] **Step 2：替换全部敏感 IO，保留框架层次。** localdb返回解密后的原 Local\*Row，不让调用方自行识别封套；DTO 用 existing serializers，binary字段明确转 Uint8Array。批量写先准备全部封套，再单事务；cursor按原索引分页，读到坏行报 corrupt并保留行。downloadStore已完成记录/候选SHA/实际路径、fileSink的名字与 snapshot改写 encrypted meta。directory capability随机引用存专用store；删除下载前保留 isSameEntry+size/lastModified/必要摘要检查，不能因不再保存file handle误删同名替换文件。
+- [x] **Step 3：一次性修复发送和 ACK。** messageStore 的 maybeEncryptAndSend/sendWithOutbox、image/file/voice/video/sticker派发全部 await durable prepare。writer内先查clientMsgId：已有精确 payload直接复用；新消息工作副本上推进棘轮，首X3DH头随 payload保存，不再使用 pendingHeaders Map。E2EE文本同样保存可恢复 draft，不能只保存附件或仅密文。payload和draft连同session、会话preview同事务，完成后再 WS 发送。自动补发先 fenced 领取每行发送租约，最多重复发相同帧，仍由服务端client_msg_id幂等；不同时保留 chatSocket 旧离线队列和 outbox两套补发真源。
+- [x] **Step 4：把附件写盘纳入提交。** stageOutboxFile先保存encrypted meta意图 `{clientMsgId,fileRef,state:"writing"}`，写并验证chunks，再单事务写 draft+manifest引用、state=ready；null payload仍不自动发。readStagedOutboxFile只按加密draft中的fileRef读取且全文件认证后才调用上传器；坏格式禁止回落读取旧平铺文件。ACK在message/outbox原子提交里留下 cleanup 意图，再删自有副本，失败可重试；锁定/换号中断只清当前 generation。Web仍只使用现有内存附件来源，不新增磁盘附件恢复；文本所有端都可恢复。
+- [x] **Step 5：接收 FIFO 与一次推进。** ChatSocket 的 Handler允许 `void|Promise<void>`；pong与认证吊销即时处理，其余影响持久化的 frame 进入有界 FIFO，逐条 await，捕获对应 connection sessionId。队列上限256，溢出断开并标需要 after_seq 对账，不继续消费部分棘轮；错误显示存储状态，不跳过失败帧继续宣称连续水位。进writer先按messageId读取并验证sender/conversation/seq；已提交投影复用；新的首帧用材料工作副本消费OTK，GCM成功才提交所有keys/message/preview/maxSeq。UI、通知与已读回执只在提交成功且ctx仍有效后触发。
+- [x] **Step 6：统一历史与撤销规则。** ChatMessage增加本地 `transport?:"e2ee"|"plain"|"legacy-unknown"`、`availability?:"decrypted"|"unavailable"`；api.mapMessage 的 type7保留原E2EE载荷给同一解密入口，不再落盘翻译字符串。loadHistory/loadMore/reconcile/replay按id+conversation+seq+sender合并，服务器占位不覆盖可读正文；先经过清空/撤回/成员移除控制，再保留正文。preview记录其来源messageId/seq；新last_seq不得借旧正文冒充新预览。编辑、撤回、清空、保留窗口更新都用writer，先认证mediaKeys和其他消息引用再删chunks；删记录与清空水位同提交。500窗口淘汰不扩大历史可恢复承诺。
+- [x] **Step 7：完成身份发布、备份和重置边界。** init仅在真正missing时生成一次身份；OTK生成/nextId/发布状态同事务。身份公钥无OTK可重试；含OTK请求在发前mark attempted，失败或重启后不再发送该批，查询服务端count并必要时新编号补充；旧私钥保留，不把“请求没回”当未分发。并行补充共享writer和单个待处理意图。keyBackup version1、scrypt参数保持；创建在writer下取一致快照后释放锁再加密上传，恢复在完整结构/长度/公私钥配对/签名/seq边界验证后一次导入。已有身份/活跃session/E2EE outbox时拒绝恢复冲突，不覆盖；resetSession有待发时拒绝，空队列才删session且保留本地正文。对应四态MSW都不能把500当无备份/对端未启用。
+- [x] **Step 8：接入稳定 sessionId 与锁定。** 复用 useChatBootstrap现有 auth订阅捕获 `prev.sessionId ?? prev.accessToken`；只有真实的主动 clearSession造成 true→false才调用endVaultSession，先同步阻断runtime再异步清捕获scope。退休未清auth state，不进purge分支；现有 setSessionRetirementHandler 的宿主动作保留，新增vault内存释放通过组合而非覆盖注册。activeSessionId 不同的新登录先 fenced 清旧内容再登记新session，最后水合；旧清理提交发现activeSessionId变更立即退出。测试同账号重新登录的迟到ACK/文件写/清理和跨账号登录，两种都不得污染或删除新数据。
+- [x] **Step 9：UI只在ready挂聊天子树。** MainLayout外层保留标题栏/退出入口，VaultGate内层才挂现有调用 useChatBootstrap 的内容，不能在conditional JSX之前先运行bootstrap Hook。setup/unlock/migrating/error页用现有Input/Button/Toast、固定占位；密码双输入仅setup/改口令，错误保留旧密文；成功即清密码state。LocalVaultSection放账号与安全，提供状态、Web改本地口令、手动锁定；原生显示系统保护与重试。手动锁定先明确结束通话/关搜索的影响，不在切后台自动锁；尚未ready时不拉联系人/朋友圈/搜索/通话正文。native provider在createRoot之前安装；search仍REST只读、无key/IDB/WS，main锁定时关闭并拒绝迟到导航。
+- [x] **Step 10：完整四语、Mock与E2E夹具。** 新vault._ keys覆盖状态、setup/unlock、密码规则、来源确认/隔离、空间不足/损坏/系统存储不可用、历史不可恢复说明、锁定影响；复用common._。以各locale的现有文风翻译，不把错误对象文本展示给用户。MSW复用现有API handlers并补keys/count/bundle/backup以及会话/媒体正常/空/500/延迟四态，UI原生异常用provider fake单列。auth.fixture给稳定sessionId并在setAuth后通过真实VaultGate设置/解锁固定测试口令；需要检查未配置/锁定的用例使用单独seedAuth helper，不用生产旁路跳gate。VaultGate在MSW模式照常执行，只有实际网络由MSW接管。
+- [x] **Step 11：回归门禁及完整提交。** 先跑新增atomic/history/lifecycle/UI用例，再 shared、UI、desktop全量，全部workspace typecheck、i18n与Web E2E。重点保留认证组authSessionGuard/authSessionRetirement/callSessionRetirement回归。对本组范围运行 `rg 'localStorage|\.transaction\(|\.put\(|\.setItem\(' packages/shared/src/{crypto,localdb,store,download,vault}`，逐处核对只有旧源读取、明确控制/capability、主题/认证例外或codec写入；`rg 'encryptFor|decryptFrom|loadKeyMaterial|saveSession|enqueueSend|persistMessages|localDb\('`核对所有调用方、测试、导出。完整通过后提交 `feat(vault): integrate protected messaging and lifecycle`，随后立即做组5真实验收，未通过不开始下一子系统。
 
 ## Task 5：三端真实验收、机制文档与交付门禁
 
@@ -511,3 +511,32 @@ go test -race ./internal/ws/ -count=1
 - 2026-11-12：Task 2 原生系统密钥与认证分块整组独立审查通过（Spec/Quality），共享层 109 项、桌面 IPC 25 项、Rust 18 项在当前源码重新通过；shared/desktop 类型、定向 lint、格式及差异检查通过。此前同源码 Android x86_64 编译已成功，本次 Linux 开发包也完成编译并实际启动。主窗权限、系统钥匙丢失不重生和分块认证为已验证内部能力；完整来源 claim 夹具按 Task 3 建立，真实系统服务和三端产品验收仍由 Task 5 完成，明文存储债未关闭。新 Kotlin 的冗余 Elvis 警告在下次必要 Android 构建时消除。
 
 - 2026-11-14：Task 3 完整迁移层通过范围复审（Spec compliant / Quality Approved）。来源认领、首次 master、501 行不裁剪、旧响应完整封存、原生隔离与七中断点已覆盖；修复大档案跨登出保留及锁定/退休与源清理协调。修复波 shared 191、desktop 29、Chromium 7、原独立探针 4 项通过；Rust 25 项及真实 MinIO 为本层未变更部分的既有结果。此提交只交付内部能力，没有生产 bootstrap 和真实账号迁移，Task 4/5 保持未完成。报告与复审见 `../research/2026-11-14-vault-migration-{report,rereview}.md`。
+
+- 2026-11-25 续作：从原会话恢复 Task 4 的未提交整组接线，主目标仍是 MASTER_PLAN
+  全部既有债务。此前资料、认证、更新说明、手机视口、商城滚动与字号提交保留，不重复
+  核销。当前只在功能分支实施与本地提交，未进行 dev/main 合并、推送、发版或部署。
+- 本轮已复现并修复网络占写租约、迟到发布响应回写已消费 OTK、联系人与设置未等待
+  持久化、旧输入提示超时污染新作用域、备份格式错误及撤回引用残留。新发布意图使用
+  兼容旧记录的可选 15 秒到期值，失败只补全新编号；网络前材料不用于迟到回写。
+  显式锁定在广播能力缺失时写无正文提示，focus/visibility 独立认证磁盘，不以活跃聊天
+  或通知必达为前提。
+- 定向核心 124、UI 129、桌面窗口 43、附件下载 57 已通过，随后根线程消费者 116 和
+  生命周期/运行时/前台 32 项通过。共享层首次整包 1144 项通过后又补了两条锁定通知
+  回归，因此该数字不是最后全仓结果。全仓首轮还发现旧 UI/Desktop 测试夹具与异步
+  调用遗漏，正在修复；Task 4 独立审查、全仓门禁和 Task 5 真实升级验收仍在进行，
+  本地明文和多标签债尚未关闭。日志在本机 `20261125-vault-{core,ui,download,integration}`。
+
+- 2026-11-25：Task 4 整组接线门禁收口。首轮独立审查的七项 Important 与一项 Minor
+  已修复；限定复审追加的读水位倒退与录音 MIME 白名单两项已通过红绿回归及独立
+  复审。接收与历史共用认证入口、保留窗口防自动复活、跨标签媒体撤销与正常关闭
+  均已验证。最终单测 199 文件 / 2118 项、覆盖率 196 文件 / 2088 项、全 check、
+  四语 935 key 和六包类型检查通过；后端 vet、全量 atomic coverage、WS race
+  全绿，覆盖率 51.56%，真实 MinIO 四种 MIME 票据/PUT/GET 无 skip。
+- 最终 Chromium 单轮 142 / 142 通过（24.28 分钟），零跳过、重试、错误与 HMR；
+  653 个源码/测试/配置/脚本/资源的内容及修改信息前后完全一致。E2E 入口已统一
+  在 Playwright 前生成生产 Web 构建，生产 SW 迁移用例不再依赖旧 dist；两个
+  原 404 与未运行范围的定向 11 项先通过，再执行上述完整单轮。
+- 本轮配额用例使用认证的逻辑占用清单并验证真实小文件加密/读回；未以此声称
+  200 MiB 完整分块或峰值内存已验。真实 Web、Linux 系统钥匙、Android 保数据
+  升级及大文件测量立即由 Task 5 继续。其复选框和 MASTER_PLAN 的保险库债仍
+  不核销。接线结果见[整组门禁记录](../research/2026-11-25-vault-integration-acceptance.md)。

@@ -1,6 +1,6 @@
 # 元聊 YuanChat — 开发与打包指南
 
-> **最后更新**：2026-11-06（同步下载/设置与 Android 键盘修订；本轮本地检查与截图收尾完成，未发版）
+> **最后更新**：2026-11-25（补本地保险库开发入口；整组门禁和真实升级验收仍在进行，未发版）
 >
 > ⚠️ **文档维护规则**：任何 `package.json` scripts、Tauri 配置、环境变量、workflow 的变更，**必须同步更新本文档**。此规则对所有会话生效。
 
@@ -29,6 +29,17 @@ yuanchat/
 ```
 
 所有命令在**项目根目录**执行，使用 `pnpm --filter` 指定目标应用。
+
+### 本地保险库开发入口
+
+当前功能分支在登录后先检查本地来源。Web 首次通过正式页面设置独立本地密码，后续
+重载需解锁；原生通过系统钥匙保护，没有 Web 密码降级。Mock 开发也运行相同门禁，
+不能通过注入登录态直接跳过设置或解锁。测试夹具固定测试密码只用于专用测试账号。
+
+旧库、传输密钥、业务响应或原生待发文件出现时，页面要求确认来源归属、导入或封存，
+并先关闭旧版本写者。认证完成后再开放聊天；密码或系统钥匙丢失不自动删库重建。
+真实验收使用 `pnpm dev:web`、`pnpm dev:desktop` 或 `pnpm dev:android`，不启用 MSW。
+本地设置和 UI 回归与真实后端、系统服务及保数据升级记录分别验收。
 
 ## 前置条件
 
@@ -846,7 +857,11 @@ CI 会把覆盖率报告上传为 artifact（`backend-coverage`：`server/covera
 ### E2E 端到端测试
 
 **框架**：Playwright（Chromium，headless）
-**环境**：测试自动启动 Vite dev server（Mock 模式，`VITE_ENABLE_MOCK=true`），使用 MSW Service Worker 拦截所有 API 调用，无需真实后端。
+**界面测试环境**：测试自动启动 Vite dev server（Mock 模式，`VITE_ENABLE_MOCK=true`），使用 MSW Service Worker 拦截 API 调用，无需真实后端。
+
+三个 E2E 入口均先执行 Web 生产构建，再运行 Playwright。生产 Service Worker 与旧缓存
+迁移用例读取本轮生成的 `dist`，不能依赖之前留下的构建产物；普通界面用例仍通过
+Playwright 启动的 MSW 开发实例运行。UI 和 debug 入口复用同一构建前置。
 
 运行 CI E2E 前先停止真实后端验收的 Web 实例，让 Playwright 新建 MSW 实例；
 不要复用同在 `:5173` 的 real 模式页面。浏览器目录授权、Tauri 窗口/托盘和 Android 安装器

@@ -1,6 +1,6 @@
 /** 原生绘制面不缩小时，固定浮层仍跟随可用视口，收起键盘后恢复。 */
 import { expect, test } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.use({ viewport: { width: 412, height: 891 } });
@@ -19,7 +19,7 @@ for (const fontOption of ["标准", "特大"]) {
     });
     await setAuth(page);
     await waitForMSW(page);
-    await page.goto("/settings");
+    await gotoAuthenticated(page, "/settings");
     await page.getByRole("button", { name: /^通用设置/ }).click();
     await page.getByRole("button", { name: fontOption, exact: true }).click();
     await page.getByRole("button", { name: "返回", exact: true }).click();

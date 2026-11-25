@@ -8,9 +8,16 @@ import { mapMessage } from "../api/chat";
 import * as contactsApi from "../api/contacts";
 import * as chatApi from "../api/chat";
 import * as usersApi from "../api/users";
+import { putConversations } from "../localdb/conversations";
+import {
+  closeStoreFixture,
+  openStoreFixture,
+  flushStoreRequests,
+} from "../vault/__tests__/storeFixtures";
 
 describe("公开资料同步", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    const ctx = await openStoreFixture([], "self");
     useAuthStore.setState({
       user: {
         id: "self",
@@ -44,8 +51,22 @@ describe("公开资料同步", () => {
         },
       ],
     });
+    await putConversations(
+      ctx,
+      useConversationStore.getState().conversations.map((dto) => ({
+        id: dto.id,
+        dto,
+        maxSeq: 0,
+        clearedBeforeSeq: 0,
+        updatedAt: 1000,
+      })),
+    );
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    await flushStoreRequests();
+    closeStoreFixture();
+    vi.restoreAllMocks();
+  });
 
   it.each(["before", "during", "after"])(
     "保存 HTTP 与本人资料推送按请求顺序合并，推送时机=%s",
@@ -120,11 +141,11 @@ describe("公开资料同步", () => {
     });
   });
 
-  it.each(["request", "accepted"])("%s 关系事件不把已更新的公开头像退回旧快照", (event) => {
+  it.each(["request", "accepted"])("%s 关系事件不把已更新的公开头像退回旧快照", async (event) => {
     useContactStore.setState({ friends: [], requests: [] });
     const current = { id: "peer", nickname: "当前昵称", avatarUrl: null };
     const snapshot = { id: "peer", nickname: "旧昵称", avatarUrl: "/old.png", shortId: 12 };
-    useContactStore.getState().applyProfile(current);
+    await useContactStore.getState().applyProfile(current);
     vi.spyOn(useConversationStore.getState(), "loadConversations").mockResolvedValue();
     if (event === "request") {
       useContactStore.getState().applyIncomingRequest({
@@ -137,7 +158,7 @@ describe("公开资料同步", () => {
       });
       expect(useContactStore.getState().requests[0].peer).toEqual({ ...snapshot, ...current });
     } else {
-      useContactStore.getState().applyAccepted("r", snapshot, "c");
+      await useContactStore.getState().applyAccepted("r", snapshot, "c");
       expect(useContactStore.getState().friends[0]).toEqual({
         ...snapshot,
         ...current,
@@ -158,9 +179,9 @@ describe("公开资料同步", () => {
           resolve = done;
         }),
       );
-      if (!pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      if (!pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       const loading = useContactStore.getState().loadRequests();
-      if (pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      if (pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       resolve([
         { id: "r", direction: "in", status: 0, message: "申请", peer, updatedAt: "2026-11-14" },
       ]);
@@ -219,6 +240,7 @@ describe("公开资料同步", () => {
         );
         loading = useContactStore.getState().loadProfile("peer");
       }
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
       useAuthStore.setState({
         sessionId: "session-b",
         accessToken: "token-b",
@@ -280,7 +302,9 @@ describe("公开资料同步", () => {
       }),
     );
     const loading = useContactStore.getState().loadFriends();
-    useContactStore.getState().applyProfile({ id: "member", nickname: "另一人", avatarUrl: null });
+    await useContactStore
+      .getState()
+      .applyProfile({ id: "member", nickname: "另一人", avatarUrl: null });
     useAuthStore.setState({ accessToken: "refreshed-token" });
     resolve([
       { id: "peer", nickname: "HTTP名", avatarUrl: null, shortId: 12, conversationId: "c" },
@@ -311,9 +335,9 @@ describe("公开资料同步", () => {
           resolve = done;
         }),
       );
-      if (!pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      if (!pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       const loading = useContactStore.getState().loadFriends();
-      if (pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      if (pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       resolve([fetched]);
       await loading;
       const expected = pushDuringRequest ? pushed : fetched;
@@ -339,9 +363,10 @@ describe("公开资料同步", () => {
           resolve = done;
         }),
       );
-      if (!pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      if (!pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       const loading = useConversationStore.getState().loadConversations();
-      if (pushDuringRequest) useContactStore.getState().applyProfile(pushed);
+      await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+      if (pushDuringRequest) await useContactStore.getState().applyProfile(pushed);
       resolve([
         {
           id: "c",
@@ -376,8 +401,10 @@ describe("公开资料同步", () => {
     expect(useAuthStore.getState().user?.nickname).toBe("新名");
   });
 
-  it("联系人与单聊投影一起改，非好友群成员也保留可用头像", () => {
-    useContactStore.getState().applyProfile({ id: "peer", nickname: "更新名", avatarUrl: null });
+  it("联系人与单聊投影一起改，非好友群成员也保留可用头像", async () => {
+    await useContactStore
+      .getState()
+      .applyProfile({ id: "peer", nickname: "更新名", avatarUrl: null });
     expect(useContactStore.getState().friends[0]).toMatchObject({
       nickname: "更新名",
       avatarUrl: null,
@@ -388,7 +415,7 @@ describe("公开资料同步", () => {
       avatarUrl: null,
       unreadCount: 3,
     });
-    useContactStore
+    await useContactStore
       .getState()
       .applyProfile({ id: "member", nickname: "群成员", avatarUrl: "/member.png" });
     expect(useContactStore.getState().profiles.member.avatarUrl).toBe("/member.png");

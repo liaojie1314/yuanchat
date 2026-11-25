@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { useContactStore } from "@yuanchat/shared";
 import { ContactDetail } from "../contacts/ContactDetail";
 import { UserProfileView } from "../contacts/UserProfileView";
 import type { Friend, PublicProfile } from "@yuanchat/shared";
+import { closeUiVault, readyUiVault } from "./vaultFixture";
 
 // fetchPublicProfile 返回固定资料，断言信息卡渲染签名 / 性别
 const PROFILE: PublicProfile = {
@@ -42,16 +43,23 @@ const FRIEND: Friend = {
 
 // jsdom 默认 locale 为 en-US，所有 t() 文案断言使用英文
 describe("ContactDetail", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await readyUiVault("contact-detail-self", "contact-detail-session");
     useContactStore.setState({ profiles: {} });
     fetchPublicProfile.mockClear();
     fetchPublicProfile.mockResolvedValue(PROFILE);
+  });
+  afterEach(() => {
+    cleanup();
+    closeUiVault();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("打开的资料页随推送更新昵称，不依赖父层换 friend 快照", async () => {
     render(<ContactDetail friend={FRIEND} onMessage={() => {}} />);
     await screen.findByText("热爱开源");
-    act(() =>
+    await act(() =>
       useContactStore
         .getState()
         .applyProfile({ id: FRIEND.id, nickname: "新好友名字", avatarUrl: null }),
@@ -61,7 +69,7 @@ describe("ContactDetail", () => {
   });
 
   it.each(["contact", "user"])("%s 资料页的新 HTTP 能替换先前的推送资料", async (view) => {
-    useContactStore
+    await useContactStore
       .getState()
       .applyProfile({ id: FRIEND.id, nickname: "旧推送", avatarUrl: "/old.png" });
     fetchPublicProfile.mockResolvedValueOnce({ ...PROFILE, nickname: "HTTP新昵称" });
@@ -95,7 +103,7 @@ describe("ContactDetail", () => {
         <UserProfileView userId={FRIEND.id} onBack={() => {}} />
       ),
     );
-    act(() =>
+    await act(() =>
       useContactStore.getState().applyProfile({ id: FRIEND.id, nickname: "新推送", avatarUrl: "" }),
     );
     await act(async () => resolve(PROFILE));

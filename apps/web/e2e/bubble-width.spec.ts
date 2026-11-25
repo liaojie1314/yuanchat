@@ -14,7 +14,7 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** 手机视口（Pixel 7 逻辑像素）：75% 上限在这个宽度下才比内容 min-content 窄 */
@@ -36,7 +36,7 @@ const MAX_DISPLAY_EDGE = { image: 280, video: 240 };
 const EPS = 0.5;
 
 async function openGroupConversation(page: Page) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   await page.getByText("产品研发群").first().click();
   // 图片气泡出现即说明消息流已渲染
   await expect(page.locator('[data-kind="image"]').first()).toBeVisible();

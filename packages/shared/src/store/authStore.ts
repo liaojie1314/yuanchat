@@ -155,10 +155,17 @@ let profileRevision = 0;
 let retirementHandler = () => {
   if (typeof window !== "undefined") window.location.reload();
 };
+const retirementListeners = new Set<() => void>();
 
 /** 注入旧承载的退出动作；默认重载主页面，原生子窗口由桌面入口关闭。 */
 export function setSessionRetirementHandler(handler: () => void): void {
   retirementHandler = handler;
+}
+
+/** 生命周期清理与宿主退出组合注册；退订不会覆盖原生子窗原有动作。 */
+export function subscribeSessionRetirement(listener: () => void): () => void {
+  retirementListeners.add(listener);
+  return () => retirementListeners.delete(listener);
 }
 
 /** 退出动作完成前，已退役上下文不能继续发请求或建立另一登录。 */
@@ -193,6 +200,13 @@ function ownsSession(expectedSessionId: string | null): boolean {
       // 先阻断所有后续动作再退出；不能 clearSession，否则会覆盖新凭据并删除同账号本地库。
       retired = true;
       chatSocket.disconnect();
+      for (const listener of retirementListeners) {
+        try {
+          listener();
+        } catch {
+          // 清理观察者失败不能重新启用旧凭据或阻止宿主退出。
+        }
+      }
       retirementHandler();
       return false;
     }

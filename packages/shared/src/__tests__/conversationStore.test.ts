@@ -1,8 +1,38 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { useConversationStore } from "../store/conversationStore";
+import { useAuthStore } from "../store/authStore";
+import { putConversations } from "../localdb/conversations";
+import type { VaultContext } from "../vault/types";
+import { closeStoreFixture, openStoreFixture } from "../vault/__tests__/storeFixtures";
+
+let ctx: VaultContext;
+beforeEach(async () => {
+  ctx = await openStoreFixture([], "conversation-self");
+  useAuthStore.setState({
+    user: { id: ctx.userId, nickname: "Test" },
+    sessionId: ctx.sessionId,
+    accessToken: "conversation-token",
+    isAuthenticated: true,
+  });
+});
+afterEach(closeStoreFixture);
+
+/** 将业务断言使用的会话先写入真实受保护记录。 */
+async function seedConversations() {
+  await putConversations(
+    ctx,
+    useConversationStore.getState().conversations.map((dto) => ({
+      id: dto.id,
+      dto,
+      maxSeq: dto.lastSeq ?? 0,
+      clearedBeforeSeq: 0,
+      updatedAt: 1000,
+    })),
+  );
+}
 
 describe("conversationStore", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     // 重置到初始状态（含 DEMO 数据）
     useConversationStore.setState({
       activeId: null,
@@ -28,6 +58,7 @@ describe("conversationStore", () => {
         },
       ],
     });
+    await seedConversations();
   });
 
   describe("initial state", () => {
@@ -56,7 +87,7 @@ describe("conversationStore", () => {
   });
 
   describe("addConversation", () => {
-    it("adds a new conversation at the top of the list", () => {
+    it("adds a new conversation at the top of the list", async () => {
       const newConv = {
         id: "new",
         type: "private" as const,
@@ -66,7 +97,7 @@ describe("conversationStore", () => {
         unreadCount: 1,
         isMuted: false,
       };
-      useConversationStore.getState().addConversation(newConv);
+      await useConversationStore.getState().addConversation(newConv);
       const state = useConversationStore.getState();
       expect(state.conversations[0].id).toBe("new");
       expect(state.conversations.length).toBe(3);
@@ -74,8 +105,8 @@ describe("conversationStore", () => {
   });
 
   describe("updateConversation", () => {
-    it("updates partial fields of a conversation", () => {
-      useConversationStore.getState().updateConversation("1", {
+    it("updates partial fields of a conversation", async () => {
+      await useConversationStore.getState().updateConversation("1", {
         lastMessage: "已更新",
         unreadCount: 0,
       });
@@ -86,31 +117,31 @@ describe("conversationStore", () => {
       expect(conv?.name).toBe("张三");
     });
 
-    it("does nothing for non-existent id", () => {
+    it("does nothing for non-existent id", async () => {
       const before = useConversationStore.getState().conversations.length;
-      useConversationStore.getState().updateConversation("nonexistent", { name: "x" });
+      await useConversationStore.getState().updateConversation("nonexistent", { name: "x" });
       expect(useConversationStore.getState().conversations.length).toBe(before);
     });
   });
 
   describe("incrementUnread", () => {
-    it("increments unread count by 1", () => {
-      useConversationStore.getState().incrementUnread("1");
+    it("increments unread count by 1", async () => {
+      await useConversationStore.getState().incrementUnread("1");
       const conv = useConversationStore.getState().conversations.find((c) => c.id === "1");
       expect(conv?.unreadCount).toBe(4); // was 3
     });
   });
 
   describe("clearUnread", () => {
-    it("sets unread count to 0", () => {
-      useConversationStore.getState().clearUnread("1");
+    it("sets unread count to 0", async () => {
+      await useConversationStore.getState().clearUnread("1");
       const conv = useConversationStore.getState().conversations.find((c) => c.id === "1");
       expect(conv?.unreadCount).toBe(0);
     });
   });
 
   describe("removeConversation", () => {
-    it("移除会话并清空 activeId", () => {
+    it("移除会话并清空 activeId", async () => {
       useConversationStore.setState({
         conversations: [
           { id: "g1", type: "group", name: "群", unreadCount: 0, isMuted: false },
@@ -118,17 +149,19 @@ describe("conversationStore", () => {
         ],
         activeId: "g1",
       });
-      useConversationStore.getState().removeConversation("g1");
+      await seedConversations();
+      await useConversationStore.getState().removeConversation("g1");
       expect(useConversationStore.getState().conversations.map((c) => c.id)).toEqual(["c2"]);
       expect(useConversationStore.getState().activeId).toBeNull();
     });
 
-    it("非活跃会话不影响 activeId", () => {
+    it("非活跃会话不影响 activeId", async () => {
       useConversationStore.setState({
         conversations: [{ id: "g1", type: "group", name: "群", unreadCount: 0, isMuted: false }],
         activeId: "other",
       });
-      useConversationStore.getState().removeConversation("g1");
+      await seedConversations();
+      await useConversationStore.getState().removeConversation("g1");
       expect(useConversationStore.getState().activeId).toBe("other");
     });
   });
@@ -186,20 +219,21 @@ describe("applyRoleChanged", () => {
 });
 
 describe("mentionUnread", () => {
-  it("markMentioned 只对目标会话设 mentionUnread=true", () => {
+  it("markMentioned 只对目标会话设 mentionUnread=true", async () => {
     useConversationStore.setState({
       conversations: [
         { id: "a", type: "group", name: "x", unreadCount: 0, isMuted: false },
         { id: "b", type: "group", name: "y", unreadCount: 0, isMuted: false },
       ],
     });
-    useConversationStore.getState().markMentioned("a");
+    await seedConversations();
+    await useConversationStore.getState().markMentioned("a");
     const convs = useConversationStore.getState().conversations;
     expect(convs.find((c) => c.id === "a")!.mentionUnread).toBe(true);
     expect(convs.find((c) => c.id === "b")!.mentionUnread).toBeFalsy();
   });
 
-  it("clearUnread 顺带清 mentionUnread", () => {
+  it("clearUnread 顺带清 mentionUnread", async () => {
     useConversationStore.setState({
       conversations: [
         {
@@ -214,7 +248,8 @@ describe("mentionUnread", () => {
         },
       ],
     });
-    useConversationStore.getState().clearUnread("a");
+    await seedConversations();
+    await useConversationStore.getState().clearUnread("a");
     const conv = useConversationStore.getState().conversations[0];
     expect(conv.unreadCount).toBe(0);
     expect(conv.mentionUnread).toBe(false);

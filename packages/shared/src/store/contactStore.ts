@@ -30,6 +30,7 @@ import type { ContactUser, Friend, FriendRequestItem } from "../api/contacts";
 import { fetchPublicProfile, type PublicProfile } from "../api/users";
 import { useAuthStore } from "./authStore";
 import { useConversationStore } from "./conversationStore";
+import { assertVaultCurrent, currentVault } from "../vault/runtime";
 
 // ========================================
 // 字母分组
@@ -48,6 +49,7 @@ export function indexLetterOf(name: string): string {
   return "#";
 }
 
+/** 通讯录按昵称索引字母分组后的好友列表。 */
 export interface FriendGroup {
   letter: string;
   friends: Friend[];
@@ -92,9 +94,12 @@ interface ContactState {
   /** 非好友群成员也可收到公开资料；登出时一起清空。 */
   profiles: Record<string, AvatarProfile>;
   /** 资料推送同步已有联系人及单聊投影，不把群成员变成好友。 */
-  applyProfile: (profile: AvatarProfile) => void;
+  applyProfile: (profile: AvatarProfile) => Promise<void>;
   /** 合并 HTTP 公开资料，只替换请求发起后未被更新的用户。 */
-  mergeProfiles: (profiles: AvatarProfile[], before: Record<string, AvatarProfile>) => void;
+  mergeProfiles: (
+    profiles: AvatarProfile[],
+    before: Record<string, AvatarProfile>,
+  ) => Promise<void>;
   /** 复用公开资料请求，同步当前头像投影并拒绝旧登录会话的迟到响应。 */
   loadProfile: (userId: string) => Promise<PublicProfile>;
   requests: FriendRequestItem[];
@@ -116,12 +121,12 @@ interface ContactState {
   /** WS contact.request：收到新申请（插入/更新 + 角标随 pendingInCount 派生） */
   applyIncomingRequest: (item: FriendRequestItem) => void;
   /** WS contact.accepted：我发出的申请被同意（好友列表加人 + 出向申请翻状态） */
-  applyAccepted: (requestId: string, friend: ContactUser, conversationId: string) => void;
+  applyAccepted: (requestId: string, friend: ContactUser, conversationId: string) => Promise<void>;
   /**
    * 本地移除好友 + 关联单聊会话（幂等）。
    * WS friend.removed 帧与 deleteFriend 成功后共用。
    */
-  removeFriend: (friendId: string) => void;
+  removeFriend: (friendId: string) => Promise<void>;
   /** 删除好友：REST 调用成功后本地清理（对方端由 WS 帧驱动） */
   deleteFriend: (friendId: string) => Promise<void>;
 }
@@ -135,7 +140,8 @@ export const useContactStore = create<ContactState>()((set, get) => ({
 
   applyProfile: (profile) => get().mergeProfiles([profile], get().profiles),
 
-  mergeProfiles: (profiles, before) => {
+  mergeProfiles: async (profiles, before) => {
+    const ctx = currentVault();
     const current = get().profiles;
     const updates: Record<string, AvatarProfile> = {};
     for (const profile of profiles) {
@@ -160,10 +166,11 @@ export const useContactStore = create<ContactState>()((set, get) => ({
     for (const c of conversations.conversations) {
       const profile = c.peerId ? updates[c.peerId] : undefined;
       if (c.type === "private" && profile) {
-        conversations.updateConversation(c.id, {
+        await conversations.updateConversation(c.id, {
           name: profile.nickname,
           avatarUrl: profile.avatarUrl,
         });
+        assertVaultCurrent(ctx);
       }
     }
   },
@@ -175,7 +182,9 @@ export const useContactStore = create<ContactState>()((set, get) => ({
     const profile = await fetchPublicProfile(userId);
     if (!useAuthStore.getState().isCurrentSession(sessionId))
       throw new DOMException("", "AbortError");
-    get().mergeProfiles([profile], before);
+    await get().mergeProfiles([profile], before);
+    if (!useAuthStore.getState().isCurrentSession(sessionId))
+      throw new DOMException("", "AbortError");
     const current = get().profiles[userId];
     // 本人资料读取也可修复漏掉的推送，但不覆盖请求途中已保存或收到的新本人资料。
     if (useAuthStore.getState().user === auth.user) useAuthStore.getState().applyProfile(current);
@@ -192,7 +201,8 @@ export const useContactStore = create<ContactState>()((set, get) => ({
     try {
       const friends = await fetchFriends();
       if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
-      get().mergeProfiles(friends, before);
+      await get().mergeProfiles(friends, before);
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
       set({ friends: friends.map((f) => ({ ...f, ...get().profiles[f.id] })), loading: false });
     } catch {
       if (useAuthStore.getState().isCurrentSession(sessionId)) set({ loading: false });
@@ -206,10 +216,11 @@ export const useContactStore = create<ContactState>()((set, get) => ({
     try {
       const requests = await listFriendRequests();
       if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
-      get().mergeProfiles(
+      await get().mergeProfiles(
         requests.map((r) => r.peer),
         before,
       );
+      if (!useAuthStore.getState().isCurrentSession(sessionId)) return;
       set({
         requests: requests.map((r) => ({
           ...r,
@@ -254,7 +265,7 @@ export const useContactStore = create<ContactState>()((set, get) => ({
       };
     }),
 
-  applyAccepted: (requestId, friend, conversationId) => {
+  applyAccepted: async (requestId, friend, conversationId) => {
     set((s) => {
       const requests = s.requests.map((r) =>
         r.id === requestId ? { ...r, status: 1 as const } : r,
@@ -266,21 +277,21 @@ export const useContactStore = create<ContactState>()((set, get) => ({
       return { requests, friends };
     });
     // 新会话（含打招呼消息）进入会话列表
-    void useConversationStore.getState().loadConversations();
+    await useConversationStore.getState().loadConversations();
   },
 
-  removeFriend: (friendId) => {
+  removeFriend: async (friendId) => {
     const target = get().friends.find((f) => f.id === friendId);
     if (!target) return;
     set((s) => ({ friends: s.friends.filter((f) => f.id !== friendId) }));
     // 关联单聊会话同步移出列表（历史消息服务端保留，重新加好友可恢复）
     if (target.conversationId) {
-      useConversationStore.getState().removeConversation(target.conversationId);
+      await useConversationStore.getState().removeConversation(target.conversationId);
     }
   },
 
   deleteFriend: async (friendId) => {
     await deleteFriendApi(friendId);
-    get().removeFriend(friendId);
+    await get().removeFriend(friendId);
   },
 }));

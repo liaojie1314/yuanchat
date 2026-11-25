@@ -7,10 +7,12 @@ import {
   useContactStore,
   useConversationStore,
   useMessageStore,
+  useVaultStore,
 } from "@yuanchat/shared";
 import i18n from "@yuanchat/design-system/i18n";
 import { server } from "@yuanchat/shared/mocks/server";
 import App from "../App";
+import { closeUiVault, readyUiVault } from "../../../../packages/ui/src/__tests__/vaultFixture";
 
 vi.mock("../../../../packages/shared/src/config/serverEndpoint", async (original) => ({
   ...(await original<typeof import("../../../../packages/shared/src/config/serverEndpoint")>()),
@@ -31,7 +33,9 @@ vi.mock("@yuanchat/shared", async (original) => ({
 
 beforeAll(() => server.listen({ onUnhandledRequest: "bypass" }));
 afterAll(() => server.close());
-beforeEach(() => {
+beforeEach(async () => {
+  const context = await readyUiVault("self", "search-route-session");
+  useVaultStore.setState({ snapshot: { phase: "ready", context } });
   window.innerWidth = 400;
   useAuthStore.setState({ isAuthenticated: true, user: { id: "self", nickname: "Me" } });
   useConversationStore.setState({ activeId: null, conversations: [] });
@@ -39,8 +43,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  closeUiVault();
   server.resetHandlers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 function Probe() {
   const location = useLocation();

@@ -14,7 +14,7 @@
  *   语义不同，勿混用；两者都只能 `new Date(s).getTime()` 后比较，
  *   PATCH 直出 UTC 而历史端点带 +08:00 偏移，字符串比较必错。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,14 @@ import { useMomentsStore } from "../store/momentsStore";
 import { useContactStore } from "../store/contactStore";
 import type { ChatMessage } from "../store/messageStore";
 import type { ServerFrames } from "../ws/chatSocket";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import { currentVault } from "../vault/runtime";
+import { persistMessages } from "../store/messageLocalSync";
+
+beforeEach(async () => {
+  await openStoreFixture([]);
+});
+afterEach(() => closeStoreFixture());
 
 const GOLDEN_PATH = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -135,7 +143,7 @@ describe("server-frames golden 契约", () => {
       expect(Number.isFinite(new Date(String(raw.edited_at)).getTime())).toBe(true);
     });
 
-    it("喂进 applyEdited 后正文被替换、edited 置位、editCount 同步", () => {
+    it("喂进 applyEdited 后正文被替换、edited 置位、editCount 同步", async () => {
       // 逐字段搬进前端类型：契约或类型任一侧改名，这段就编译不过 / 断言变 undefined
       const p: ServerFrames["message.edited"] = {
         message_id: raw.message_id as string,
@@ -146,8 +154,15 @@ describe("server-frames golden 契约", () => {
         edit_count: raw.edit_count as number,
       };
       seed(p.conversation_id, { id: p.message_id, text: "编辑前", seq: p.seq });
+      await persistMessages(
+        currentVault(),
+        p.conversation_id,
+        useMessageStore.getState().messagesByConv[p.conversation_id],
+      );
 
-      useMessageStore.getState().applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
+      await useMessageStore
+        .getState()
+        .applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
 
       const m = useMessageStore.getState().messagesByConv[p.conversation_id][0];
       expect(m.text).toBe(p.text);
@@ -174,7 +189,7 @@ describe("server-frames golden 契约", () => {
       expect(typeof raw.operator_nickname).toBe("string");
     });
 
-    it("喂进 applyRecall 后 recalled 置位、正文清空并留底供重新编辑", () => {
+    it("喂进 applyRecall 后 recalled 置位、正文清空并留底供重新编辑", async () => {
       const p: ServerFrames["message.recalled"] = {
         message_id: raw.message_id as string,
         conversation_id: raw.conversation_id as string,
@@ -184,7 +199,9 @@ describe("server-frames golden 契约", () => {
       };
       seed(p.conversation_id, { id: p.message_id, text: "撤回前", seq: p.seq });
 
-      useMessageStore.getState().applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
+      await useMessageStore
+        .getState()
+        .applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
 
       const m = useMessageStore.getState().messagesByConv[p.conversation_id][0];
       expect(m.recalled).toBe(true);

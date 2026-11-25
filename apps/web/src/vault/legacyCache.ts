@@ -26,6 +26,13 @@ export async function checkVaultWebClients(): Promise<void> {
   const controller = navigator.serviceWorker.controller;
   if (!controller || registration.active !== controller || typeof MessageChannel === "undefined")
     throw new VaultError("busy");
+  // MSW 控制器只拦截测试网络，没有生产版本协议；迁移仍要求明确关闭旧写者并认证源快照。
+  if (
+    import.meta.env.DEV &&
+    import.meta.env.VITE_ENABLE_MOCK === "true" &&
+    new URL(controller.scriptURL).pathname.endsWith("/mockServiceWorker.js")
+  )
+    return;
   const uninstall = installVaultClientHandshake();
   try {
     await new Promise<void>((resolve, reject) => {
