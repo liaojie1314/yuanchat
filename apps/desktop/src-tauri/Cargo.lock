@@ -6729,9 +6729,11 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "fs2",
+ "gdkx11",
  "gstreamer",
  "gstreamer-sdp",
  "gstreamer-webrtc",
+ "gtk",
  "keyring",
  "libc",
  "log",

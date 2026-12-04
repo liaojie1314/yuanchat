@@ -19,6 +19,7 @@ import {
 } from "@yuanchat/shared";
 import { setSearchWindowLauncher } from "@yuanchat/ui";
 import type { PaletteNavigateMeta } from "@yuanchat/ui";
+import type { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { windowSizing } from "../window/windowSizing";
 import {
   closeVaultWindow,
@@ -123,6 +124,29 @@ export function searchWindowConfig(
   };
 }
 
+/** 已隐藏或最小化时，窗口管理器可以忽略单独的聚焦请求。 */
+async function presentSearchWindow(win: WebviewWindow, nonce: string, family: string) {
+  const current = () => isVaultWindowTicketCurrent("search", nonce);
+  if (family === "linux") {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!current()) return;
+      await invoke("present_search_window");
+      return;
+    } catch (error) {
+      console.warn("[search] 原生窗口激活失败", error);
+    }
+  }
+  for (const method of ["show", "unminimize", "setFocus"] as const) {
+    if (!current()) return;
+    try {
+      await win[method]();
+    } catch (error) {
+      console.warn(`[search] 恢复搜索窗口失败：${method}`, error);
+    }
+  }
+}
+
 /**
  * 开（或聚焦）搜索窗口。
  *
@@ -134,17 +158,18 @@ async function openSearchWindow(conversationId: string | undefined, nonce: strin
   if (!isVaultWindowTicketCurrent("search", nonce)) return;
   const existing = await WebviewWindow.getByLabel(SEARCH_WINDOW_LABEL);
   if (!isVaultWindowTicketCurrent("search", nonce)) return;
+  const { platform } = await import("@tauri-apps/plugin-os");
+  const family = platform();
   if (existing) {
     const { emitTo } = await import("@tauri-apps/api/event");
+    if (!isVaultWindowTicketCurrent("search", nonce)) return;
     await emitTo(SEARCH_WINDOW_LABEL, SEARCH_SCOPE_EVENT, {
       conversationId: conversationId ?? null,
       windowNonce: nonce,
     });
-    if (isVaultWindowTicketCurrent("search", nonce)) await existing.setFocus();
+    await presentSearchWindow(existing, nonce, family);
     return;
   }
-  const { platform } = await import("@tauri-apps/plugin-os");
-  const family = platform();
   const monitor =
     family === "windows"
       ? await (await import("@tauri-apps/api/window")).currentMonitor().catch(() => null)
@@ -160,10 +185,13 @@ async function openSearchWindow(conversationId: string | undefined, nonce: strin
     void win.once("tauri://created", () => resolve());
     void win.once("tauri://error", (event) => reject(event.payload));
   });
-  if (!isVaultWindowTicketCurrent("search", nonce))
+  if (!isVaultWindowTicketCurrent("search", nonce)) {
     void closeVaultWindow("search", nonce).catch((error) =>
       console.error("[search] 迟到窗口关闭失败:", error),
     );
+    return;
+  }
+  await presentSearchWindow(win, nonce, family);
 }
 
 /**

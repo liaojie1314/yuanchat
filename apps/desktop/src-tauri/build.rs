@@ -2,6 +2,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "open_external",
+            "present_search_window",
             "open_local_file",
             "install_apk",
             "get_download_directory",

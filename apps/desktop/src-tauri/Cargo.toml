@@ -78,6 +78,8 @@ tauri-plugin-http = { version = "=2.7.0", default-features = false, features = [
 [target."cfg(target_os = \"linux\")".dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 webkit2gtk = { version = "2", features = ["v2_40"] }
+gtk = "0.18"
+gdkx11 = "0.18"
 # 通话媒体面所需。**只有 call_helper 那个独立进程会用到它们**：
 # webrtcbin 会拽进 libnice → libgupnp-igd → libsoup-2.4，而 WebKitGTK 用的是
 # libsoup-3.0，二者同进程必 abort（详见 src/native_rtc.rs 文件头）。

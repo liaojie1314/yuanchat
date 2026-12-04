@@ -59,6 +59,27 @@ fn allow_media(window: &tauri::WebviewWindow) {
     }
 }
 
+/// 用触发搜索的原生输入时间显示并激活搜索窗，避免 GNOME 拒绝过旧的聚焦请求。
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn present_search_window(app: tauri::AppHandle) -> Result<(), String> {
+    use gtk::prelude::*;
+    use tauri::Manager;
+
+    let window = app
+        .get_webview_window("search")
+        .ok_or("搜索窗口已关闭")?
+        .gtk_window()
+        .map_err(|error| error.to_string())?;
+    // Tao 在最小化时跳过聚焦，GTK 的 present 将恢复和聚焦合为一次请求。
+    let timestamp = window
+        .display()
+        .downcast::<gdkx11::X11Display>()
+        .map_or_else(|_| gtk::current_event_time(), |display| display.user_time());
+    window.present_with_time(timestamp);
+    Ok(())
+}
+
 /// 用系统默认应用打开外部 http(s) URL（前端点「下载文件」时交给浏览器/下载管理器）。
 ///
 /// 为什么不直接用 `@tauri-apps/plugin-shell` 的 JS `open`：那条命令
@@ -120,6 +141,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         open_external,
+        present_search_window,
         local_vault::local_vault_create,
         local_vault::local_vault_unlock,
         local_vault::local_vault_file_create,
