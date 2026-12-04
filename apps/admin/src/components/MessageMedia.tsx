@@ -1,172 +1,256 @@
-/**
- * 消息媒体预览组件 — 管理端专用
- *
- * @description
- * 非文本消息（图片 / 语音 / 文件 / 贴纸）在审核页的预览：
- * - 据消息 content JSONB 提取对象 key，经 /admin/messages/:id/media
- *   换取短期预签名 URL（管理端专用读通道，不依赖举报人上下文）
- * - 图片 / 贴纸渲染 <img>（固定宽高占位防 CLS，加载中显示骨架）
- * - 语音渲染 <audio controls>
- * - 文件显示下载按钮（打开预签名 URL）
- *
- * @param message - 管理端消息条目（content 为 JSONB 原文）
- */
+/** 管理端审核媒体，只通过当前消息 ID 换取预签名地址。 */
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Download } from "lucide-react";
-import { getMessageMedia, type AdminMessage } from "../api";
+import { Download, ImageIcon, Play, RotateCw } from "lucide-react";
+import { getMessageMedia, type AdminMessage, type MessageMedia } from "../api";
 
-/** 图片缩略固定展示盒（不放大原图，缺尺寸时兜底），宽高写死防 CLS */
-const THUMB_BOX = { width: 160, height: 120 };
-/** 贴纸固定展示盒 */
-const STICKER_BOX = { width: 96, height: 96 };
+type MediaKind = "image" | "audio" | "video";
 
-/** content JSONB 解析出的媒体字段（四类消息共用的子集） */
-interface ParsedMedia {
-  key: string;
-  name: string;
-  width: number;
-  height: number;
-  duration: number;
-}
+const THUMB_SIZE = 48;
+const SKELETON = "pointer-events-none absolute inset-0 animate-pulse bg-surface-container-high";
+const OPEN_LABEL = {
+  image: "chat.image.open",
+  audio: "chat.message.voice",
+  video: "media.videoPlay",
+} as const;
 
-/**
- * 解析消息 content JSONB 为媒体字段；解析失败或无 key 返回 null。
- * 文本 / 系统消息天然无 key，直接归入 null 由调用方回退文本渲染。
- */
-function parseMedia(raw: string): ParsedMedia | null {
-  try {
-    const p = JSON.parse(raw) as Partial<ParsedMedia>;
-    if (!p.key) return null;
-    return {
-      key: p.key,
-      name: p.name ?? "",
-      width: p.width ?? 0,
-      height: p.height ?? 0,
-      duration: p.duration ?? 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** 骨架占位盒（固定宽高，列表滚动时零布局抖动） */
-function MediaSkeleton({ w, h }: { w: number; h: number }) {
-  return (
-    <div
-      style={{ width: w, height: h }}
-      className="animate-pulse rounded bg-surface-container-high"
-    />
-  );
-}
-
-/** 图片 / 贴纸缩略：换取预签名 URL 后渲染，加载失败可点击重试 */
-function ImagePreview({
-  messageId,
-  box,
-}: {
-  messageId: string;
-  box: { width: number; height: number };
-}) {
-  const { t } = useTranslation();
-  const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
-  const [url, setUrl] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
-
+/** 重试时清除旧签名，换行或离页后舍弃迟到结果。 */
+function useSignedMedia(messageId?: string) {
+  const [media, setMedia] = useState<MessageMedia | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let alive = true;
-    setState("loading");
+    if (!messageId) return;
+    let active = true;
+    setMedia(null);
+    setFailed(false);
     getMessageMedia(messageId)
-      .then((m) => {
-        if (alive) setUrl(m.url);
+      .then((result) => {
+        if (!active) return;
+        if (result?.url) setMedia(result);
+        else setFailed(true);
       })
       .catch(() => {
-        if (alive) setState("error");
+        if (active) setFailed(true);
       });
     return () => {
-      alive = false;
+      active = false;
     };
-  }, [messageId, tick]);
+  }, [messageId, attempt]);
+  return { media, failed, retry: () => setAttempt((current) => current + 1) };
+}
 
-  if (state === "error") {
-    return (
-      <button
-        onClick={() => setTick((n) => n + 1)}
-        style={{ width: box.width, height: box.height }}
-        className="flex items-center justify-center rounded bg-surface-container-high text-label-md text-on-surface-variant hover:bg-surface-container-highest"
-      >
-        {t("admin.messages.mediaFailed")}
-      </button>
-    );
-  }
+/** 退出审核预览时立即停止播放并释放媒体请求。 */
+function releaseOnDetach(element: HTMLMediaElement | null) {
+  if (!element) return;
+  return () => {
+    element.pause();
+    element.removeAttribute("src");
+    element.load();
+  };
+}
+
+/** 大图和播放窗每次打开都基于当前权限重新签名。 */
+function MediaDialog({
+  messageId,
+  kind,
+  onClose,
+}: {
+  messageId: string;
+  kind: MediaKind;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { media, failed, retry } = useSignedMedia(messageId);
+  const [loaded, setLoaded] = useState(false);
+  const [decodeFailed, setDecodeFailed] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  const error = failed || decodeFailed;
+  const loading = !error && !loaded;
+  const onLoad = () => setLoaded(true);
+  const onError = () => setDecodeFailed(true);
 
   return (
-    <div
-      style={{ width: box.width, height: box.height }}
-      className="overflow-hidden rounded bg-surface-container-high"
+    <dialog
+      ref={dialog}
+      aria-label={t(OPEN_LABEL[kind])}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      className="m-auto w-[90vw] max-w-[720px] rounded-lg bg-surface p-4 text-on-surface shadow-xl backdrop:bg-black/60"
     >
-      {state === "loading" || !url ? (
-        <MediaSkeleton w={box.width} h={box.height} />
-      ) : (
-        <img
-          src={url}
-          alt=""
-          onLoad={() => setState("loaded")}
-          onError={() => setState("error")}
-          className="h-full w-full object-cover"
-        />
-      )}
-    </div>
+      <div className="mb-3 flex justify-end">
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded border border-outline-variant px-3 py-1.5 hover:bg-surface-container"
+        >
+          {t("common.close")}
+        </button>
+      </div>
+      <div
+        aria-busy={loading || undefined}
+        className={`relative grid place-items-center overflow-hidden rounded bg-surface-container-low ${kind === "audio" ? "h-[64px]" : "h-[70vh] max-h-[540px]"}`}
+      >
+        {loading && <span aria-hidden="true" className={SKELETON} />}
+        {error ? (
+          <button
+            type="button"
+            className="rounded px-3 py-2 text-error hover:bg-surface-container"
+            onClick={() => {
+              setLoaded(false);
+              setDecodeFailed(false);
+              retry();
+            }}
+          >
+            {t("admin.messages.mediaFailed")}
+          </button>
+        ) : (
+          media &&
+          (kind === "image" ? (
+            <img
+              src={media.url}
+              alt={t("chat.image.alt")}
+              onLoad={onLoad}
+              onError={onError}
+              className="absolute inset-0 h-full w-full object-contain"
+            />
+          ) : kind === "video" ? (
+            <video
+              ref={releaseOnDetach}
+              src={media.url}
+              controls
+              playsInline
+              onLoadedMetadata={onLoad}
+              onError={onError}
+              className="absolute inset-0 h-full w-full"
+            />
+          ) : (
+            <audio
+              ref={releaseOnDetach}
+              src={media.url}
+              controls
+              onLoadedMetadata={onLoad}
+              onError={onError}
+              className="w-full max-w-[320px]"
+            />
+          ))
+        )}
+      </div>
+    </dialog>
   );
 }
 
-/** 语音预览：换取预签名 URL 后渲染原生播放控件 */
-function VoicePreview({ messageId }: { messageId: string }) {
+/** 固定尺寸缩略图在签名后立即挂载，直到解码完成才移除骨架。 */
+function MediaThumbnail({ messageId, kind }: { messageId: string; kind: MediaKind }) {
   const { t } = useTranslation();
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const requested = useRef(false);
-
-  useEffect(() => {
-    if (requested.current) return;
-    requested.current = true;
-    getMessageMedia(messageId)
-      .then((m) => setUrl(m.url))
-      .catch(() => setFailed(true));
-  }, [messageId]);
-
-  if (failed) {
-    return <span className="text-label-md text-error">{t("admin.messages.mediaFailed")}</span>;
-  }
-  if (!url) {
-    return <MediaSkeleton w={200} h={40} />;
-  }
-  return <audio controls src={url} className="h-10 max-w-[240px]" />;
+  const { media, failed, retry } = useSignedMedia(kind === "audio" ? undefined : messageId);
+  const [decoded, setDecoded] = useState<"loading" | "loaded" | "failed">("loading");
+  const [open, setOpen] = useState(false);
+  const src = kind === "video" ? media?.thumb_url : media?.url;
+  const error = failed || (kind === "image" && decoded === "failed");
+  const loading = kind !== "audio" && !error && (!media || (!!src && decoded === "loading"));
+  const label = t(error ? "common.retry" : OPEN_LABEL[kind]);
+  const Icon = error ? RotateCw : kind === "image" ? ImageIcon : Play;
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        aria-busy={loading || undefined}
+        title={error ? t("admin.messages.mediaFailed") : label}
+        disabled={kind === "image" && loading}
+        onClick={() => {
+          if (error) {
+            setDecoded("loading");
+            retry();
+          } else setOpen(true);
+        }}
+        className="relative grid size-[48px] place-items-center overflow-hidden rounded bg-surface-container-high text-on-surface-variant hover:bg-surface-container-highest"
+      >
+        {src && decoded !== "failed" && (
+          <img
+            src={src}
+            width={THUMB_SIZE}
+            height={THUMB_SIZE}
+            alt=""
+            onLoad={() => setDecoded("loaded")}
+            onError={() => setDecoded("failed")}
+            className="absolute inset-0 object-cover"
+          />
+        )}
+        {loading && <span aria-hidden="true" className={SKELETON} />}
+        {(kind !== "image" || error) && (
+          <span aria-hidden="true" className="relative rounded-full bg-surface-container-high p-1">
+            <Icon size={17} />
+          </span>
+        )}
+      </button>
+      {open && <MediaDialog messageId={messageId} kind={kind} onClose={() => setOpen(false)} />}
+    </>
+  );
 }
 
-/** 文件预览：显示原始文件名 + 下载按钮（点击时换取新预签名 URL） */
+/** 文件下载在点击时预留窗口，并在签名失败时释放窗口。 */
 function FilePreview({ messageId, fileName }: { messageId: string; fileName: string }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const pending = useRef<Window | null>(null);
+
+  useEffect(
+    () => () => {
+      pending.current?.close();
+      pending.current = null;
+    },
+    [],
+  );
 
   const download = async () => {
+    if (pending.current) return;
+    const tab = window.open("", "_blank");
+    if (!tab) {
+      setFailed(true);
+      return;
+    }
+    tab.opener = null;
+    pending.current = tab;
     setBusy(true);
+    setFailed(false);
     try {
-      const m = await getMessageMedia(messageId);
-      window.open(m.url, "_blank", "noopener");
+      const media = await getMessageMedia(messageId);
+      if (pending.current === tab) tab.location.replace(media.url);
     } catch {
-      // 签名失败静默结束：按钮回到可点状态，审核员可重试
+      if (pending.current === tab) {
+        tab.close();
+        setFailed(true);
+      }
     } finally {
-      setBusy(false);
+      if (pending.current === tab) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   };
 
   return (
     <div className="flex items-center gap-2">
-      <span className="max-w-[180px] truncate text-label-md text-on-surface-variant">
+      <span
+        className="max-w-[180px] truncate text-label-md text-on-surface-variant"
+        title={fileName}
+      >
         {fileName || "—"}
       </span>
       <button
+        type="button"
         onClick={() => void download()}
         disabled={busy}
         className="inline-flex items-center gap-1 rounded border border-outline-variant px-2 py-1 text-label-md text-primary hover:bg-surface-container-low disabled:opacity-50"
@@ -174,55 +258,59 @@ function FilePreview({ messageId, fileName }: { messageId: string; fileName: str
         <Download size={14} />
         {t("admin.messages.fileDownload")}
       </button>
+      {failed && (
+        <span role="alert" className="text-label-md text-error">
+          {t("common.opFailed")}
+        </span>
+      )}
     </div>
   );
 }
 
-/**
- * 消息内容渲染入口：按消息类型分发到媒体预览或文本渲染。
- * 媒体类型（image/file/voice/sticker）走预签名通道，其余回退文本展示。
- */
-export function MessageMediaCell({ message }: { message: AdminMessage }) {
-  const { t } = useTranslation();
-  const media = parseMedia(message.content);
-
-  if (media) {
-    switch (message.message_type) {
-      case 2: // image
-        return <ImagePreview messageId={message.id} box={THUMB_BOX} />;
-      case 8: // sticker
-        return <ImagePreview messageId={message.id} box={STICKER_BOX} />;
-      case 4: // voice
-        return <VoicePreview messageId={message.id} />;
-      case 3: // file
-        return <FilePreview messageId={message.id} fileName={media.name} />;
-    }
-  }
-
-  // 非媒体类型 / 媒体消息缺 key（坏数据）：回退文本渲染
-  const label = TYPE_LABEL[message.message_type];
-  return (
-    <p className="line-clamp-2">
-      {label && <span className="text-on-surface-variant">{t(label)} </span>}
-      {contentText(message.content)}
-    </p>
-  );
-}
-
-/** 消息类型 → i18n key（与用户端文案共用） */
 const TYPE_LABEL: Record<number, string> = {
   2: "chat.message.image",
   3: "chat.message.file",
   4: "chat.message.voice",
+  5: "chat.message.video",
   8: "chat.message.sticker",
 };
 
-/** content JSONB 原文 → 展示文本（text 消息取 text 字段，解析失败回退原文） */
-function contentText(raw: string): string {
+/**
+ * 渲染消息审核单元格。多媒体通过消息 ID 请求，常规文本直接渲染为文本节点。
+ * @param message - 当前行的管理端消息。
+ */
+export function MessageMediaCell({ message }: { message: AdminMessage }) {
+  const { t } = useTranslation();
+  let content: { key?: unknown; name?: unknown; text?: unknown };
   try {
-    const parsed = JSON.parse(raw) as { text?: string };
-    return parsed.text ?? "";
+    content = JSON.parse(message.content) ?? {};
   } catch {
-    return raw;
+    content = { text: message.content };
   }
+
+  const type = message.message_type;
+  const key = `${message.id}:${type}`;
+  if (typeof content.key === "string" && content.key) {
+    if (type === 2 || type === 8)
+      return <MediaThumbnail key={key} messageId={message.id} kind="image" />;
+    if (type === 5) return <MediaThumbnail key={key} messageId={message.id} kind="video" />;
+    if (type === 4) return <MediaThumbnail key={key} messageId={message.id} kind="audio" />;
+    if (type === 3) {
+      return (
+        <FilePreview
+          key={key}
+          messageId={message.id}
+          fileName={typeof content.name === "string" ? content.name : ""}
+        />
+      );
+    }
+  }
+
+  const label = TYPE_LABEL[type];
+  return (
+    <p className="line-clamp-2">
+      {label && <span className="text-on-surface-variant">{t(label)} </span>}
+      {typeof content.text === "string" && content.text}
+    </p>
+  );
 }

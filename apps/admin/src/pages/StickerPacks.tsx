@@ -14,7 +14,7 @@ import {
   type AdminStickerPack,
 } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { SearchBox, DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { SearchBox, DataTable, Pager } from "../components/Table";
 
 /** 状态徽标：flagged=敏感词命中（红）、taken_down=已下架（警示）、is_official=官方（主色） */
 function StatusBadge({ tone, label }: { tone: "error" | "warn" | "primary"; label: string }) {
@@ -32,11 +32,12 @@ function StatusBadge({ tone, label }: { tone: "error" | "warn" | "primary"; labe
   );
 }
 
+/** 检索贴纸包并处理下架和官方标签。 */
 export function StickerPacksPage() {
   const { t } = useTranslation();
   const fetcher = useCallback((_q: string, p: number) => listStickerPacks(_q, p), []);
-  const { q, search, page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminStickerPack>(fetcher);
+  const query = usePagedQuery<AdminStickerPack>(fetcher);
+  const { q, search, page, setPage, list, total, totalPages, loading, refresh } = query;
 
   // 破坏性 / 状态切换动作统一走确认框：pending 状态记录待操作目标与动作类型
   const [pending, setPending] = useState<{
@@ -104,10 +105,7 @@ export function StickerPacksPage() {
         />
       </div>
 
-      <DataTable headers={headers}>
-        {/* 翻页 / 搜索时旧行留在原位，只有首屏（还没有任何行）才上骨架 */}
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((p) => (
           <tr
             key={p.id}
@@ -183,7 +181,13 @@ export function StickerPacksPage() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={pending !== null}

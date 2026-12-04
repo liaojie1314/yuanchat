@@ -1,20 +1,21 @@
 /**
  * 审计日志页 — 按动作过滤，只读
  */
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listAuditLogs, type AuditLog } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { DataTable, Pager } from "../components/Table";
 import { cn } from "@yuanchat/shared/utils";
 
 const ACTIONS = ["", "ban_user", "unban_user", "dissolve_conversation", "delete_message"];
 
+/** 按操作类型查阅管理审计日志。 */
 export function AuditLogsPage() {
   const { t } = useTranslation();
-  // q 复用为 action 过滤值（该页无自由文本检索）
-  const { q, search, page, setPage, list, total, totalPages, loading } = usePagedQuery<AuditLog>(
-    (action, p) => listAuditLogs(action, p),
-  );
+  const [action, setAction] = useState("");
+  const query = usePagedQuery<AuditLog>((_q, p) => listAuditLogs(action, p), 20, action);
+  const { page, setPage, list, total, totalPages, loading } = query;
 
   const headers = [
     t("admin.logs.colActor"),
@@ -31,10 +32,13 @@ export function AuditLogsPage() {
           {ACTIONS.map((a) => (
             <button
               key={a || "all"}
-              onClick={() => search(a)}
+              onClick={() => {
+                setAction(a);
+                setPage(1);
+              }}
               className={cn(
                 "rounded-md px-3 py-1.5 text-label-lg font-medium transition-all",
-                q === a
+                action === a
                   ? "bg-surface text-on-surface shadow-elevation-1"
                   : "text-on-surface-variant hover:text-on-surface",
               )}
@@ -45,9 +49,7 @@ export function AuditLogsPage() {
         </div>
       </div>
 
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((log) => (
           <tr
             key={log.id}
@@ -73,7 +75,13 @@ export function AuditLogsPage() {
         ))}
       </DataTable>
 
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
     </div>
   );
 }

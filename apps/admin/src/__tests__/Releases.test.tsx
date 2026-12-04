@@ -58,31 +58,125 @@ function button(key: string) {
   return found;
 }
 async function editRollout(value: string) {
+  await act(async () => button("common.edit").click());
   const input = host.querySelector<HTMLInputElement>("tbody input")!;
+  await changeInput(input, value);
+  await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  return input;
+}
+async function changeInput(input: HTMLInputElement, value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-  return input;
 }
 
-it("灰度提交失败恢复服务端原值，并给出可见错误", async () => {
+it("显式灰度保存失败时保留草稿，并给出可见错误", async () => {
   api.updateRelease.mockRejectedValue(new Error("503 internal path"));
   await mount();
   const input = await editRollout("0");
-  expect(input.value).toBe("100");
+  expect(api.updateRelease).not.toHaveBeenCalled();
+  await act(async () => button("common.save").click());
+  expect(input.value).toBe("0");
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(
     i18n.t("admin.releases.actionFailed"),
   );
 });
 
-it.each(["", "0.5"])("灰度输入 %s 不会当成合法整数提交", async (value) => {
+it.each(["", "0.5", "1e2", " 10", "101"])("灰度输入 %s 不会当成合法整数提交", async (value) => {
   api.updateRelease.mockResolvedValue({ updated: true });
   await mount();
   const input = await editRollout(value);
+  await act(async () => button("common.save").click());
   expect(api.updateRelease).not.toHaveBeenCalled();
-  expect(input.value).toBe("100");
+  expect(input.value).toBe(value);
+});
+
+it("失焦后取消草稿，不提交也不改变已保存百分比", async () => {
+  await mount();
+  await editRollout("25");
+  await act(async () => button("common.cancel").click());
+  expect(api.updateRelease).not.toHaveBeenCalled();
+  expect(host.querySelector("tbody input")).toBeNull();
+  expect(host.querySelector("tbody")?.textContent).toContain("100%");
+});
+
+it("灰度写成功但列表刷新失败时仍显示确认比例", async () => {
+  api.listReleases
+    .mockResolvedValueOnce({ list: [release], total: 1 })
+    .mockRejectedValue(new Error("offline"));
+  api.updateRelease.mockResolvedValue({ updated: true });
+  await mount();
+  await editRollout("25");
+  await act(async () => button("common.save").click());
+  expect(api.updateRelease).toHaveBeenCalledTimes(1);
+  expect(api.updateRelease).toHaveBeenCalledWith("r1", { rollout: 25 });
+  expect(host.querySelector("tbody")?.textContent).toContain("25%");
+  expect(host.textContent).toContain(i18n.t("admin.releases.savedRefreshFailed"));
+  api.listReleases.mockResolvedValue({ list: [{ ...release, rollout: 25 }], total: 1 });
+  await act(async () => button("common.retry").click());
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector("tbody")?.textContent).toContain("25%");
+});
+
+it("灰度编辑可用 Esc 取消，组合输入期间的回车不会提交", async () => {
+  await mount();
+  const input = await editRollout("25");
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(api.updateRelease).not.toHaveBeenCalled();
+  expect(host.querySelector("tbody input")).toBeNull();
+  expect(host.querySelector("tbody")?.textContent).toContain("100%");
+});
+
+it("输入零后连续提交只发一次更新", async () => {
+  api.updateRelease.mockResolvedValue({ updated: true });
+  api.listReleases
+    .mockResolvedValueOnce({ list: [release], total: 1 })
+    .mockResolvedValue({ list: [{ ...release, rollout: 0 }], total: 1 });
+  await mount();
+  const input = await editRollout("0");
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    button("common.save").click();
+  });
+  expect(api.updateRelease).toHaveBeenCalledTimes(1);
+  expect(api.updateRelease).toHaveBeenCalledWith("r1", { rollout: 0 });
+  expect(host.querySelector("tbody")?.textContent).toContain("0%");
+});
+
+it("新登记拒绝空白灰度值", async () => {
+  await mount();
+  await act(async () => button("admin.releases.create").click());
+  await changeInput(host.querySelector('form input[inputmode="numeric"]')!, "");
+  await act(async () =>
+    host
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+  );
+  expect(api.createRelease).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    i18n.t("admin.releases.rolloutInvalid"),
+  );
+});
+
+it("首屏读取失败显示重试，成功后才显示空结果", async () => {
+  api.listReleases
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ list: [], total: 0 });
+  await act(async () => root.render(<ReleasesPage />));
+  expect(host.querySelector('[aria-busy="true"]')).not.toBeNull();
+  expect(host.querySelector("tbody")?.textContent).not.toContain(i18n.t("common.noData"));
+  await act(async () => vi.runOnlyPendingTimersAsync());
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("admin.common.loadFailed"));
+  expect(host.querySelector("tbody")?.textContent).not.toContain(i18n.t("common.noData"));
+  await act(async () => button("common.retry").click());
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector("tbody")?.textContent).toContain(i18n.t("common.noData"));
 });
 
 it.each(["publish", "rollback"])("%s 失败保留版本状态并允许重新确认", async (action) => {

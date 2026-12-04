@@ -1216,7 +1216,8 @@ data 为数组本体，分页字段平级在外：`{code, message, data, total, 
   用户不存在 → `404`。审计 action=`reset_avatar`。
 - `GET /api/v1/admin/messages/:id/media` — 消息媒体预签名下载 URL（管理端专用读通道，
   授权完全由路由层的 JWT + RequireAdmin 承担，不依赖举报人上下文）。响应
-  `{"url", "expires_in": 600, "message_type", "object_key", "file_name?", "width?", "height?", "duration?"}`。
+  `{"url", "expires_in": 600, "message_type", "object_key", "file_name?", "width?", "height?", "duration?", "thumb_url?"}`。
+  视频封面可选，封面不可用时仍返回视频地址。附件使用带下载文件名的地址。
   消息不存在 → `404`；该类型无可预览媒体（text / system / e2ee / 坏数据）→ `404`
   （`message has no media object`）；对象存储不可用 → `503`。只读，不写审计。
 

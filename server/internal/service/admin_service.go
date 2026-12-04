@@ -505,16 +505,18 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 
 // MessageMedia 管理端媒体预览定位结果。
 type MessageMedia struct {
-	// MessageType 消息类型（image/file/voice/sticker 才有媒体对象）
+	// MessageType 消息类型（图片、文件、语音、视频及贴纸）。
 	MessageType int16 `json:"message_type"`
 	// ObjectKey 消息引用的对象存储键，handler 据此签发短期预签名 GET
 	ObjectKey string `json:"object_key"`
-	// FileName 文件消息的原始文件名（其余类型为空）
+	// ThumbKey 视频封面取自同一条消息，只用于签名。
+	ThumbKey string `json:"-"`
+	// FileName 文件或视频的原始文件名。
 	FileName string `json:"file_name,omitempty"`
 	// Width / Height 图片或贴纸的像素尺寸（缺失为 0）
 	Width  int `json:"width,omitempty"`
 	Height int `json:"height,omitempty"`
-	// Duration 语音时长（秒）
+	// Duration 语音或视频时长（秒）。
 	Duration int `json:"duration,omitempty"`
 }
 
@@ -526,7 +528,7 @@ func (s *AdminService) MessageMedia(ctx context.Context, messageID uuid.UUID) (*
 	if err != nil {
 		return nil, fmt.Errorf("find message: %w", err)
 	}
-	if msg == nil {
+	if msg == nil || msg.Status == model.MessageStatusRevoked || msg.Status == model.MessageStatusDeleted {
 		return nil, ErrMessageNotFound
 	}
 	media, err := ExtractMessageMedia(msg.MessageType, msg.Content)
@@ -542,22 +544,29 @@ func (s *AdminService) MessageMedia(ctx context.Context, messageID uuid.UUID) (*
 // JSON 解析失败同样归入该错误：管理端预览是读路径，坏数据不应变成 500。
 func ExtractMessageMedia(messageType int16, content string) (*MessageMedia, error) {
 	switch messageType {
-	case model.MessageTypeImage, model.MessageTypeFile, model.MessageTypeVoice, model.MessageTypeSticker:
+	case model.MessageTypeImage, model.MessageTypeFile, model.MessageTypeVoice, model.MessageTypeVideo, model.MessageTypeSticker:
 	default:
 		return nil, ErrMessageMediaNotSupported
 	}
 	var parsed struct {
-		Key      string `json:"key"`
-		Name     string `json:"name"`
-		Width    int    `json:"width"`
-		Height   int    `json:"height"`
-		Duration int    `json:"duration"`
+		Key      string          `json:"key"`
+		Name     string          `json:"name"`
+		Width    int             `json:"width"`
+		Height   int             `json:"height"`
+		Duration int             `json:"duration"`
+		Thumb    json.RawMessage `json:"thumb_key"`
 	}
 	if err := json.Unmarshal([]byte(content), &parsed); err != nil || parsed.Key == "" {
 		return nil, ErrMessageMediaNotSupported
 	}
+	// 封面损坏或缺失时，主视频仍可播放。
+	var thumbKey string
+	if messageType == model.MessageTypeVideo && len(parsed.Thumb) > 0 {
+		_ = json.Unmarshal(parsed.Thumb, &thumbKey)
+	}
 	return &MessageMedia{
 		ObjectKey: parsed.Key,
+		ThumbKey:  thumbKey,
 		FileName:  parsed.Name,
 		Width:     parsed.Width,
 		Height:    parsed.Height,

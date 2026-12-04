@@ -6,18 +6,19 @@ import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@yuanchat/ui";
 import { listConversations, dissolveConversation, type AdminConversation } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { SearchBox, DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { SearchBox, DataTable, Pager } from "../components/Table";
 import { cn } from "@yuanchat/shared/utils";
 
+/** 检索并管理单聊与群聊会话。 */
 export function ConversationsPage() {
   const { t } = useTranslation();
   const [convType, setConvType] = useState(0);
-  const { q, search, page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminConversation>(
-      (query, p) => listConversations(query, convType, p),
-      20,
-      convType,
-    );
+  const query = usePagedQuery<AdminConversation>(
+    (query, p) => listConversations(query, convType, p),
+    20,
+    convType,
+  );
+  const { q, search, page, setPage, list, total, totalPages, loading, refresh } = query;
   const [dissolveTarget, setDissolveTarget] = useState<AdminConversation | null>(null);
 
   const headers = [
@@ -68,9 +69,7 @@ export function ConversationsPage() {
         </div>
       </div>
 
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((cv) => (
           <tr
             key={cv.id}
@@ -98,7 +97,13 @@ export function ConversationsPage() {
         ))}
       </DataTable>
 
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={dissolveTarget !== null}

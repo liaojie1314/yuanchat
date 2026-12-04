@@ -112,7 +112,7 @@ export interface AdminMessage {
   conversation_id: string;
   sender_id: string;
   sender_nickname: string;
-  message_type: number; // 1=text 2=image 3=file 4=voice 8=sticker
+  message_type: number; // 1=text 2=image 3=file 4=voice 5=video 8=sticker
   content: string; // JSONB 原文（文本消息为 {"text":"..."}）
   seq: number;
   created_at: string;
@@ -321,6 +321,7 @@ export function listAuditLogs(action: string, page: number, size = 20) {
 /** 消息媒体预签名响应（管理端专用读通道） */
 export interface MessageMedia {
   url: string;
+  thumb_url?: string;
   expires_in: number;
   message_type: number;
   object_key: string;

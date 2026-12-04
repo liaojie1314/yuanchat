@@ -23,23 +23,15 @@ import {
   type FlaggedUGC,
 } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { DataTable, Pager } from "../components/Table";
+import { MessageMediaCell } from "../components/MessageMedia";
 import { cn } from "@yuanchat/shared/utils";
-
-function contentText(raw: string): string {
-  try {
-    const parsed = JSON.parse(raw) as { text?: string };
-    return parsed.text ?? "";
-  } catch {
-    return raw;
-  }
-}
 
 function FlaggedTab() {
   const { t } = useTranslation();
   const fetcher = useCallback((_q: string, p: number) => listFlaggedMessages(p), []);
-  const { page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminMessage>(fetcher);
+  const query = usePagedQuery<AdminMessage>(fetcher);
+  const { page, setPage, list, total, totalPages, loading, refresh } = query;
 
   const headers = [
     t("admin.messages.colContent"),
@@ -50,16 +42,14 @@ function FlaggedTab() {
 
   return (
     <>
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query} minContentHeight={48}>
         {list.map((m) => (
           <tr
             key={m.id}
             className="border-b border-outline-variant last:border-0 hover:bg-surface-container-low"
           >
             <td className="max-w-md px-4 py-3 text-body-md text-on-surface">
-              <p className="line-clamp-2">{contentText(m.content)}</p>
+              <MessageMediaCell message={m} />
             </td>
             <td className="px-4 py-3 text-body-md text-on-surface-variant">{m.sender_nickname}</td>
             <td className="whitespace-nowrap px-4 py-3 text-body-md text-on-surface-variant">
@@ -82,7 +72,13 @@ function FlaggedTab() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
     </>
   );
 }
@@ -91,8 +87,8 @@ function FlaggedTab() {
 function FlaggedPacksTab() {
   const { t } = useTranslation();
   const fetcher = useCallback((_q: string, p: number) => listFlaggedPacks(p), []);
-  const { page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminStickerPack>(fetcher);
+  const query = usePagedQuery<AdminStickerPack>(fetcher);
+  const { page, setPage, list, total, totalPages, loading, refresh } = query;
 
   const headers = [
     t("admin.moderation.colPack"),
@@ -104,9 +100,7 @@ function FlaggedPacksTab() {
 
   return (
     <>
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((p) => (
           <tr
             key={p.id}
@@ -140,7 +134,13 @@ function FlaggedPacksTab() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
     </>
   );
 }
@@ -155,11 +155,8 @@ function ReportsTab() {
   const { t } = useTranslation();
   const [status, setStatus] = useState(0);
   const fetcher = useCallback((_q: string, p: number) => listReports(status, p), [status]);
-  const { page, setPage, list, total, totalPages, loading, refresh } = usePagedQuery<AdminReport>(
-    fetcher,
-    20,
-    status,
-  );
+  const query = usePagedQuery<AdminReport>(fetcher, 20, status);
+  const { page, setPage, list, total, totalPages, loading, refresh } = query;
   // 封禁用户是破坏性动作，弹确认框；记录待封禁的举报条目
   const [banTarget, setBanTarget] = useState<AdminReport | null>(null);
 
@@ -198,9 +195,7 @@ function ReportsTab() {
         ))}
       </div>
 
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((r) => (
           <tr
             key={r.id}
@@ -281,7 +276,13 @@ function ReportsTab() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={banTarget !== null}
@@ -304,11 +305,8 @@ function FlaggedUGCTab() {
   const { t } = useTranslation();
   const [handled, setHandled] = useState<"false" | "true" | "all">("false");
   const fetcher = useCallback((_q: string, p: number) => listFlaggedUGC(handled, p), [handled]);
-  const { page, setPage, list, total, totalPages, loading, refresh } = usePagedQuery<FlaggedUGC>(
-    fetcher,
-    20,
-    handled,
-  );
+  const query = usePagedQuery<FlaggedUGC>(fetcher, 20, handled);
+  const { page, setPage, list, total, totalPages, loading, refresh } = query;
   // 强制重置会改写用户 / 群的内容，弹确认框
   const [resetTarget, setResetTarget] = useState<FlaggedUGC | null>(null);
 
@@ -363,9 +361,7 @@ function FlaggedUGCTab() {
         ))}
       </div>
 
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query}>
         {list.map((u) => (
           <tr
             key={u.id}
@@ -409,7 +405,13 @@ function FlaggedUGCTab() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={resetTarget !== null}
@@ -430,6 +432,7 @@ function FlaggedUGCTab() {
     </>
   );
 }
+/** 展示各类待处置的审核记录。 */
 export function ModerationQueuePage() {
   const { t } = useTranslation();
   const [tab, setTab] = useState<"flagged" | "ugc" | "packs" | "reports">("flagged");

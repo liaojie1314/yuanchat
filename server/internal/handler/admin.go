@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/middleware"
+	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/service"
 	"github.com/yuanchat/server/internal/storage"
 	"github.com/yuanchat/server/internal/ws"
@@ -591,7 +592,7 @@ func (h *AdminHandler) HandleReport(c *gin.Context) {
 //
 // 授权模型：不走用户侧 ObjectACL（举报人可见性）——管理端授权由路由层的
 // JWT + RequireAdmin 双重校验承担，审核员无需处于举报人上下文即可查看
-// 图片 / 语音 / 文件 / 贴纸内容。URL 有效期短（mediaURLTTL），只够一次审核浏览。
+// 图片、语音、视频、文件及贴纸内容。URL 有效期短（mediaURLTTL），只够一次审核浏览。
 //
 //	@Summary		管理端：消息媒体预签名下载 URL
 //	@Tags			admin
@@ -624,14 +625,20 @@ func (h *AdminHandler) MessageMedia(c *gin.Context) {
 		Error(c, http.StatusServiceUnavailable, 503, "object storage unavailable")
 		return
 	}
-	url, err := h.st.PresignGet(c.Request.Context(), media.ObjectKey, mediaURLTTL)
+	ctx := c.Request.Context()
+	var url string
+	if media.MessageType == model.MessageTypeFile {
+		url, err = h.st.PresignGetAttachment(ctx, media.ObjectKey, media.FileName, mediaURLTTL)
+	} else {
+		url, err = h.st.PresignGet(ctx, media.ObjectKey, mediaURLTTL)
+	}
 	if err != nil {
 		h.logger.Error("admin presign media failed",
 			zap.String("object_key", media.ObjectKey), zap.Error(err))
 		InternalError(c, "failed to sign media url")
 		return
 	}
-	Success(c, gin.H{
+	response := gin.H{
 		"url":          url,
 		"expires_in":   int(mediaURLTTL.Seconds()),
 		"message_type": media.MessageType,
@@ -640,7 +647,15 @@ func (h *AdminHandler) MessageMedia(c *gin.Context) {
 		"width":        media.Width,
 		"height":       media.Height,
 		"duration":     media.Duration,
-	})
+	}
+	if media.ThumbKey != "" {
+		// 封面是可选项，签名失败时前端使用占位图标。
+		if thumbURL, err := h.st.PresignGet(ctx, media.ThumbKey, mediaURLTTL); err == nil {
+			response["thumb_url"] = thumbURL
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
+	Success(c, response)
 }
 
 // MessageEditHistory 取消息编辑历史（管理端取证，跳过成员与清空水位校验）。
