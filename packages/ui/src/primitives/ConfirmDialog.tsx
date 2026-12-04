@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useId, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "./Button";
 
 /**
@@ -95,7 +96,8 @@ export function ConfirmDialog({
   }, [open, onCancel, hideCancel]);
 
   if (!open) return null;
-  return (
+  // 遮罩挂到视口层，避免卡片间距或滚动容器移开遮罩边缘。
+  return createPortal(
     <div
       className="animate-fade-in fixed inset-0 z-50 grid place-items-center bg-black/40"
       onMouseDown={onCancel}
@@ -130,6 +132,7 @@ export function ConfirmDialog({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

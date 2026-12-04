@@ -20,7 +20,21 @@ test("手动锁定与重载都需正式解锁，错误密码不恢复正文", as
   await page.getByRole("link", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: /^账号与安全/ }).click();
   await page.getByRole("button", { name: "锁定", exact: true }).click();
-  await expect(page.getByRole("dialog")).toContainText("结束当前通话");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("结束当前通话");
+  await expect
+    .poll(() =>
+      dialog.evaluate((panel) => {
+        const overlay = panel.parentElement!;
+        const bounds = overlay.getBoundingClientRect();
+        return {
+          top: bounds.top,
+          bottom: innerHeight - bounds.bottom,
+          reachesTop: document.elementFromPoint(innerWidth / 2, 1) === overlay,
+        };
+      }),
+    )
+    .toEqual({ top: 0, bottom: 0, reachesTop: true });
   await page.getByRole("dialog").getByRole("button", { name: "锁定", exact: true }).click();
   await expect(page.getByLabel("本地密码", { exact: true })).toBeVisible();
   await expect(page.locator("nav")).toHaveCount(0);
