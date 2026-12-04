@@ -3,6 +3,7 @@ import { makeTestVault, resetTestStorage, makeTestRuntime, TEST_PASSWORD } from 
 import { makeE2eePair, TEST_CONVERSATION_ID } from "./messagingFixtures";
 import { decryptFrom } from "../../crypto/e2eeManager";
 import {
+  localRowOf,
   noteIncoming,
   persistMessages,
   persistHistoryPage,
@@ -14,9 +15,11 @@ import {
   getRetentionFloor,
   pruneConversation,
   putMessages,
+  RETENTION_PER_CONV,
 } from "../../localdb/messages";
 import { putMedia, readMediaBlob } from "../../localdb/media";
 import { defaultVaultRuntime } from "../runtime";
+import type { VaultContext } from "../types";
 import { resolveObjectUrl, getDownloadUrl, clearFileCaches } from "../../api/files";
 import * as chatApi from "../../api/chat";
 import { replayRecall } from "../../store/messageLocalSync";
@@ -112,6 +115,13 @@ const msg = (id: string, seq: number): ChatMessage => ({
   transport: "plain",
   availability: "decrypted",
 });
+/** 批量准备已确认的加密历史，单条重放仍经过真实的历史合并入口。 */
+async function seedRetentionHistory(ctx: VaultContext, conversationId: string): Promise<void> {
+  const rows = Array.from({ length: RETENTION_PER_CONV + 1 }, (_, i) =>
+    localRowOf({ ...msg(`m${i + 1}`, i + 1), conversationId }),
+  );
+  await putMessages(ctx, rows);
+}
 it("failed encrypted receive must keep the contiguous watermark", async () => {
   const pair = await makeE2eePair();
   const payload = pair.firstCipher("must not be acknowledged");
@@ -127,11 +137,7 @@ it("failed encrypted receive must keep the contiguous watermark", async () => {
 });
 it("late realtime replay must not recreate a retention-evicted row", async () => {
   const ctx = await makeTestVault();
-  await persistMessages(
-    ctx,
-    "conv",
-    Array.from({ length: 501 }, (_, i) => msg(`m${i + 1}`, i + 1)),
-  );
+  await seedRetentionHistory(ctx, "conv");
   expect(await pruneConversation(ctx, "conv")).toBe(1);
   expect(await getMessage(ctx, "m1")).toBeNull();
   await decryptFrom(ctx, {
@@ -251,11 +257,7 @@ it("recall must invalidate a private URL with no remaining visible references", 
 
 it("explicit old server plaintext remains authorized after retention, while automatic replay is blocked", async () => {
   const ctx = await makeTestVault();
-  await persistMessages(
-    ctx,
-    "conv",
-    Array.from({ length: 501 }, (_, i) => msg(`m${i + 1}`, i + 1)),
-  );
+  await seedRetentionHistory(ctx, "conv");
   await pruneConversation(ctx, "conv");
   expect(await getRetentionFloor(ctx, "conv")).toBe(1);
   await persistMessages(ctx, "conv", [msg("m1", 1)]);
@@ -269,14 +271,7 @@ it("explicit old server plaintext remains authorized after retention, while auto
 });
 it("retention suppresses even a fresh decryptable old frame without consuming OTK", async () => {
   const pair = await makeE2eePair();
-  await persistMessages(
-    pair.bob,
-    TEST_CONVERSATION_ID,
-    Array.from({ length: 501 }, (_, i) => ({
-      ...msg(`m${i + 1}`, i + 1),
-      conversationId: TEST_CONVERSATION_ID,
-    })),
-  );
+  await seedRetentionHistory(pair.bob, TEST_CONVERSATION_ID);
   await pruneConversation(pair.bob, TEST_CONVERSATION_ID);
   const before = await loadKeyMaterial(pair.bob);
   const frame = pair.deliver(pair.firstCipher("old fresh encrypted frame"));

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { API_BASE } from "../api/client";
+import { ensureFreshToken, needsRefresh } from "../api/tokenManager";
 import { isE2EEEnabled, listSessionPeers } from "../crypto/keyStore";
 import { deriveVaultScope } from "../vault/codec";
 import { storageError } from "../vault/db";
@@ -154,6 +155,13 @@ async function openPrepared(options: OpenVaultOptions, check: () => void): Promi
       sources.some((s) => !decisions.some((d) => d.sourceId === s.id))
     )
       throw new VaultError("source-unclaimed");
+    // 先处理即将失效的登录，避免迁移删源后才被认证拒绝并清掉刚导入的正文。
+    if (needsRefresh()) {
+      const refreshed = await ensureFreshToken();
+      check();
+      if (!belongsToAuth({ userId: scope.userId, sessionId })) throw new VaultError("stale");
+      if (!refreshed) throw new VaultError("unavailable");
+    }
     ctx = await prepareLegacyMigration(
       defaultVaultRuntime,
       scope,

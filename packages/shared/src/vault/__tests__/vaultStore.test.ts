@@ -157,6 +157,41 @@ it("原生来源确认前不调用系统 create，确认封存后才首次初始
   expect(store.getState().snapshot.phase).toBe("ready");
 });
 
+it.each([
+  [401, false, false],
+  [503, true, false],
+  [200, true, true],
+])("临近过期的迁移会话在刷新返回 %i 后才决定是否处理旧来源", async (code, signedIn, ready) => {
+  await seedOldMeta();
+  auth.setState({ expiresAt: Date.now() - 1 });
+  const refresh = vi.fn(async () =>
+    Response.json(
+      code === 200
+        ? {
+            code: 0,
+            data: { access_token: "new-access", refresh_token: "new-refresh", expires_in: 900 },
+          }
+        : { code, message: "test refresh failure" },
+      { status: code },
+    ),
+  );
+  vi.stubGlobal("fetch", refresh);
+  await store.getState().prepare();
+  const decisions = store
+    .getState()
+    .sources!.map((source) => ({ sourceId: source.id, action: "archive" as const }));
+  await store.getState().open({ password: TEST_PASSWORD, decisions, oldWritersClosed: true });
+
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(auth.getState().isAuthenticated).toBe(signedIn);
+  expect(store.getState().snapshot.phase === "ready").toBe(ready);
+  const { deriveVaultScope } = await import("../codec");
+  const { API_BASE } = await import("../../api/client");
+  const { inspectLegacySources } = await import("../legacySources");
+  const sources = await inspectLegacySources(await deriveVaultScope(API_BASE, "vault-ui-account"));
+  expect(sources).toHaveLength(ready ? 0 : 1);
+});
+
 it("系统服务不可用保留原生保护，不呈现 Web 密码降级", async () => {
   const { setNativeVaultProvider } = await import("../nativeProvider");
   const { VaultError } = await import("../types");

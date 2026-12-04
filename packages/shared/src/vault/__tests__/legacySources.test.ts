@@ -27,6 +27,25 @@ describe("旧来源认领", () => {
     expect(await openLegacyDb("absent")).toBeNull();
     expect(await indexedDB.databases()).toEqual([]);
   });
+  it("已存在的 v1 空库外壳不阻止来源检查，且不被删除", async () => {
+    const scope = await deriveVaultScope("https://one.test/api", "shell");
+    const name = "yuanchat-l1-shell";
+    (await reqDone(indexedDB.open(name, 1))).close();
+
+    await expect(inspectLegacySources(scope)).resolves.toEqual([]);
+    expect(await indexedDB.databases()).toContainEqual({ name, version: 1 });
+  });
+  it("只缺部分对象仓库的 v1 旧库仍拒绝读取并保留数据", async () => {
+    const name = "yuanchat-l1-partial";
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("messages").put("标记", "1");
+    (await reqDone(request)).close();
+
+    await expect(openLegacyDb("partial")).rejects.toMatchObject({ code: "unsupported-version" });
+    const db = await reqDone(indexedDB.open(name));
+    expect(await reqDone(db.transaction("messages").objectStore("messages").get("1"))).toBe("标记");
+    db.close();
+  });
   it("只有 userId 不推断服务器归属，清单不泄漏原值", async () => {
     const scope = await deriveVaultScope("https://one.test/api", "alice");
     await seedLegacySources(scope, 1);

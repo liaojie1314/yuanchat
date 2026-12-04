@@ -109,7 +109,7 @@ export function legacySourceId(scope: VaultScope, kind: LegacySource["kind"]): s
   return `${kind}:${legacyDigest(location)}`;
 }
 
-/** 只打开已存在旧库；不存在时中止 upgrade，不创建空旧库、不降级删库。 */
+/** 只读取已有旧库；缺失时中止升级，不降级或删除旧库。 */
 export function openLegacyDb(userId: string): Promise<IDBDatabase | null> {
   return new Promise((resolve, reject) => {
     let missing = false,
@@ -133,6 +133,12 @@ export function openLegacyDb(userId: string): Promise<IDBDatabase | null> {
       const db = request.result;
       if (settled) {
         db.close();
+        return;
+      }
+      // WebKit 的中止探查可能留下无对象仓库的 v1 空壳；这里不改写它。
+      if (db.version === 1 && db.objectStoreNames.length === 0) {
+        db.close();
+        resolve(null);
         return;
       }
       if (db.version !== 1 || STORE_NAMES.some((s) => !db.objectStoreNames.contains(s))) {
