@@ -694,12 +694,12 @@ func (h *AdminHandler) MessageEditHistory(c *gin.Context) {
 	Success(c, gin.H{"versions": versions})
 }
 
-// ListFlaggedUGC 分页列出 UGC 敏感词命中记录（昵称 / bio / 群名 / 群公告）。
+// ListFlaggedUGC 分页列出资料、群聊和朋友圈的 UGC 敏感词命中记录。
 //
 //	@Summary		管理端：UGC 审核队列
 //	@Tags			admin
 //	@Security		BearerAuth
-//	@Param			type		query	string	false	"按类型过滤：nickname|bio|group_name|announcement"
+//	@Param			type		query	string	false	"按类型过滤：nickname|bio|status|group_name|announcement|moment_post|moment_comment"
 //	@Param			handled		query	string	false	"true=已处置 false=待处理（默认）all=全部"
 //	@Success		200	{object}	Response
 //	@Router			/api/v1/admin/flagged-ugc [get]
@@ -722,8 +722,7 @@ func (h *AdminHandler) ListFlaggedUGC(c *gin.Context) {
 	Paginated(c, list, total, page, size)
 }
 
-// ResetFlaggedUGC 强制重置命中的 UGC：昵称重置为默认昵称、bio / 群名 / 公告清空，
-// 记录关闭并写审计。
+// ResetFlaggedUGC 按类型处置命中内容；个人状态只清仍匹配的文本。记录关闭并写审计。
 //
 //	@Summary		管理端：强制重置命中的 UGC
 //	@Tags			admin

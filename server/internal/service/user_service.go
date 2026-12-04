@@ -103,7 +103,7 @@ type UserService struct {
 	rdb    *redis.Client
 	logger *zap.Logger
 
-	// UGC 审核：昵称 / bio 命中敏感词时照常写入，但记入 flagged_ugc 审核队列。
+	// UGC 审核：昵称、签名、个人状态文本命中敏感词时照常写入，并记入 flagged_ugc 审核队列。
 	// 两者均可为 nil（未接线或未配置词库时跳过审核）。
 	moderation *ModerationService
 	ugcRepo    *repository.FlaggedUGCRepository
@@ -429,6 +429,11 @@ func (s *UserService) UpdateProfile(
 		if patch.Bio != nil {
 			if hit := s.moderation.Check(*patch.Bio); hit != "" {
 				s.flagUGC(ctx, model.UGCTypeBio, *patch.Bio, hit, userID)
+			}
+		}
+		if patch.StatusText != nil && *patch.StatusText != "" {
+			if hit := s.moderation.Check(*patch.StatusText); hit != "" {
+				s.flagUGC(ctx, model.UGCTypeStatus, *patch.StatusText, hit, userID)
 			}
 		}
 	}

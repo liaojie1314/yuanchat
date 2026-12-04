@@ -143,7 +143,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   仅单聊，对方未启用自动降级明文，支持密钥备份/恢复
 - 管理后台 `apps/admin`：用户封禁解封、会话解散、消息检索与删除、举报处理、审计日志；
   `/api/v1/admin/*` 走 JWT + `role=admin` 双重校验，写操作留审计日志；
-  敏感词命中标记 `flagged=true` 进审核队列（不阻塞发送）
+  消息命中敏感词标记 `flagged=true` 并正常发送。个人状态命中时照常保存并进入独立审核分类，
+  管理员只清除仍匹配的文本，保留表情与有效期，处置与审计同事务
 - PWA：生产构建注入自定义 Service Worker（app shell 预缓存 + Web Push 监听）
 - 自建 OTA：迁移 023 `app_releases` 表（platform/arch/version/channel 唯一），
   灰度 0-100% 按设备稳定判定、回滚后对外端点即刻止发；管理端 Releases 五端点

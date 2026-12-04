@@ -339,10 +339,10 @@ export function getMessageMedia(id: string) {
   return pagedGetSingle<MessageMedia>(`/api/v1/admin/messages/${id}/media`);
 }
 
-/** UGC 敏感词命中记录（昵称 / bio / 群名 / 群公告 / 朋友圈动态与评论审核队列） */
+/** 资料、群聊与朋友圈的敏感词命中记录。 */
 export interface FlaggedUGC {
   id: string;
-  ugc_type: string; // nickname | bio | group_name | announcement | moment_post | moment_comment
+  ugc_type: string; // nickname | bio | status | group_name | announcement | moment_post | moment_comment
   content: string;
   hit_word: string;
   user_id?: string;
@@ -358,7 +358,7 @@ export function listFlaggedUGC(handled: "false" | "true" | "all", page: number, 
   return pagedGet<FlaggedUGC>(`/api/v1/admin/flagged-ugc${qs({ handled, page, size })}`);
 }
 
-/** 强制重置命中的 UGC：昵称重置为默认昵称，bio / 群名 / 公告清空 */
+/** 按类型处置命中内容；个人状态只清仍与记录匹配的文本。 */
 export function resetFlaggedUGC(id: string) {
   return adminPost<{ reset: boolean }>(`/api/v1/admin/flagged-ugc/${id}/reset`, {});
 }

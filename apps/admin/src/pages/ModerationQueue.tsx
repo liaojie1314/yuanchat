@@ -1,7 +1,7 @@
 /**
  * 内容审核队列页 — 敏感词命中消息 + UGC 命中 + 用户举报 + 表情包，多 tab
  */
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@yuanchat/ui";
@@ -300,15 +300,42 @@ function ReportsTab() {
   );
 }
 
-/** UGC 审核队列 tab：昵称 / bio / 群名 / 群公告 / 朋友圈动态与评论的敏感词命中记录，可处置或放行 */
+/** 处置资料、群聊与朋友圈的敏感词命中记录。 */
 function FlaggedUGCTab() {
   const { t } = useTranslation();
   const [handled, setHandled] = useState<"false" | "true" | "all">("false");
   const fetcher = useCallback((_q: string, p: number) => listFlaggedUGC(handled, p), [handled]);
   const query = usePagedQuery<FlaggedUGC>(fetcher, 20, handled);
-  const { page, setPage, list, total, totalPages, loading, refresh } = query;
+  const { page, setPage, list, total, totalPages, loading, refresh, updateList } = query;
   // 强制重置会改写用户 / 群的内容，弹确认框
   const [resetTarget, setResetTarget] = useState<FlaggedUGC | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<"done" | "failed" | null>(null);
+  const writing = useRef(false);
+
+  // 两种处置共用提交闩锁，列表刷新失败时已确认的处置仍生效。
+  const dispose = async (id: string, clear: boolean) => {
+    if (writing.current) return;
+    writing.current = true;
+    setSaving(true);
+    setNotice(null);
+    try {
+      await (clear ? resetFlaggedUGC(id) : dismissFlaggedUGC(id));
+      updateList((rows) => rows.filter((row) => row.id !== id));
+      setNotice("done");
+      await refresh();
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) setNotice("failed");
+    } finally {
+      writing.current = false;
+      setSaving(false);
+    }
+  };
+
+  const changePage = (next: number) => {
+    setNotice(null);
+    setPage(next);
+  };
 
   const headers = [
     t("admin.ugc.colType"),
@@ -322,6 +349,7 @@ function FlaggedUGCTab() {
   const TYPE_KEY: Record<string, string> = {
     nickname: "admin.ugc.typeNickname",
     bio: "admin.ugc.typeBio",
+    status: "admin.ugc.typeStatus",
     group_name: "admin.ugc.typeGroupName",
     announcement: "admin.ugc.typeAnnouncement",
     moment_post: "admin.ugc.typeMomentPost",
@@ -333,6 +361,12 @@ function FlaggedUGCTab() {
   const isMomentType = (u: FlaggedUGC) =>
     u.ugc_type === "moment_post" || u.ugc_type === "moment_comment";
 
+  const resetLabel = (u: FlaggedUGC | null) => {
+    if (u?.ugc_type === "status") return "admin.ugc.resetStatus";
+    if (u && isMomentType(u)) return "common.delete";
+    return "admin.ugc.reset";
+  };
+
   const HANDLED_TABS = [
     { value: "false", label: t("admin.moderation.statusPending") },
     { value: "true", label: t("admin.moderation.statusHandled") },
@@ -341,27 +375,45 @@ function FlaggedUGCTab() {
 
   return (
     <>
-      <div className="mb-3 inline-flex rounded-lg bg-surface-container p-1">
-        {HANDLED_TABS.map(({ value, label }) => (
-          <button
-            key={value}
-            onClick={() => {
-              setHandled(value);
-              setPage(1);
-            }}
-            className={cn(
-              "rounded-md px-3 py-1.5 text-label-lg font-medium transition-all",
-              handled === value
-                ? "bg-surface text-on-surface shadow-elevation-1"
-                : "text-on-surface-variant hover:text-on-surface",
-            )}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-lg bg-surface-container p-1">
+          {HANDLED_TABS.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setHandled(value);
+                changePage(1);
+              }}
+              className={cn(
+                "rounded-md px-3 py-1.5 text-label-lg font-medium transition-all",
+                handled === value
+                  ? "bg-surface text-on-surface shadow-elevation-1"
+                  : "text-on-surface-variant hover:text-on-surface",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {notice === "failed" && (
+          <span role="alert" className="text-body-sm text-error">
+            {t("admin.ugc.actionFailed")}
+          </span>
+        )}
+        {notice === "done" && query.error !== "failed" && (
+          <span role="status" className="text-body-sm text-on-surface-variant">
+            {t("admin.ugc.actionDone")}
+          </span>
+        )}
       </div>
 
-      <DataTable headers={headers} query={query}>
+      <DataTable
+        headers={headers}
+        query={query}
+        loadError={notice === "done" ? t("admin.ugc.refreshFailed") : undefined}
+      >
         {list.map((u) => (
           <tr
             key={u.id}
@@ -388,14 +440,18 @@ function FlaggedUGCTab() {
               {u.handled_at == null && (
                 <>
                   <button
+                    type="button"
+                    disabled={saving}
                     onClick={() => setResetTarget(u)}
-                    className="text-label-lg text-error hover:underline"
+                    className="text-label-lg text-error enabled:hover:underline disabled:opacity-50"
                   >
-                    {t(isMomentType(u) ? "common.delete" : "admin.ugc.reset")}
+                    {t(resetLabel(u))}
                   </button>
                   <button
-                    onClick={() => void dismissFlaggedUGC(u.id).then(refresh)}
-                    className="text-label-lg text-primary hover:underline"
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void dispose(u.id, false)}
+                    className="text-label-lg text-primary enabled:hover:underline disabled:opacity-50"
                   >
                     {t("admin.moderation.approve")}
                   </button>
@@ -409,23 +465,25 @@ function FlaggedUGCTab() {
         page={page}
         totalPages={totalPages}
         total={total}
-        onPage={setPage}
-        disabled={loading && total === null}
+        onPage={changePage}
+        disabled={saving || (loading && total === null)}
       />
 
       <ConfirmDialog
         open={resetTarget !== null}
-        title={t(resetTarget && isMomentType(resetTarget) ? "common.delete" : "admin.ugc.reset")}
+        title={t(resetLabel(resetTarget))}
         message={t(
-          resetTarget && isMomentType(resetTarget)
-            ? "admin.ugc.deleteConfirm"
-            : "admin.ugc.resetConfirm",
+          resetTarget?.ugc_type === "status"
+            ? "admin.ugc.resetStatusConfirm"
+            : resetTarget && isMomentType(resetTarget)
+              ? "admin.ugc.deleteConfirm"
+              : "admin.ugc.resetConfirm",
         )}
         danger
         onConfirm={() => {
           const target = resetTarget;
           setResetTarget(null);
-          if (target) void resetFlaggedUGC(target.id).then(refresh);
+          if (target) void dispose(target.id, true);
         }}
         onCancel={() => setResetTarget(null)}
       />

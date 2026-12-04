@@ -17,7 +17,7 @@ import (
 var ErrAdminSelfBan = errors.New("cannot ban yourself")
 
 // AdminService 管理后台业务：用户封禁、会话解散、消息删除、审计查询。
-// 所有写操作自动写入 admin_action_logs（审计失败仅告警不阻断主操作）。
+// 写操作记录到 admin_action_logs，个人状态处置与审计在同一事务提交。
 type AdminService struct {
 	repo     *repository.AdminRepository
 	convRepo *repository.ConversationRepository
@@ -393,6 +393,9 @@ func (s *AdminService) DismissFlaggedUGC(ctx context.Context, actorID, recordID 
 	if rec == nil {
 		return ErrFlaggedUGCNotFound
 	}
+	if rec.UGCType == model.UGCTypeStatus {
+		return s.ugcRepo.ResolveStatus(ctx, rec, actorID, false)
+	}
 	ok, err := s.ugcRepo.MarkHandled(ctx, recordID, time.Now())
 	if err != nil {
 		return fmt.Errorf("mark flagged ugc handled: %w", err)
@@ -409,6 +412,7 @@ func (s *AdminService) DismissFlaggedUGC(ctx context.Context, actorID, recordID 
 // ResetFlaggedUGC 强制重置命中的 UGC 内容并关闭记录：
 //   - nickname → 重置为默认昵称「用户{短号}」
 //   - bio → 清空
+//   - status → 仅清除仍与记录匹配的个人状态文本
 //   - group_name → 置空（前端回退默认群名）
 //   - announcement → 清空公告
 //   - moment_post / moment_comment → 删除那一条（朋友圈没有「默认值」可退回，
@@ -425,6 +429,8 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 	}
 
 	switch rec.UGCType {
+	case model.UGCTypeStatus:
+		return s.ugcRepo.ResolveStatus(ctx, rec, actorID, true)
 	case model.UGCTypeNickname:
 		if rec.UserID == nil {
 			return ErrFlaggedUGCNotFound
