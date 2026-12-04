@@ -1,6 +1,6 @@
 # 元聊 YuanChat — 开发与打包指南
 
-> **最后更新**：2026-11-25（补本地保险库开发入口；整组门禁和真实升级验收仍在进行，未发版）
+> **最后更新**：2026-12-04（本地保险库开发与验收说明）
 >
 > ⚠️ **文档维护规则**：任何 `package.json` scripts、Tauri 配置、环境变量、workflow 的变更，**必须同步更新本文档**。此规则对所有会话生效。
 
@@ -40,6 +40,11 @@ yuanchat/
 并先关闭旧版本写者。认证完成后再开放聊天；密码或系统钥匙丢失不自动删库重建。
 真实验收使用 `pnpm dev:web`、`pnpm dev:desktop` 或 `pnpm dev:android`，不启用 MSW。
 本地设置和 UI 回归与真实后端、系统服务及保数据升级记录分别验收。
+
+Linux 构建本地保险库需要 D-Bus 开发库，Debian 和 Ubuntu 对应 `libdbus-1-dev`。
+原生运行需要当前桌面会话提供 Secret Service。验收使用独立的用户配置和会话总线，
+可以分别验证密钥缺失和服务连接失败，避免改动正在使用的系统密钥。Linux 打包和
+Android 同签名升级记录见 [本地保险库验收](superpowers/research/2026-12-04-local-vault-acceptance.md)。
 
 Web 同源写入冻结接管可用独立验收配置复跑。准备本机真实后端的一对测试账号与单聊，用
 `TASK5_LOGIN_ID`、`TASK5_LOGIN_PASSWORD`、`TASK5_LOCAL_PASSWORD`、

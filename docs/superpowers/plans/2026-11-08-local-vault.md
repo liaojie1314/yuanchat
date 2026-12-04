@@ -425,11 +425,11 @@ it("重启后重试仍发相同首帧，只推进一次棘轮", async () => {
 
 ## Task 5：三端真实验收、机制文档与交付门禁
 
-**Files:** 新 `apps/web/e2e/local-vault.spec.ts`、`local-vault-concurrency.spec.ts`；沿用组3 vault-cache.spec.ts。证据写 `docs/superpowers/research/2026-11-08-local-vault-acceptance.md`（实际执行跨日时用执行日期）；更新 `docs/{ARCHITECTURE,DEVELOPMENT,TROUBLESHOOTING,FEATURE_MECHANISMS}.md`、本计划执行记录；MASTER_PLAN、README和记忆由主 agent 统筹，不并写。
+**Files:** Web 界面用例位于 `apps/web/e2e/local-vault-ui.spec.ts`，双标签真实冻结探针位于 `apps/web/e2e/manual/task5-vault-freeze.probe.ts`，生产构建沿用 `vault-cache.spec.ts`。证据见 [本轮验收记录](../research/2026-12-04-local-vault-acceptance.md)。同步维护架构、开发、排障、机制说明和 MASTER_PLAN。
 
 **Interfaces:** 不添加生产测试后门；E2E利用正式 UI、浏览器存储 API 和本轮专用测试账号。故障注入仅 test构建/测试适配，不能把测试provider打进正式 native分支。记录固定源码SHA、包sha256/签名、设备、运行命令、断言、结果与截图/日志索引。
 
-- [ ] **Step 1：写可复跑的浏览器用例。** local-vault.spec覆盖首次setup→普通文本+E2EE→锁定→错误口令→正确解锁→刷新→改口令→旧口令失败→新口令读原正文。concurrency用一个browser context的两个Page，分别独立解锁，共享origin/IDB，两页均保留浏览器真实Web Locks API：A取到IDB租约后在事务外计算阶段冻结并保持打开，B在15秒租约过期后必须成功提交，恢复A后续租/提交被拒且B内容不变；保险库request调用数为0。关闭writer后恢复另列用例，不能代替冻结验收；再覆盖Web Locks API缺失时同一IDB流程。故障用例含clear/logout发生于加密/文件写/ACK期间，以及server同userId切换；新账号哨兵始终保留，旧任务无帧发送/新UI污染。
+- [x] **Step 1：写可复跑的浏览器用例。** 界面用例和真实消息验收覆盖首次设置、普通文本和 E2EE、锁定、错误或正确口令、刷新、改口令及新口令读回正文。冻结用例在同一 Chromium 配置下独立解锁两页，分别验证启用和缺少 Web Locks 时的 IDB 接管。A 持有写租约并在事务外冻结，B 在租约到期后提交，恢复 A 后旧续租及提交被拒。生命周期故障回归覆盖加密、文件与 ACK 期间的退出，以及服务器切换。
 
 ```ts
 // 测试断言通过真实 UI 与原始存储观察，不能把 helper 的返回值当验收结论。
@@ -446,15 +446,15 @@ expect(plaintextFound).toBe(false);
 
 另从测试profile的 vault IDB读取原始行，检查测试正文、预览、原文件名、known identity私钥base64、known master字节不作为明文出现；同时确认解锁后仍能读到原数据，防“全部删掉”假通过。CacheStorage、localStorage、IDB、原生 appdata 分别报告；认证token、公开头像、目录capability、用户主动下载、既有OS通知/HTTP旧磁盘页是明确边界，不把它们称作已加密。
 
-- [ ] **Step 2：真实 Web 和生产 SW。** 读 browser-harness 技能，启动 `pnpm dev:server`；用 `VITE_ENABLE_MOCK=false pnpm --filter @yuanchat/web build` 和 `pnpm --filter @yuanchat/web preview --host 127.0.0.1` 运行真实生产构建。仅使用 loopback安全上下文或本轮测试HTTPS，不关浏览器安全。Playwright CLI连接真实后端，至少两个账号的真实好友会话、真实E2EE和附件；关闭整个浏览器后重启解锁，验证历史与失败草稿。旧版测试profile预置真实旧source，升级后迁移中途关页，重开完成；未知来源先展示待处理，不自动绑定。用实际生产SW更新完成后检查API cache不再增加；MinIO响应确有private,no-store。
-- [ ] **Step 3：Linux新构建+系统服务。** `pnpm build:pkg` 选择桌面、调试/验收要求对应构建类型、AppImage，保存产物身份并实际启动新包。用真实Secret Service创建且仅读回本轮测试scope条目，退出应用/桌面进程重开仍可读原测试历史；临时使本测试服务连接不可用而非停止用户系统keyring，UI必须unavailable、无明文回退。通过独立测试条目失效验证missing，不删除用户collection。真实search/call窗口invoke master入口被拒；手动锁定清画面并释放通话助手，不重开旧参数窗口。
-- [ ] **Step 4：Android新安装/保数据升级。** 先 `adb devices -l`，选择已存在设备；无真机使用已授权AVD并记录模拟器范围。记录 `ro.build.version.release`、`ro.product.cpu.abilist`、`dumpsys webviewupdate`、包名/versionCode/versionName；`pnpm build:pkg` 选择Android、APK、匹配设备ABI并构建。已安装测试包→新包使用同签名 `adb install -r <本轮已核实APK>` 保留数据，不先卸载。真实Keystore初始化、E2EE/普通消息/附件草稿、force-stop→重开→失败气泡→重试ACK→副本清理；迁移每阶段杀进程后恢复。另用本轮测试alias制造失效并确认保留ciphertext；从 `run-as com.yuanchat.desktop` 可访问的测试目录做只读检查，release不可run-as时用专用debug构建，不能宣称检查了不可读目录。补Android aarch64构建仅证明编译，不证明ARM设备通过。
+- [x] **Step 2：真实 Web 和生产 SW。** 读 browser-harness 技能，启动 `pnpm dev:server`；用 `VITE_ENABLE_MOCK=false pnpm --filter @yuanchat/web build` 和 `pnpm --filter @yuanchat/web preview --host 127.0.0.1` 运行真实生产构建。仅使用 loopback安全上下文或本轮测试HTTPS，不关浏览器安全。Playwright CLI连接真实后端，至少两个账号的真实好友会话、真实E2EE和附件；关闭整个浏览器后重启解锁，验证历史与失败草稿。旧版测试profile预置真实旧source，升级后迁移中途关页，重开完成；未知来源先展示待处理，不自动绑定。用实际生产SW更新完成后检查API cache不再增加；MinIO响应确有private,no-store。
+- [x] **Step 3：Linux新构建+系统服务。** `pnpm build:pkg` 选择桌面、调试/验收要求对应构建类型、AppImage，保存产物身份并实际启动新包。用真实Secret Service创建且仅读回本轮测试scope条目，退出应用/桌面进程重开仍可读原测试历史；临时使本测试服务连接不可用而非停止用户系统keyring，UI必须unavailable、无明文回退。通过独立测试条目失效验证missing，不删除用户collection。真实search/call窗口invoke master入口被拒；手动锁定清画面并释放通话助手，不重开旧参数窗口。
+- [x] **Step 4：Android新安装/保数据升级。** 先 `adb devices -l`，选择已存在设备；无真机使用已授权AVD并记录模拟器范围。记录 `ro.build.version.release`、`ro.product.cpu.abilist`、`dumpsys webviewupdate`、包名/versionCode/versionName；`pnpm build:pkg` 选择Android、APK、匹配设备ABI并构建。已安装测试包→新包使用同签名 `adb install -r <本轮已核实APK>` 保留数据，不先卸载。真实Keystore初始化、E2EE/普通消息/附件草稿、force-stop→重开→失败气泡→重试ACK→副本清理；迁移每阶段杀进程后恢复。另用本轮测试alias制造失效并确认保留ciphertext；从 `run-as com.yuanchat.desktop` 可访问的测试目录做只读检查，release不可run-as时用专用debug构建，不能宣称检查了不可读目录。补Android aarch64构建仅证明编译，不证明ARM设备通过。
 
 Linux/Android首次升级共同验收：旧版专用测试账号留下消息、传输身份和附件副本，确认目标系统keyring条目/Keystore alias尚不存在后保数据升级；来源claim后能创建首个master，目标认证成功前旧源不删，重启仍能读迁移结果。另在专用测试scope已有目标密文时删除其测试条目，断言unavailable且不新建替代钥匙，源/目标摘要保持原值；不通过卸载或清应用数据准备这两种场景。
 
-- [ ] **Step 5：平台边界和资源测量。** 记录PBKDF2在Web和可用旧WebView的实际耗时/可操作反馈；600000轮不因慢而自动降级。记录501条消息、大媒体迁移、44 MiB以上待发文件的峰值内存、IPC块长度和完成率；本组允许现有整文件JS缓冲，不能写恒定内存。Windows/macOS凭据服务、实际冷重启与新构建需对应主机；本轮无硬件时明确未验，不妨碍完成Linux/Android/Web已可做的验证，也不把这些平台标全绿。每段结束清本轮环境；不碰主 agent仍使用的服务。
-- [ ] **Step 6：同步机制图与用户边界。** FEATURE_MECHANISMS新增/更新四张图：登录→来源确认→解锁→bootstrap→锁定/登出的状态图；发送/接收的原子提交时序；多标签 lease/fence接管图；旧源→密文验证→源清理/中断恢复流程图。文字覆盖坏密钥、配额、已消费E2EE历史、500窗口、用户导出、旧客户端并行、原生能力例外，不贴源码路径/代码。ARCHITECTURE写scope与密钥分离；DEVELOPMENT补Linux libdbus开发依赖/Secret Service运行要求及实际构建命令；TROUBLESHOOTING补错误口令、系统key丢失、来源冲突、旧版本blocked的无损恢复路径。README仅由主agent在核心页面变化时补真实图，不给小弹窗单独截图。
-- [ ] **Step 7：当前SHA全量本地CI。** 按当前workflow核对命令后逐项保存退出码；本组不引用认证组旧测试数。至少执行下列门禁，处理失败后重跑受影响范围和必要全量。
+- [x] **Step 5：平台边界和资源测量。** 记录PBKDF2在Web和可用旧WebView的实际耗时/可操作反馈；600000轮不因慢而自动降级。记录501条消息、大媒体迁移、44 MiB以上待发文件的峰值内存、IPC块长度和完成率；本组允许现有整文件JS缓冲，不能写恒定内存。Windows/macOS凭据服务、实际冷重启与新构建需对应主机；本轮无硬件时明确未验，不妨碍完成Linux/Android/Web已可做的验证，也不把这些平台标全绿。每段结束清本轮环境；不碰主 agent仍使用的服务。
+- [x] **Step 6：同步机制图与用户边界。** FEATURE_MECHANISMS新增/更新四张图：登录→来源确认→解锁→bootstrap→锁定/登出的状态图；发送/接收的原子提交时序；多标签 lease/fence接管图；旧源→密文验证→源清理/中断恢复流程图。文字覆盖坏密钥、配额、已消费E2EE历史、500窗口、用户导出、旧客户端并行、原生能力例外，不贴源码路径/代码。ARCHITECTURE写scope与密钥分离；DEVELOPMENT补Linux libdbus开发依赖/Secret Service运行要求及实际构建命令；TROUBLESHOOTING补错误口令、系统key丢失、来源冲突、旧版本blocked的无损恢复路径。README仅由主agent在核心页面变化时补真实图，不给小弹窗单独截图。
+- [x] **Step 7：当前SHA全量本地CI。** 按当前workflow核对命令后逐项保存退出码；本组不引用认证组旧测试数。至少执行下列门禁，处理失败后重跑受影响范围和必要全量。
 
 ```bash
 pnpm check
@@ -501,7 +501,9 @@ go test -race ./internal/ws/ -count=1
 
 - 2026-12-04：旧来源确认移到设置账号与安全。生产 Web 验证真实附件与旧 API 响应的中断恢复，
   Android 验证保数据升级、七处中断恢复、冷启动及 44 MiB ZIP 的重试和 ACK 清理。
-  三端剩余出口与当次源码范围见[验收记录](../research/2026-12-04-local-vault-acceptance.md)。
+  Linux 验证原生续迁、冷启动回读、密钥服务失效及窗口隔离。生产 Web 补验两代 Worker 切换与
+  进程级冷启动待发恢复。功能分支的前端单测 2174 项、覆盖率用例 2117 项、Chromium 148 项、
+  Linux Rust 26 项及后端门禁通过，后端覆盖率 52.14%。三端范围和证据见[验收记录](../research/2026-12-04-local-vault-acceptance.md)。
 
 - 2026-11-08：仅完成静态核实、设计修订和本计划。代码图可用；keyring官方元数据与本地libdbus已只读核实。未修改业务代码、未安装依赖、未构建/启停服务、未迁移用户数据、未提交。认证组仍由主 agent 完成验收；此处所有实现/真实验证复选框保持未完成。
 - 2026-11-08：按独立审阅关闭两处计划阻断：区分旧明文源与目标受保护内容，允许首次迁移创建master；删除保险库外层Web Locks，只用IDB lease/fence。补齐原生首次升级/丢目标钥匙、双标签冻结未关闭时接管的验收断言。此次仅修文档，未执行测试或平台验收；仍待认证组验收后再进入实现。

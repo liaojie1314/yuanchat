@@ -816,6 +816,10 @@ gh workflow run release.yml --ref main -f tag=v0.4.0 -f ref=main -f only=desktop
 不要清缓存或删库重建。来源冲突先关闭旧版本和未响应协议的页面，再核对服务器与账号
 归属。手动锁定清画面并保留密文，重新打开页面不代表已经解锁。
 
+确认导入时若登录已经失效，先重新登录同一服务器及账号，再回到「账号与安全」继续。
+刷新暂时失败时恢复连接后重试，旧来源会保留。Linux 测试配置的 Secret Service 不可用时，
+在对应的隔离会话中恢复服务后再重试。
+
 完整界面与原生验收状态见[本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)。
 
 1. **确认所有基础设施已启动**：`docker compose -f deploy/docker-compose.yml ps`

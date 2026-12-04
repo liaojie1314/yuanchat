@@ -516,7 +516,7 @@ GC 保留全部已登记的 `app_releases.object_key`，包括草稿和回滚包
 认证存储、单一 IDB lease/fence 写入、Web 独立本地口令包装、原生系统钥匙及认证分块。
 传输身份、棘轮和本地主密钥互相独立；原生主密钥入口只允许主窗口。Web 与原生入口在
 React 挂载前安装来源与生命周期适配，主布局通过 VaultGate 控制正文页面和聊天 bootstrap。
-这一接线仍在整组门禁及真实升级验收中，尚未作为正式版本交付。
+实测范围和正式交付边界见 [本地保险库验收记录](superpowers/research/2026-12-04-local-vault-acceptance.md)。
 
 迁移控制库唯一认领旧物理来源；先固定目标标识并认领，再初始化首个 master。
 目标写入和 journal 原子提交，认证读回后，在当前租约及生命周期仍有效时比较旧源并删除。
@@ -541,7 +541,7 @@ activate 不直接删除旧 API CacheStorage。页面版本握手及逐响应认
 生命周期在 Gate 外安装；手动锁定保留密文，主动登出选择性清内容，窗口退休仅释放内存。
 广播或持久提示不含正文，接收方及回前台先认证磁盘代次；REST、媒体 URL、下载、搜索和
 通话窗口拒绝旧上下文。迁移层已有范围复审，当前业务接线、真实系统服务和三端
-保数据升级仍待完整验收。详见 [本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)
+保数据升级的条件与平台范围见 [本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)
 与 [迁移层复审](superpowers/research/2026-11-14-vault-migration-rereview.md)。
 
 ---
