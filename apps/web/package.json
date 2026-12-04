@@ -32,6 +32,7 @@
   "devDependencies": {
     "@playwright/test": "^1.61.0",
     "@sentry/vite-plugin": "^5.4.0",
+    "@types/node": "22.19.21",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",

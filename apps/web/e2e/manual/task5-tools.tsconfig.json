@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "paths": { "@vault-test/*": ["../../../../packages/shared/src/*"] }
+  },
+  "include": [
+    "../../src/vite-env.d.ts",
+    "../adapters/proofCorrelation.ts",
+    "../adapters/vault-freeze.ts",
+    "./task5-vault-freeze.probe.ts",
+    "./task5-freeze.config.ts",
+    "./proof-correlation.selfcheck.ts",
+    "./vault-vite.config.ts"
+  ]
+}

@@ -248,6 +248,9 @@ importers:
       '@sentry/vite-plugin':
         specifier: ^5.4.0
         version: 5.4.0(rollup@4.61.1)
+      '@types/node':
+        specifier: 22.19.21
+        version: 22.19.21
       '@types/react':
         specifier: ^19.0.0
         version: 19.2.17

@@ -41,6 +41,21 @@ yuanchat/
 真实验收使用 `pnpm dev:web`、`pnpm dev:desktop` 或 `pnpm dev:android`，不启用 MSW。
 本地设置和 UI 回归与真实后端、系统服务及保数据升级记录分别验收。
 
+Web 同源写入冻结接管可用独立验收配置复跑。准备本机真实后端的一对测试账号与单聊，用
+`TASK5_LOGIN_ID`、`TASK5_LOGIN_PASSWORD`、`TASK5_LOCAL_PASSWORD`、
+`TASK5_CONVERSATION_LABEL`（对端昵称）、`TASK5_CONVERSATION_ID` 配置夹具。
+`TASK5_DEV_ORIGIN` 与 `TASK5_FREEZE_CDP_URL` 分别指向本地验收 Vite 和专用 Chromium
+的回环端口，`TASK5_QA_DIR` 指向仓库外的证据目录。每个条件使用独立的新浏览器配置。
+
+```bash
+VITE_ENABLE_MOCK=false pnpm --filter @yuanchat/web dev --host 127.0.0.1 --port 5181 --config e2e/manual/vault-vite.config.ts
+pnpm --filter @yuanchat/web exec playwright test --config e2e/manual/task5-freeze.config.ts --grep 'Locks=true'
+pnpm --filter @yuanchat/web exec playwright test --config e2e/manual/task5-freeze.config.ts --grep 'Locks=false'
+```
+
+第二个验收命令前，将 CDP 地址切到新配置启动的浏览器。受保护库的租约接管与普通文件
+Web 目录写入是两种机制，目录直写仍要求 Web Locks。
+
 ## 前置条件
 
 | 工具                 | 版本要求 | 用途                          |
