@@ -177,7 +177,13 @@ export interface ServerFrames {
     /** 当前发送者头像快照；旧服务端不发送时由现有联系人资料兜底。 */
     sender_avatar_url?: string | null;
   };
-  "message.read": { conversation_id: string; user_id: string; seq: number };
+  "message.read": {
+    conversation_id: string;
+    user_id: string;
+    seq: number;
+    /** 群聊中排除接收者后的最低水位，旧服务端省略。 */
+    others_min_read_seq?: number;
+  };
   "message.recalled": {
     message_id: string;
     conversation_id: string;

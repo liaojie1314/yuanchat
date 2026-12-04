@@ -338,6 +338,8 @@ type ReadReceiptPayload struct {
 	ConversationID uuid.UUID `json:"conversation_id"`
 	UserID         uuid.UUID `json:"user_id"`
 	Seq            int64     `json:"seq"`
+	// OthersMinReadSeq 是群聊中排除接收者后的最小已读水位，0 与缺省含义不同。
+	OthersMinReadSeq *int64 `json:"others_min_read_seq,omitempty"`
 }
 
 // TypingEventPayload 正在输入推送，推给会话其他成员。

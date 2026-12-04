@@ -74,6 +74,11 @@ func TestGoldenServerFramesDecodeIntoPayloadStructs(t *testing.T) {
 				if err := dec.Decode(&p); err != nil {
 					t.Fatalf("decode into MessageRecalledPayload: %v", err)
 				}
+			case TypeMessageRead:
+				var p ReadReceiptPayload
+				if err := dec.Decode(&p); err != nil {
+					t.Fatalf("decode into ReadReceiptPayload: %v", err)
+				}
 			case TypeCallIncoming:
 				var p CallIncomingPayload
 				if err := dec.Decode(&p); err != nil {
@@ -114,6 +119,7 @@ func payloadPrototypes() map[string]any {
 		TypeMessageReceive:     ReceivePayload{},
 		TypeMessageEdited:      MessageEditedPayload{},
 		TypeMessageRecalled:    MessageRecalledPayload{},
+		TypeMessageRead:        ReadReceiptPayload{},
 		TypeCallIncoming:       CallIncomingPayload{},
 		TypeCallState:          CallStatePayload{},
 		TypeCallSignal:         CallSignalPayload{},

@@ -272,7 +272,7 @@ interface MessageState {
     seq: number,
     timestamp: number,
   ) => Promise<void>;
-  /** WebSocket message.read：把自己 seq ≤ 给定值的消息标记为已读 */
+  /** 按会话的已读水位同步本账号已送达的气泡。 */
   applyRead: (convId: string, seq: number) => void;
   /**
    * WebSocket message.recalled：把目标消息翻成撤回占位（清空 text）。
@@ -430,6 +430,7 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
           messagesByConv: {
             ...state.messagesByConv,
             [convId]: mergeVisible(
+              convId,
               stored,
               (state.messagesByConv[convId] ?? []).filter((message) => message.seq === undefined),
             ),
@@ -457,7 +458,11 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
         set((state) => ({
           messagesByConv: {
             ...state.messagesByConv,
-            [conversationId]: mergeVisible(local, state.messagesByConv[conversationId] ?? []),
+            [conversationId]: mergeVisible(
+              conversationId,
+              local,
+              state.messagesByConv[conversationId] ?? [],
+            ),
           },
         }));
       const page = await fetchMessages(
@@ -474,7 +479,11 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       set((state) => ({
         messagesByConv: {
           ...state.messagesByConv,
-          [conversationId]: mergeVisible(stored, state.messagesByConv[conversationId] ?? []),
+          [conversationId]: mergeVisible(
+            conversationId,
+            stored,
+            state.messagesByConv[conversationId] ?? [],
+          ),
         },
         hasMoreByConv: { ...state.hasMoreByConv, [conversationId]: page.hasMore },
       }));
@@ -505,7 +514,11 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       set((state) => ({
         messagesByConv: {
           ...state.messagesByConv,
-          [conversationId]: mergeVisible(stored, state.messagesByConv[conversationId] ?? []),
+          [conversationId]: mergeVisible(
+            conversationId,
+            stored,
+            state.messagesByConv[conversationId] ?? [],
+          ),
         },
         hasMoreByConv: { ...state.hasMoreByConv, [conversationId]: page.hasMore },
       }));
@@ -786,7 +799,8 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
     void retryPreparedMessage(currentVault(), message, get);
   },
 
-  receiveMessage: (msg) => {
+  receiveMessage: (incoming) => {
+    const msg = withReadStatus(incoming, othersReadSeqOf(incoming.conversationId));
     set((s) => {
       const list = s.messagesByConv[msg.conversationId] ?? [];
       // 去重：自己其他入口的回显（clientMsgId）或重复推送（id）
@@ -867,6 +881,7 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
         messagesByConv: {
           ...state.messagesByConv,
           [convId]: mergeVisible(
+            convId,
             [actual.dto as ChatMessage],
             (state.messagesByConv[convId] ?? []).filter(
               (message) => message.clientMsgId !== clientMsgId && message.id !== messageId,
@@ -880,16 +895,13 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
   },
 
   applyRead: (convId, seq) =>
-    set((s) => ({
-      messagesByConv: {
-        ...s.messagesByConv,
-        [convId]: (s.messagesByConv[convId] ?? []).map((m) =>
-          m.isSelf && m.status === "sent" && typeof m.seq === "number" && m.seq <= seq
-            ? { ...m, status: "read" as const }
-            : m,
-        ),
-      },
-    })),
+    set((s) => {
+      const messages = s.messagesByConv[convId];
+      if (!messages) return s;
+      const next = messages.map((m) => withReadStatus(m, seq));
+      if (next.every((m, index) => m === messages[index])) return s;
+      return { messagesByConv: { ...s.messagesByConv, [convId]: next } };
+    }),
 
   applyRecall: async (convId, messageId, _operatorName) => {
     const ctx = currentVault();
@@ -1575,7 +1587,23 @@ async function assertMessageContext(ctx: VaultContext): Promise<void> {
   await readVaultRow(ctx, LIFECYCLE_ADDRESS);
   assertVaultCurrent(ctx);
 }
-function mergeVisible(incoming: ChatMessage[], current: ChatMessage[]): ChatMessage[] {
+/** 消息行只保存送达，明细视图根据已认证会话水位计算是否已读。 */
+function withReadStatus(message: ChatMessage, readSeq: number): ChatMessage {
+  if (
+    !message.isSelf ||
+    message.seq === undefined ||
+    (message.status !== "sent" && message.status !== "read")
+  )
+    return message;
+  const status = message.seq <= readSeq ? "read" : "sent";
+  return message.status === status ? message : { ...message, status };
+}
+
+function mergeVisible(
+  convId: string,
+  incoming: ChatMessage[],
+  current: ChatMessage[],
+): ChatMessage[] {
   const result = [...incoming];
   for (const message of current)
     if (
@@ -1585,9 +1613,10 @@ function mergeVisible(incoming: ChatMessage[], current: ChatMessage[]): ChatMess
       )
     )
       result.push(message);
-  return result.sort(
-    (a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER),
-  );
+  const readSeq = othersReadSeqOf(convId);
+  return result
+    .map((message) => withReadStatus(message, readSeq))
+    .sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
 }
 async function persistHistoryPage(
   ctx: VaultContext,

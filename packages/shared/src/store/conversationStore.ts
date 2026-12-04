@@ -27,7 +27,7 @@ import { currentVault, assertVaultCurrent } from "../vault/runtime";
 import { VaultError, type VaultContext } from "../vault/types";
 import { getConversation, prepareConversationWrite } from "../localdb/conversations";
 import { listMessagesDesc } from "../localdb/messages";
-import type { ChatMessage } from "./messageStore";
+import { useMessageStore, type ChatMessage } from "./messageStore";
 import { withVaultWrite, commitVaultBatch } from "../vault/writer";
 import { reportVaultFailure } from "./localStoreLifecycle";
 import {
@@ -131,6 +131,8 @@ interface ConversationState {
   addConversation: (conv: Conversation) => Promise<void>;
   /** 更新某个会话的部分字段 */
   updateConversation: (id: string, partial: Partial<Conversation>) => Promise<void>;
+  /** 接收一条已读回执；读者上报与相对本账号的聚合水位分别处理。 */
+  applyReadReceipt: (id: string, isSelf: boolean, seq: number, othersMin?: number) => Promise<void>;
   /** 收到新消息：更新预览/时间/lastSeq，非活跃会话未读 +1，会话置顶到列表首位 */
   applyIncoming: (convId: string, preview: string, time: string, seq: number) => Promise<void>;
   /** 增加指定会话的未读计数（收到新消息时调用） */
@@ -151,6 +153,10 @@ interface ConversationState {
   clearMention: (conversationId: string) => Promise<void>;
 }
 
+type ConversationPatch =
+  | Partial<Conversation>
+  | ((previous: Conversation) => Partial<Conversation> | undefined);
+
 /**
  * 会话 Store Hook
  *
@@ -168,12 +174,14 @@ interface ConversationState {
 async function persistPartial(
   ctx: VaultContext,
   id: string,
-  partial: Partial<Conversation>,
+  patch: ConversationPatch,
 ): Promise<Conversation> {
   return withVaultWrite(ctx, async (lease) => {
     const old = await getConversation(ctx, id);
     if (!old) throw new VaultError("conflict");
     const previous = old.dto as Conversation;
+    const partial = typeof patch === "function" ? patch(previous) : patch;
+    if (!partial) return previous;
     const dto: Conversation = { ...previous, ...partial };
     dto.lastSeq = Math.max(previous.lastSeq ?? 0, partial.lastSeq ?? 0);
     if (partial.myLastReadSeq !== undefined) {
@@ -187,11 +195,31 @@ async function persistPartial(
         throw new VaultError("corrupt");
       dto.myLastReadSeq = Math.max(confirmed, partial.myLastReadSeq);
     }
+    if (dto.type === "group" && dto.memberCount === 1) dto.othersMinReadSeq = 0;
     await commitVaultBatch(lease, [
       await prepareConversationWrite(lease, { ...old, dto, updatedAt: Date.now() }),
     ]);
     return dto;
   });
+}
+
+/** 会话变更先进入保险库，再同步视图和已送达气泡。 */
+async function updateConversation(id: string, patch: ConversationPatch): Promise<void> {
+  if (!useConversationStore.getState().conversations.some((c) => c.id === id)) return;
+  let ctx: VaultContext | undefined;
+  try {
+    ctx = currentVault();
+    const updated = await persistPartial(ctx, id, patch);
+    assertVaultCurrent(ctx);
+    const previous = useConversationStore.getState().conversations.find((c) => c.id === id);
+    useConversationStore.setState((s) => ({
+      conversations: s.conversations.map((c) => (c.id === id ? updated : c)),
+    }));
+    if (previous && (updated.othersMinReadSeq ?? 0) !== (previous.othersMinReadSeq ?? 0))
+      useMessageStore.getState().applyRead(id, updated.othersMinReadSeq ?? 0);
+  } catch (error) {
+    reportVaultFailure(error, ctx);
+  }
 }
 
 /** 会话列表与选择状态，业务变更先等待受保护投影。 */
@@ -233,6 +261,8 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
       const projected = await hydrateConversationList(ctx);
       assertVaultCurrent(ctx);
       set({ conversations: projected, loading: false });
+      for (const conv of projected)
+        useMessageStore.getState().applyRead(conv.id, conv.othersMinReadSeq ?? 0);
     } catch (error) {
       reportVaultFailure(error, ctx);
       if (ctx) {
@@ -260,18 +290,31 @@ export const useConversationStore = create<ConversationState>()((set, get) => ({
     }
   },
 
-  updateConversation: async (id, partial) => {
-    if (!get().conversations.some((c) => c.id === id)) return;
-    let ctx: VaultContext | undefined;
-    try {
-      ctx = currentVault();
-      const updated = await persistPartial(ctx, id, partial);
-      assertVaultCurrent(ctx);
-      set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? updated : c)) }));
-    } catch (error) {
-      reportVaultFailure(error, ctx);
-    }
-  },
+  updateConversation,
+
+  applyReadReceipt: (id, isSelf, seq, othersMin) =>
+    updateConversation(id, (previous) => {
+      const patch: Partial<Conversation> = {};
+      const others = previous.type === "group" ? othersMin : isSelf ? undefined : seq;
+      if (
+        others !== undefined &&
+        Number.isSafeInteger(others) &&
+        others > (previous.othersMinReadSeq ?? 0) &&
+        !(previous.type === "group" && previous.memberCount === 1)
+      )
+        patch.othersMinReadSeq = others;
+
+      const myRead = previous.myLastReadSeq ?? 0;
+      if (isSelf && seq >= myRead) {
+        if (seq > myRead) patch.myLastReadSeq = seq;
+        // 迟到的自己设备回执没覆盖更新的消息时，保留列表的未读和 @ 提示。
+        if (seq >= (previous.lastSeq ?? 0) && (previous.unreadCount || previous.mentionUnread)) {
+          patch.unreadCount = 0;
+          patch.mentionUnread = false;
+        }
+      }
+      return Object.keys(patch).length ? patch : undefined;
+    }),
 
   removeConversation: async (id) => {
     let ctx: VaultContext | undefined;

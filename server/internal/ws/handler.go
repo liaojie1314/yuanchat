@@ -517,20 +517,27 @@ func (h *Handler) handleRead(c *Client, env *Envelope) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
-	memberIDs, err := h.msgSvc.MarkRead(ctx, c.userID, p.ConversationID, p.Seq)
+	result, err := h.msgSvc.MarkRead(ctx, c.userID, p.ConversationID, p.Seq)
+	if errors.Is(err, service.ErrInvalidReadSeq) {
+		c.sendError(400, "invalid message.read seq", "")
+		return
+	}
 	if err != nil {
 		h.logger.Warn("mark read failed", zap.Error(err), zap.String("user_id", c.userID.String()))
 		return
 	}
 
-	// 推给全部成员（含读者自己的其他设备，用于多端未读数同步）
-	receipt, err := Encode(TypeMessageRead, ReadReceiptPayload{
-		ConversationID: p.ConversationID,
-		UserID:         c.userID,
-		Seq:            p.Seq,
-	})
-	if err == nil {
-		h.hub.SendToUsers(memberIDs, receipt)
+	// 按接收者水位分组投递到账号的全部连接，含读者自己的其他设备。
+	for _, audience := range result.Audiences {
+		receipt, err := Encode(TypeMessageRead, ReadReceiptPayload{
+			ConversationID:   p.ConversationID,
+			UserID:           c.userID,
+			Seq:              result.Seq,
+			OthersMinReadSeq: audience.OthersMinReadSeq,
+		})
+		if err == nil {
+			h.hub.SendToUsers(audience.UserIDs, receipt)
+		}
 	}
 }
 

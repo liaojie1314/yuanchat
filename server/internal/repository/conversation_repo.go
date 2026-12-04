@@ -128,6 +128,19 @@ func (r *ConversationRepository) UpdateLastReadSeq(ctx context.Context, convID, 
 		Updates(map[string]any{"last_read_seq": seq, "mention_unread": false}).Error
 }
 
+// MemberReadSeqs 读取活跃会话当前成员的已读水位，按最小水位优先排序。
+func (r *ConversationRepository) MemberReadSeqs(ctx context.Context, convID uuid.UUID) ([]model.ConversationMember, error) {
+	var members []model.ConversationMember
+	err := r.db.WithContext(ctx).
+		Table("conversation_members cm").
+		Select("cm.user_id, cm.last_read_seq").
+		Joins("JOIN conversations c ON c.id = cm.conversation_id AND c.deleted_at IS NULL").
+		Where("cm.conversation_id = ?", convID).
+		Order("cm.last_read_seq ASC").
+		Scan(&members).Error
+	return members, err
+}
+
 // SetMentionUnread 将指定成员的 mention_unread 置为 true（仅当当前为 false 时更新，
 // 避免因群消息重复触发写热点）。
 func (r *ConversationRepository) SetMentionUnread(ctx context.Context, convID uuid.UUID, userIDs []uuid.UUID) error {

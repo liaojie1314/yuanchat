@@ -40,11 +40,19 @@ async function projectedRow(
       ? await getOutbox(ctx, old.previewMessageId)
       : null;
   const keepPreview = confirmedPreview || pending?.conversationId === conv.id;
+  // 同一成员数的迟到列表不能覆盖更近的回执。群只剩本人时遵守服务端的空集合水位。
+  const othersMinReadSeq =
+    conv.type === "group" && conv.memberCount === 1
+      ? 0
+      : previous?.type === conv.type && previous.memberCount === conv.memberCount
+        ? Math.max(previous.othersMinReadSeq ?? 0, conv.othersMinReadSeq ?? 0)
+        : conv.othersMinReadSeq;
   return {
     id: conv.id,
     dto: {
       ...conv,
       lastSeq: Math.max(currentSeq, incomingSeq),
+      othersMinReadSeq,
       ...(keepPreview ? { lastMessage: previous?.lastMessage, lastTime: previous?.lastTime } : {}),
     },
     maxSeq: old?.maxSeq ?? 0,
