@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { ShieldCheck } from "lucide-react";
 import { useAuthStore } from "@yuanchat/shared";
 import { useVaultStore } from "@yuanchat/shared";
 import type { VaultContext } from "@yuanchat/shared";
@@ -111,24 +112,33 @@ function VaultControls({ context }: { context: VaultContext }) {
   }
   const disabled = busy || storeBusy;
   return (
-    <section className="bg-surface-container-low min-w-0 space-y-3 rounded-lg p-4">
-      <h3 className="text-title-md text-on-surface">{t("vault.title")}</h3>
-      <p className="text-body-md text-on-surface-variant">
+    <section
+      aria-labelledby={id + "-title"}
+      className="border-outline-variant bg-surface-container-low min-w-0 rounded-lg border p-4"
+    >
+      <h3
+        id={id + "-title"}
+        className="text-body-md text-on-surface flex items-center gap-1.5 font-medium"
+      >
+        <ShieldCheck size={15} aria-hidden="true" className="text-primary shrink-0" />
+        {t("vault.title")}
+      </h3>
+      <p className="text-label-md text-on-surface-variant mt-0.5">
         {t(native ? "vault.nativeProtection" : "vault.webProtection")}
       </p>
-      <p className="text-body-md text-on-surface-variant">{t("vault.historyBoundary")}</p>
+      <p className="text-label-sm text-on-surface-variant mt-3">{t("vault.historyBoundary")}</p>
       {error && (
-        <p role="alert" className="text-body-md text-error break-words">
+        <p role="alert" className="text-body-md text-error mt-3 break-words">
           {t(error)}
         </p>
       )}
       {changed && (
-        <p role="status" className="text-body-md text-primary">
+        <p role="status" className="text-body-md text-primary mt-3">
           {t("vault.passwordChanged")}
         </p>
       )}
       {!native && editing && (
-        <form className="space-y-2" onSubmit={(event) => void save(event)}>
+        <form className="mt-3 space-y-2" onSubmit={(event) => void save(event)}>
           <label htmlFor={id + "-password"} className="text-body-md block">
             {t("vault.password")}
           </label>
@@ -186,7 +196,7 @@ function VaultControls({ context }: { context: VaultContext }) {
           </div>
         </form>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="border-outline-variant mt-3 flex flex-wrap gap-2 border-t pt-3">
         {!native && !editing && (
           <Button
             variant="secondary"

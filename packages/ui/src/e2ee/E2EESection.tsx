@@ -151,14 +151,14 @@ function E2EEControls({ context, enabled }: { context: VaultContext; enabled: bo
   return (
     <section
       aria-label={t("e2ee.title")}
-      className="border-outline-variant bg-surface-container-low mb-6 min-w-0 rounded-lg border p-4"
+      className="border-outline-variant bg-surface-container-low min-w-0 rounded-lg border p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-body-md text-on-surface flex items-center gap-1.5 font-medium">
-            <Lock size={15} className="text-primary shrink-0" />
+          <h3 className="text-body-md text-on-surface flex items-center gap-1.5 font-medium">
+            <Lock size={15} aria-hidden="true" className="text-primary shrink-0" />
             {t("e2ee.title")}
-          </p>
+          </h3>
           <p className="text-label-md text-on-surface-variant mt-0.5">
             {enabled === null
               ? t("common.loading")

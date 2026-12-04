@@ -113,7 +113,7 @@ export function AccountSection({
 }) {
   const { t } = useTranslation();
   return (
-    <div>
+    <div className="space-y-4">
       <SectionHeader title={t("settings.account")} desc={t("settings.accountDesc")} />
       <LocalVaultSection />
       {/* 端到端加密：开关 + PIN 备份/恢复 */}

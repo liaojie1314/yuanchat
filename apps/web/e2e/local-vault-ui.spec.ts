@@ -59,3 +59,31 @@ test("更改本地口令后拒绝旧口令，新口令可在重载后解锁", as
   await page.reload();
   await unlockVault(page, changed);
 });
+
+for (const width of [1280, 320]) {
+  test(`账号与安全在 ${width}px 使用一致且有间距的保护卡片`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setAuth(page);
+    await page.getByRole("link", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: /^账号与安全/ }).click();
+
+    const vault = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "本地保险库", exact: true }),
+    });
+    const encryption = page.getByRole("region", { name: "端到端加密" });
+    await expect(vault).toBeVisible();
+    await expect(encryption).toBeVisible();
+    for (const property of ["border-top-width", "border-top-color", "border-radius", "padding"]) {
+      const expected = await encryption.evaluate(
+        (card, name) => getComputedStyle(card).getPropertyValue(name),
+        property,
+      );
+      await expect(vault).toHaveCSS(property, expected);
+    }
+    const first = (await vault.boundingBox())!;
+    const next = (await encryption.boundingBox())!;
+    expect(next.y - (first.y + first.height)).toBeGreaterThanOrEqual(12);
+    expect(next.width).toBeCloseTo(first.width, 1);
+    expect(first.x + first.width).toBeLessThanOrEqual(width);
+  });
+}
