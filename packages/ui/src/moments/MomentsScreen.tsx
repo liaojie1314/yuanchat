@@ -221,8 +221,8 @@ export function MomentsScreen({ userId }: { userId?: string }) {
         <RefreshButton onRefresh={handleRefresh} />
         {userId ? null : (
           <>
-            {/* 角标放在圆形按钮外，避免按钮裁剪文字和胶囊边缘。 */}
-            <div className="relative shrink-0">
+            {/* 给角标预留空间，保证大字号时铃铛和右侧操作仍各自可见。 */}
+            <div className="relative mr-[max(10px,0.8rem)] shrink-0">
               <button
                 type="button"
                 onClick={() => navigate("/moments/activities")}
@@ -239,7 +239,7 @@ export function MomentsScreen({ userId }: { userId?: string }) {
                 <span
                   data-testid="moments-unread"
                   aria-hidden
-                  className="text-label-sm pointer-events-none absolute top-0 right-0 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 py-px leading-normal font-bold whitespace-nowrap text-white"
+                  className="text-label-sm pointer-events-none absolute -top-1 left-[calc(50%_+_9px)] inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 py-px leading-normal font-bold whitespace-nowrap text-white"
                 >
                   {unreadCount > 99 ? "99+" : unreadCount}
                 </span>
