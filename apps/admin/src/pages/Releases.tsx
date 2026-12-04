@@ -14,7 +14,7 @@
 import { useCallback, useRef, useState } from "react";
 import { ANDROID_RELEASE_ARCHES, ApiError, captureException } from "@yuanchat/shared";
 import { useTranslation } from "react-i18next";
-import { ConfirmDialog } from "@yuanchat/ui";
+import { ConfirmDialog, Select } from "@yuanchat/ui";
 import { cn } from "@yuanchat/shared/utils";
 import {
   listReleases,
@@ -67,7 +67,10 @@ const EMPTY_FORM: CreateReleaseBody = {
   mandatory: false,
 };
 
-const PLATFORMS = ["linux", "windows", "darwin", "android"] as const;
+const PLATFORM_OPTIONS = ["linux", "windows", "darwin", "android"].map((value) => ({
+  value,
+  label: value,
+}));
 const ARCHES = ["x86_64", "aarch64", "universal", "i686", "armv7"] as const;
 
 /** 新建与行内编辑使用同一整数格式，避免空字符串被视为零。 */
@@ -239,38 +242,31 @@ export function ReleasesPage() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-title-lg font-semibold text-on-surface">{t("admin.releases.title")}</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label={t("admin.releases.platform")}
+          <Select
+            label={t("admin.releases.platform")}
             disabled={saving}
             value={platform}
-            onChange={(e) => {
-              setPlatform(e.target.value);
+            options={[{ value: "", label: t("admin.releases.allPlatforms") }, ...PLATFORM_OPTIONS]}
+            onChange={(value) => {
+              setPlatform(value);
               changePage(1);
             }}
-            className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-          >
-            <option value="">{t("admin.releases.allPlatforms")}</option>
-            {PLATFORMS.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t("admin.releases.status")}
+          />
+          <Select
+            label={t("admin.releases.status")}
             disabled={saving}
             value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
+            options={[
+              { value: "", label: t("admin.releases.allStatuses") },
+              { value: "draft", label: t("admin.releases.statusDraft") },
+              { value: "published", label: t("admin.releases.statusPublished") },
+              { value: "rolled_back", label: t("admin.releases.statusRolledBack") },
+            ]}
+            onChange={(value) => {
+              setStatus(value);
               changePage(1);
             }}
-            className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-          >
-            <option value="">{t("admin.releases.allStatuses")}</option>
-            <option value="draft">{t("admin.releases.statusDraft")}</option>
-            <option value="published">{t("admin.releases.statusPublished")}</option>
-            <option value="rolled_back">{t("admin.releases.statusRolledBack")}</option>
-          </select>
+          />
           <button
             disabled={saving}
             onClick={() => setFormOpen((v) => !v)}
@@ -290,12 +286,13 @@ export function ReleasesPage() {
           className="mb-4 rounded-lg border border-outline-variant bg-surface-container-low p-4"
         >
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.platform")}
-              <select
+              <Select
+                label={t("admin.releases.platform")}
                 value={form.platform}
-                onChange={(e) => {
-                  const platform = e.target.value;
+                options={PLATFORM_OPTIONS}
+                onChange={(platform) => {
                   const arch =
                     platform === "android"
                       ? "aarch64"
@@ -304,40 +301,34 @@ export function ReleasesPage() {
                         : form.arch;
                   setForm({ ...form, platform, arch, size: undefined });
                 }}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                {PLATFORMS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+              />
+            </div>
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.arch")}
-              <select
+              <Select
+                label={t("admin.releases.arch")}
                 value={form.arch}
-                onChange={(e) => setForm({ ...form, arch: e.target.value })}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                {(android ? [...ARCHES, ...ANDROID_RELEASE_ARCHES] : ARCHES).map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+                options={(android ? [...ARCHES, ...ANDROID_RELEASE_ARCHES] : ARCHES).map(
+                  (value) => ({
+                    value,
+                    label: value,
+                  }),
+                )}
+                onChange={(arch) => setForm({ ...form, arch })}
+              />
+            </div>
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.channel")}
-              <select
-                value={form.channel ?? ""}
-                onChange={(e) => setForm({ ...form, channel: e.target.value })}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                <option value="stable">stable</option>
-                <option value="beta">beta</option>
-              </select>
-            </label>
+              <Select
+                label={t("admin.releases.channel")}
+                value={form.channel ?? "stable"}
+                options={[
+                  { value: "stable", label: "stable" },
+                  { value: "beta", label: "beta" },
+                ]}
+                onChange={(channel) => setForm({ ...form, channel })}
+              />
+            </div>
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.version")}
               <input

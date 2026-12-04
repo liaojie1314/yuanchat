@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-rtc-camera",
+  "description": "Linux 通话窗口枚举并选择原生采集设备。",
+  "windows": ["call"],
+  "permissions": ["allow-native-rtc-camera-devices", "allow-native-rtc-select-camera"],
+  "platforms": ["linux"]
+}

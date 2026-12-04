@@ -32,6 +32,7 @@
 export { Button } from "./primitives/Button";
 export type { ButtonVariant } from "./primitives/Button";
 export { Input } from "./primitives/Input";
+export { Select } from "./primitives/Select";
 export { Avatar } from "./primitives/Avatar";
 export { BrandMark } from "./primitives/BrandMark";
 export { GroupAvatar } from "./primitives/GroupAvatar";

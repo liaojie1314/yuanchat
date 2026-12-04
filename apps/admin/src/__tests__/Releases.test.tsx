@@ -71,6 +71,24 @@ async function changeInput(input: HTMLInputElement, value: string) {
   });
 }
 
+function combobox(key: string, scope: ParentNode = host): HTMLButtonElement {
+  const label = i18n.t(key);
+  const control = scope.querySelector<HTMLButtonElement>(
+    `[role="combobox"][aria-label="${label}"]`,
+  );
+  if (!control) throw new Error(`missing selector: ${key}`);
+  return control;
+}
+
+const choose = async (control: HTMLButtonElement, label: string) => {
+  if (control.getAttribute("aria-expanded") !== "true") await act(async () => control.click());
+  const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    (node) => node.textContent?.trim() === label,
+  );
+  if (!option) throw new Error(`missing option: ${label}`);
+  await act(async () => option.click());
+};
+
 it("显式灰度保存失败时保留草稿，并给出可见错误", async () => {
   api.updateRelease.mockRejectedValue(new Error("503 internal path"));
   await mount();
@@ -169,20 +187,19 @@ it("Android 登记时可选择精确 ABI 并提交 APK 摘要与字节数", asyn
   await mount();
   await act(async () => button("admin.releases.create").click());
   const form = host.querySelector("form")!;
-  const [platform, arch] = form.querySelectorAll("select");
-  expect(arch.querySelector('option[value="apk-x86_64"]')).toBeNull();
-  const choose = async (select: HTMLSelectElement, value: string) => {
-    await act(async () => {
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-  };
+  const platform = combobox("admin.releases.platform", form);
+  const arch = combobox("admin.releases.arch", form);
+  await act(async () => arch.click());
+  expect(host.querySelector('[role="listbox"]')?.textContent).not.toContain("apk-x86_64");
+  await act(async () => arch.click());
   await choose(platform, "android");
-  expect(arch.value).toBe("aarch64");
-  expect(Array.from(arch.options).map((option) => option.value)).toEqual(
-    expect.arrayContaining(["apk-arm64-v8a", "apk-armeabi-v7a", "apk-x86", "apk-x86_64"]),
-  );
+  expect(arch.textContent).toBe("aarch64");
+  await act(async () => arch.click());
+  expect(
+    Array.from(host.querySelectorAll('[role="option"]')).map((option) => option.textContent),
+  ).toEqual(expect.arrayContaining(["apk-arm64-v8a", "apk-armeabi-v7a", "apk-x86", "apk-x86_64"]));
   await choose(arch, "apk-x86_64");
+  await choose(combobox("admin.releases.channel", form), "beta");
   await changeInput(form.querySelector('input[placeholder="0.8.0"]')!, "0.8.0");
   await changeInput(form.querySelector('input[placeholder^="releases/"]')!, "releases/x86_64.apk");
   const digest = "a".repeat(64);
@@ -194,10 +211,36 @@ it("Android 登记时可选择精确 ABI 并提交 APK 摘要与字节数", asyn
     expect.objectContaining({
       platform: "android",
       arch: "apk-x86_64",
+      channel: "beta",
       sha256: digest,
       size: 24239367,
     }),
   );
+});
+
+it("平台和状态筛选可用键盘确认，Escape 放弃临时焦点", async () => {
+  await mount();
+  const platform = combobox("admin.releases.platform");
+  const press = async (key: string) =>
+    act(async () => platform.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+  platform.focus();
+  await press("ArrowDown");
+  await press("End");
+  const activeId = platform.getAttribute("aria-activedescendant")!;
+  expect(document.getElementById(activeId)?.textContent).toBe("android");
+  await press("Escape");
+  expect(platform.textContent).toBe(i18n.t("admin.releases.allPlatforms"));
+  expect(document.activeElement).toBe(platform);
+  await press("ArrowDown");
+  await press("End");
+  await press("Enter");
+  await choose(combobox("admin.releases.status"), i18n.t("admin.releases.statusPublished"));
+  await act(async () => vi.runOnlyPendingTimersAsync());
+  expect(api.listReleases).toHaveBeenLastCalledWith(
+    { platform: "android", status: "published" },
+    1,
+  );
+  expect(host.querySelector("select")).toBeNull();
 });
 
 it("首屏读取失败显示重试，成功后才显示空结果", async () => {

@@ -254,11 +254,12 @@ pub fn native_rtc_create(
     peer_id: String,
     ice_servers: Vec<IceServer>,
     media: String,
+    camera_device: Option<String>,
 ) -> Result<(), String> {
     call(
         &app,
         "create",
-        json!({ "peer_id": peer_id, "ice_servers": ice_servers, "media": media }),
+        json!({ "peer_id": peer_id, "ice_servers": ice_servers, "media": media, "camera_device": camera_device }),
     )
     .map(|_| ())
 }
@@ -335,6 +336,18 @@ pub fn native_rtc_set_muted(app: AppHandle, peer_id: String, muted: bool) -> Res
 #[tauri::command]
 pub fn native_rtc_set_camera(app: AppHandle, off: bool) -> Result<(), String> {
     call(&app, "set_camera", json!({ "camera_off": off })).map(|_| ())
+}
+
+/// 枚举此刻可供 Linux 通话使用的原始视频采集设备。
+#[tauri::command]
+pub fn native_rtc_camera_devices(app: AppHandle) -> Result<Value, String> {
+    call(&app, "camera_devices", json!({}))
+}
+
+/// 在共享视频管线上切换摄像头，关摄像头状态下只更新下次启用的设备。
+#[tauri::command]
+pub fn native_rtc_select_camera(app: AppHandle, device_id: String) -> Result<(), String> {
+    call(&app, "select_camera", json!({ "camera_device": device_id })).map(|_| ())
 }
 
 /// 拆掉一条连接。

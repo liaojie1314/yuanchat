@@ -125,6 +125,9 @@ for e in webrtcbin nicesink opusenc appsrc appsink videoconvert \
 done
 ```
 
+Linux 视频通话可从通话控件中选系统可用摄像头，偏好保存在本机。助手通过
+GStreamer 的视频源枚举筛选可采集的 V4L2 节点，设备缺失保持黑帧，可重新选择。
+
 务必用绝对路径 `/usr/bin/gst-inspect-1.0`：anaconda 等环境自带旧版 GStreamer 并会在
 PATH 里遮住系统版本，用 `gst-inspect-1.0` 会得到「元件全部缺失」的假象。
 

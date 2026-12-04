@@ -77,6 +77,7 @@ enum CameraState {
 static PEERS: OnceLock<Mutex<HashMap<String, Peer>>> = OnceLock::new();
 static CAPTURE: OnceLock<Mutex<Option<Capture>>> = OnceLock::new();
 static CAMERA_OFF: AtomicBool = AtomicBool::new(false);
+static SELECTED_CAMERA: Mutex<Option<String>> = Mutex::new(None);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn peers() -> &'static Mutex<HashMap<String, Peer>> {
@@ -121,6 +122,8 @@ struct Request {
     media: String,
     #[serde(default)]
     camera_off: bool,
+    #[serde(default)]
+    camera_device: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -240,13 +243,17 @@ fn publish_frames_from(sink: &gst::Element, stream_id: String) {
 ///
 /// 摄像头打不开（被别的程序占着、根本没有）时退化成纯黑帧而不是整通电话失败：
 /// 视频通话里对方至少还能听见你，比连不上强。
-fn ensure_capture() -> Result<(), String> {
+fn ensure_capture(preferred_device: Option<&str>) -> Result<(), String> {
     let mut slot = capture().lock().map_err(|_| "采集状态锁异常")?;
     if slot.is_some() {
         return Ok(());
     }
 
-    let cap = build_capture("v4l2src")?;
+    let cap = build_capture("v4l2src name=camera")?;
+    let selected = SELECTED_CAMERA.lock().map_err(|_| "摄像头选择锁异常")?;
+    if let Some(device) = selected.as_deref().or(preferred_device) {
+        cap.set_camera_device(device)?;
+    }
     if let Some(preview) = cap.pipeline.by_name("preview") {
         publish_frames_from(&preview, SELF_STREAM.to_string());
     }
@@ -356,6 +363,18 @@ impl Camera {
 }
 
 impl Capture {
+    fn set_camera_device(&self, device: &str) -> Result<(), String> {
+        if let Some(camera) = self.camera.as_ref() {
+            let source = camera.bin.by_name("camera").ok_or("找不到摄像头源")?;
+            if source.property::<String>("device") != device {
+                // V4L2 设备只能在源关闭后更换，编码管线继续发送黑帧。
+                self.release_camera(camera)?;
+                source.set_property("device", device);
+            }
+        }
+        Ok(())
+    }
+
     fn release_camera(&self, camera: &Camera) -> Result<(), String> {
         {
             let mut state = camera.state.lock().map_err(|_| "摄像头状态锁异常")?;
@@ -438,6 +457,64 @@ fn set_camera_off(off: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct CameraDevice {
+    id: String,
+    name: String,
+}
+
+fn valid_camera_device(device: &str) -> bool {
+    device.strip_prefix("/dev/video").is_some_and(|index| {
+        !index.is_empty()
+            && index.bytes().all(|byte| byte.is_ascii_digit())
+            && index.parse::<u32>().is_ok()
+    })
+}
+
+/// 只列出 GStreamer 能采集原始画面的 V4L2 节点，排除同设备附带的元数据节点。
+fn camera_devices() -> Vec<CameraDevice> {
+    let monitor = gst::DeviceMonitor::new();
+    let caps = gst::Caps::builder("video/x-raw").build();
+    if monitor
+        .add_filter(Some("Video/Source"), Some(&caps))
+        .is_none()
+    {
+        return Vec::new();
+    }
+    let mut devices: Vec<_> = monitor
+        .devices()
+        .iter()
+        .filter_map(|device| {
+            let properties = device.properties()?;
+            if properties.get::<&str>("device.api").ok()? != "v4l2" {
+                return None;
+            }
+            let path = properties.get::<&str>("device.path").ok()?;
+            valid_camera_device(path).then(|| CameraDevice {
+                id: path.into(),
+                name: device.display_name().into(),
+            })
+        })
+        .collect();
+    devices.sort_by(|a, b| a.id.cmp(&b.id));
+    devices.dedup_by(|a, b| a.id == b.id);
+    devices
+}
+
+/// 显式选择必须仍在设备列表中；已有采集复用关停/预热流程。
+fn select_camera_device(device: &str) -> Result<(), String> {
+    if !valid_camera_device(device) || !camera_devices().iter().any(|camera| camera.id == device) {
+        return Err("选定的摄像头已不可用".into());
+    }
+    let slot = capture().lock().map_err(|_| "采集状态锁异常")?;
+    if let Some(cap) = slot.as_ref() {
+        cap.set_camera_device(device)?;
+        cap.set_camera_off(CAMERA_OFF.load(Ordering::Relaxed))?;
+    }
+    *SELECTED_CAMERA.lock().map_err(|_| "摄像头选择锁异常")? = Some(device.into());
+    Ok(())
+}
+
 /// 远端媒体到达：接上解码与播放。
 ///
 /// 用 `decodebin` 而不是写死 `rtpopusdepay ! opusdec`：编码由协商结果决定，
@@ -506,7 +583,15 @@ fn on_incoming_stream(pipeline: &gst::Pipeline, pad: &gst::Pad, peer_id: &str) {
 /// 麦克风在这里就接上：SDP 必须在 `create-offer` 之前就含音频 m-line，
 /// 等接通后再加轨道要重新协商，对端会经历一次声音中断。视频同理 —— 视频通话
 /// 的 `appsrc` 分支也必须在协商前就位，哪怕此刻还没有一帧数据。
-fn create_peer(peer_id: &str, ice_servers: &[IceServer], video: bool) -> Result<(), String> {
+fn create_peer(
+    peer_id: &str,
+    ice_servers: &[IceServer],
+    video: bool,
+    preferred_device: Option<&str>,
+) -> Result<(), String> {
+    if video && preferred_device.is_some_and(|device| !valid_camera_device(device)) {
+        return Err("摄像头设备路径无效".into());
+    }
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     // bundle-policy=max-bundle 与浏览器默认一致；不一致会让 SDP 多出一组 m-line，
     // 部分浏览器直接判为不兼容
@@ -615,7 +700,7 @@ fn create_peer(peer_id: &str, ice_servers: &[IceServer], video: bool) -> Result<
     );
     // 采集放在最后起：起早了而 pipeline 建失败的话，摄像头会一直被占着
     if video {
-        ensure_capture()?;
+        ensure_capture(preferred_device)?;
     }
     Ok(())
 }
@@ -699,6 +784,7 @@ fn close_all() -> Result<(), String> {
     }
     stop_capture();
     CAMERA_OFF.store(false, Ordering::Relaxed);
+    *SELECTED_CAMERA.lock().map_err(|_| "摄像头选择锁异常")? = None;
     crate::mjpeg::clear();
     Ok(())
 }
@@ -730,9 +816,13 @@ fn handle(req: &Request) -> Result<Value, String> {
         })),
         // 视频服务按需启动：语音通话不必开这个端口
         "video_url" => crate::mjpeg::start().map(Value::from),
-        "create" => {
-            create_peer(&req.peer_id, &req.ice_servers, req.media == "video").map(|_| Value::Null)
-        }
+        "create" => create_peer(
+            &req.peer_id,
+            &req.ice_servers,
+            req.media == "video",
+            req.camera_device.as_deref(),
+        )
+        .map(|_| Value::Null),
         "create_offer" => negotiate(&req.peer_id, "offer").map(Value::from),
         "create_answer" => negotiate(&req.peer_id, "answer").map(Value::from),
         "set_remote" => {
@@ -760,6 +850,11 @@ fn handle(req: &Request) -> Result<Value, String> {
         }
         // 摄像头是全局共享的一路采集，故不按 peer 分别处理
         "set_camera" => set_camera_off(req.camera_off).map(|_| Value::Null),
+        "camera_devices" => Ok(json!(camera_devices())),
+        "select_camera" => {
+            select_camera_device(req.camera_device.as_deref().ok_or("缺少摄像头标识")?)
+                .map(|_| Value::Null)
+        }
         "close" => close_peer(&req.peer_id).map(|_| Value::Null),
         "close_all" => close_all().map(|_| Value::Null),
         other => Err(format!("未知命令: {other}")),
@@ -810,7 +905,7 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_capture, gst, percent_encode, Capture, AUDIO_RTP_CAPS};
+    use super::{build_capture, gst, percent_encode, valid_camera_device, Capture, AUDIO_RTP_CAPS};
     use gst::prelude::*;
 
     fn encoded_frame_time(capture: &Capture) -> gst::ClockTime {
@@ -824,6 +919,21 @@ mod tests {
             )
             .and_then(|sample| sample.buffer()?.pts())
             .expect("等待编码帧超时")
+    }
+
+    #[test]
+    fn camera_path_must_be_a_numbered_v4l2_node() {
+        assert!(valid_camera_device("/dev/video0"));
+        assert!(valid_camera_device("/dev/video42"));
+        for invalid in [
+            "/dev/video",
+            "/dev/video-1",
+            "/dev/null",
+            "/dev/video4294967296",
+            "/dev/video1/../video0",
+        ] {
+            assert!(!valid_camera_device(invalid));
+        }
     }
 
     /// 用活测试源验证预热期间继续编码，关闭后只停止摄像头分支。

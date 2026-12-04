@@ -33,6 +33,7 @@ import {
 import { CallView, probeLocalMedia } from "@yuanchat/ui";
 import { isNativeRtc, NativeRTCPeerConnection } from "../nativeRtc";
 import { useVaultWindowAccess } from "../vault/windowAccess";
+import { CameraDevicePicker } from "./CameraDevicePicker";
 
 /** 最小化后的悬浮窗尺寸：容得下 CallView 那条悬浮条（顶距 4rem + 44px 按钮） */
 const MINI_SIZE = { width: 300, height: 160 };
@@ -214,5 +215,5 @@ function CallWindowContent({ isAllowed }: { isAllowed: () => boolean }) {
     };
   }, [isAllowed]);
 
-  return <CallView />;
+  return <CallView cameraControl={isNativeRtc() ? <CameraDevicePicker /> : undefined} />;
 }

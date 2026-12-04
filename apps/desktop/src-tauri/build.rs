@@ -19,6 +19,8 @@ fn main() {
             "native_rtc_add_candidate",
             "native_rtc_set_muted",
             "native_rtc_set_camera",
+            "native_rtc_camera_devices",
+            "native_rtc_select_camera",
             "native_rtc_close",
             "native_rtc_close_all",
             "local_vault_create",
