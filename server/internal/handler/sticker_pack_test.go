@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -67,6 +69,7 @@ func newPackEngine(svc *service.StickerService) *gin.Engine {
 		c.Next()
 	})
 	g := r.Group("/api/v1")
+	g.GET("/stickers/mine", h.ListMine)
 	g.GET("/sticker-packs", h.ListPacks)
 	g.GET("/sticker-packs/market", h.Market)
 	g.GET("/sticker-packs/:id", h.PackDetail)
@@ -124,6 +127,130 @@ func seedPackRow(t *testing.T, db *gorm.DB, mutate func(*model.StickerPack)) *mo
 		db.Unscoped().Delete(pack)
 	})
 	return pack
+}
+
+// TestStickerEndpointsStablePagination 使用同微秒夹具验证三类列表的实际 HTTP 游标。
+func TestStickerEndpointsStablePagination(t *testing.T) {
+	db := packTestDB(t)
+	repo := repository.NewStickerRepository(db)
+	r := newPackEngine(service.NewStickerService(repo, zap.NewNop()))
+	alice := newPackTestUser(t, db, "分页读取者")
+	bob := newPackTestUser(t, db, "分页包主")
+	packRouterState.current = alice.ID
+	base := time.Date(2026, 11, 1, 0, 0, 0, 123456000, time.UTC)
+	ids := []uuid.UUID{
+		uuid.MustParse("00000000-0000-4000-8000-000000000001"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000002"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000003"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000004"),
+	}
+	for i, id := range ids {
+		seedPackRow(t, db, func(p *model.StickerPack) {
+			p.ID, p.OwnerID = id, &bob.ID
+			p.CreatedAt, p.IsPublic = base, true
+			p.IsOfficial = i != 1
+			if i == 0 {
+				p.Sort = 1
+				p.CreatedAt = base.Add(-time.Second)
+			}
+		})
+		owner := alice.ID
+		if i == 3 {
+			owner = bob.ID
+		}
+		st := model.Sticker{ID: id, OwnerID: &owner, ObjectKey: "images/example.png",
+			ContentHash: fmt.Sprintf("%064x", i), CreatedAt: base, Width: 96, Height: 96}
+		if err := db.Create(&st).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.AddUserPack(context.Background(), alice.ID, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	getPage := func(t *testing.T, route, key string, nested bool) ([]string, string) {
+		t.Helper()
+		w, body := doPackJSON(t, r, http.MethodGet, route, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %v", w.Code, body)
+		}
+		data := packData(t, body)
+		rows := data[key].([]any)
+		got := make([]string, 0, len(rows))
+		for _, row := range rows {
+			item := row.(map[string]any)
+			if nested {
+				item = item["pack"].(map[string]any)
+			}
+			got = append(got, item["id"].(string))
+		}
+		cursor, _ := data["next_cursor"].(string)
+		if key == "stickers" && data["has_more"] != (cursor != "") {
+			t.Fatalf("has_more and next_cursor disagree: %v", data)
+		}
+		return got, cursor
+	}
+	const visible = "/api/v1/sticker-packs"
+	const market = visible + "/market"
+	const mine = "/api/v1/stickers/mine"
+
+	t.Run("visible sort and deleted anchor", func(t *testing.T) {
+		first, cursor := getPage(t, visible+"?limit=2", "packs", true)
+		if !slices.Equal(first, []string{ids[1].String(), ids[2].String()}) || cursor == "" {
+			t.Fatalf("first visible page = %v, cursor = %q", first, cursor)
+		}
+		full, end := getPage(t, visible, "packs", true)
+		if !slices.Equal(full, []string{ids[1].String(), ids[2].String(), ids[3].String(), ids[0].String()}) || end != "" {
+			t.Fatalf("unpaged visible list = %v, cursor = %q", full, end)
+		}
+		if err := db.Delete(&model.StickerPack{}, "id = ?", ids[2]).Error; err != nil {
+			t.Fatal(err)
+		}
+		second, end := getPage(t, visible+"?limit=2&cursor="+url.QueryEscape(cursor), "packs", true)
+		if !slices.Equal(second, []string{ids[3].String(), ids[0].String()}) || end != "" {
+			t.Fatalf("last visible page = %v, cursor = %q", second, end)
+		}
+		w, _ := doPackJSON(t, r, http.MethodGet, market+"?cursor="+url.QueryEscape(cursor), nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("market accepted visible cursor: status = %d", w.Code)
+		}
+		packRouterState.current = bob.ID
+		defer func() { packRouterState.current = alice.ID }()
+		other, _ := getPage(t, visible, "packs", true)
+		if slices.Contains(other, ids[1].String()) {
+			t.Fatalf("another user's added pack was visible: %v", other)
+		}
+	})
+
+	t.Run("market ID tie-break", func(t *testing.T) {
+		first, cursor := getPage(t, market+"?limit=1", "packs", false)
+		if !slices.Equal(first, []string{ids[3].String()}) || cursor == "" {
+			t.Fatalf("first market page = %v, cursor = %q", first, cursor)
+		}
+		// 可见列表子用例若已删除锚点，商城仍有同微秒的另外两行。
+		want := []string{ids[2].String(), ids[1].String(), ids[0].String()}
+		var count int64
+		if err := db.Model(&model.StickerPack{}).Where("id = ?", ids[2]).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			want = want[1:]
+		}
+		last, end := getPage(t, market+"?limit=10&cursor="+url.QueryEscape(cursor), "packs", false)
+		if !slices.Equal(last, want) || end != "" {
+			t.Fatalf("last market page = %v, cursor = %q", last, end)
+		}
+	})
+
+	t.Run("favorites ID tie-break and owner", func(t *testing.T) {
+		first, cursor := getPage(t, mine+"?limit=2", "stickers", false)
+		if !slices.Equal(first, []string{ids[2].String(), ids[1].String()}) || cursor == "" {
+			t.Fatalf("first favorites page = %v, cursor = %q", first, cursor)
+		}
+		last, end := getPage(t, mine+"?limit=2&before="+url.QueryEscape(cursor), "stickers", false)
+		if !slices.Equal(last, []string{ids[0].String()}) || end != "" {
+			t.Fatalf("last favorites page = %v, cursor = %q", last, end)
+		}
+	})
 }
 
 // TestMarketEndpoint 商城端点：列表项字段齐全、added 正确、next_cursor 终止时为 null。

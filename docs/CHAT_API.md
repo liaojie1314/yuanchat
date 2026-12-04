@@ -965,11 +965,10 @@ E2EE 密文服务端无法解读其对象键。
 返回**表情包列表**（商城上线后为**官方包 + 当前用户已添加的包**）及各包全部贴纸
 （一次性下发，避免逐包再请求）。个人收藏不在本端点，走 `GET /api/v1/stickers/mine`。
 
-分页为可选（照抄 `/sticker-packs/market` 的游标范式）：
-
-- **不传 `limit`：返回全量**（向后兼容，`sort ASC, created_at ASC` 排序，`next_cursor` 为 `null`）；
-- 传 `limit`（上限 50）：按 `created_at ASC` 游标分页，`?cursor=<上一页 next_cursor>&limit=<n>`，
-  `next_cursor` 为最后一条的 `created_at`（RFC3339Nano），无下一页为 `null`；非法游标 → `400`。
+不传 `limit` 时返回全量，`next_cursor` 为 `null`。新分页按
+`sort ASC, created_at ASC, id ASC` 排序，`limit` 上限 50。调用方把上一页的
+`next_cursor` 原样传入 `?cursor=...&limit=...`，无需解析；无下一页为 `null`。
+已开始翻页的 RFC3339 时间游标继续沿用旧排序和游标格式。非法游标返回 `400`。
 
 每个贴纸携带 `object_key`，前端用 `POST /api/v1/files/download-url` 换预签名 GET 渲染
 （同 key 的下载 URL 在前端有进程内缓存，见上文）。
@@ -1016,10 +1015,10 @@ E2EE 密文服务端无法解读其对象键。
 「该字段不是数组」视为响应损坏并抛错走错误态 + 重试，真实空列表不能撞进那条路径。
 `GET /api/v1/sticker-packs` 的 `packs` 同此约定。
 
-支持游标分页：`?before=<RFC3339>&limit=<n>`。页大小默认与上限均为 500，
-即**一页足以装下一个用户可能拥有的全部收藏**（收藏上限亦为 500），
-故前端单次请求即可拿全、无需翻页；`has_more` 恒为 `false`，
-除非将来放宽收藏上限。`before` 非法 → `400`（`invalid before cursor`）。
+支持 `?before=<上一页 next_cursor>&limit=<n>`，按 `created_at DESC, id DESC` 翻页。
+页大小默认与上限均为 500，保持现有全量读取习惯。主动使用较小页时，
+`has_more=true` 表示应原样传回 `next_cursor`。没有后续页时游标为 `null`。
+已开始翻页的 RFC3339 时间游标保持兼容。非法游标返回 `400`。
 
 ```json
 {
@@ -1037,7 +1036,8 @@ E2EE 密文服务端无法解读其对象键。
         "created_at": "2026-08-09T10:00:00+08:00"
       }
     ],
-    "has_more": false
+    "has_more": false,
+    "next_cursor": null
   }
 }
 ```
@@ -1111,18 +1111,17 @@ E2EE 密文服务端无法解读其对象键。
 **关系表非快照**（发布者编辑包内容对所有已添加者实时生效）。迁移号 015。
 
 `GET /sticker-packs`（H1 端点）语义扩展为「**官方包 + 已添加的包**」，响应结构不变——
-EmojiPicker 无需改动即可展示已添加的包。官方包与发布包贴纸行 `owner_id` 均可为 `NULL`。
-分页可选：不传 `limit` 返回全量（向后兼容）；传 `limit` 走 `created_at ASC` 游标分页
-（响应多一个 `next_cursor`，无下一页为 `null`），见上文端点说明。
+表情选择器按页加载官方与已添加的包，续页失败时保留已展示页，可重试同一游标。
+官方包与发布包贴纸行 `owner_id` 均可为 `NULL`。分页与兼容行为见上文端点说明。
 
 #### 商城浏览
 
-| 方法   | 路径                                          | 说明                                                                                                                                       |
-| ------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/api/v1/sticker-packs/market?cursor=&limit=` | 商城列表：`is_public=true AND taken_down=false`，`created_at DESC` 游标分页（`cursor`=上一页 `next_cursor`，RFC3339），每页默认/上限 20/50 |
-| GET    | `/api/v1/sticker-packs/:id`                   | 包详情（含 `owner_name`、`is_owner`、`first_sticker_key`、全部贴纸、`added`）；下架包仅对已添加者保留可见                                  |
-| POST   | `/api/v1/sticker-packs/:id/add`               | 添加到我的列表（幂等，`UNIQUE(user_id, pack_id)`）；下架/未公开包按 404 拒绝                                                               |
-| DELETE | `/api/v1/sticker-packs/:id/add`               | 从我的列表移除（不影响包本身）                                                                                                             |
+| 方法   | 路径                                          | 说明                                                                                                                     |
+| ------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/v1/sticker-packs/market?cursor=&limit=` | 商城列表，按 `created_at DESC, id DESC` 分页，原样传入上一页 `next_cursor`，旧 RFC3339 游标保持兼容，每页默认/上限 20/50 |
+| GET    | `/api/v1/sticker-packs/:id`                   | 包详情（含 `owner_name`、`is_owner`、`first_sticker_key`、全部贴纸、`added`）；下架包仅对已添加者保留可见                |
+| POST   | `/api/v1/sticker-packs/:id/add`               | 添加到我的列表（幂等，`UNIQUE(user_id, pack_id)`）；下架/未公开包按 404 拒绝                                             |
+| DELETE | `/api/v1/sticker-packs/:id/add`               | 从我的列表移除（不影响包本身）                                                                                           |
 
 商城列表项形状（`added` 为当前用户是否已添加，批量查询防 N+1）：
 

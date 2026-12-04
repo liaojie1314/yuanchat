@@ -134,18 +134,31 @@ func (r *StickerRepository) RemoveOwned(ctx context.Context, ownerID, id uuid.UU
 	return nil
 }
 
-// ListMine 按创建时间倒序分页列出某用户的个人收藏贴纸。
-// before 为游标（nil 表示从最新开始），limit 由调用方钳制上限。
-//
-// 必须分页：无 LIMIT 时 GORM 会把全部行读进内存切片再整体 JSON 序列化，
-// 单请求内存占用 O(N)，并发即成倍放大（收藏无数量上限时可被单账号刷到十万级）。
-func (r *StickerRepository) ListMine(ctx context.Context, ownerID uuid.UUID, before *time.Time, limit int) ([]model.Sticker, error) {
+// StickerCursor 保存续页的排序键，ID 为空表示旧版时间游标。
+type StickerCursor struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+	Sort      int
+}
+
+// IsLegacy 表示已有游标仅包含创建时间；首次查询使用复合排序。
+func (c *StickerCursor) IsLegacy() bool {
+	return c != nil && c.ID == uuid.Nil
+}
+
+// ListMine 按创建时间与 ID 倒序分页列出某用户的个人收藏贴纸。
+func (r *StickerRepository) ListMine(ctx context.Context, ownerID uuid.UUID, before *StickerCursor, limit int) ([]model.Sticker, error) {
 	q := r.db.WithContext(ctx).
 		Where("owner_id = ?", ownerID).
 		Order("created_at DESC").
 		Limit(limit)
-	if before != nil {
-		q = q.Where("created_at < ?", *before)
+	if before.IsLegacy() {
+		q = q.Where("created_at < ?", before.CreatedAt)
+	} else {
+		q = q.Order("id DESC")
+		if before != nil {
+			q = q.Where("(created_at, id) < (?, ?)", before.CreatedAt, before.ID)
+		}
 	}
 	var rows []model.Sticker
 	return rows, q.Find(&rows).Error
@@ -156,20 +169,19 @@ func (r *StickerRepository) ListMine(ctx context.Context, ownerID uuid.UUID, bef
 // 有意不过滤 is_public / taken_down / flagged：下架（taken_down）与打标只从商城撤展示，
 // 已添加者保留（避免影响无辜用户）；官方包始终可见。
 //
-// 分页为可选：limit <= 0 时返回全量（沿用既有 sort ASC, created_at ASC 排序，向后兼容）；
-// limit > 0 时按 created_at 升序游标分页（after 为游标，nil 表示从最早开始），
-// 取 limit 行——created_at 在分页模式下同时是排序键与游标键，keyset 语义正确。
-func (r *StickerRepository) ListVisible(ctx context.Context, userID uuid.UUID, after *time.Time, limit int) ([]model.StickerPack, error) {
+// 全量和新分页共用 sort、created_at、ID 升序，旧时间游标继续沿用原排序。
+func (r *StickerRepository) ListVisible(ctx context.Context, userID uuid.UUID, after *StickerCursor, limit int) ([]model.StickerPack, error) {
 	q := r.db.WithContext(ctx).
 		Where("is_official = TRUE OR id IN (?)",
 			r.db.Model(&model.UserStickerPack{}).Select("pack_id").Where("user_id = ?", userID))
-	if after != nil || limit > 0 {
-		if after != nil {
-			q = q.Where("created_at > ?", *after)
-		}
-		q = q.Order("created_at ASC")
+	if after.IsLegacy() {
+		q = q.Where("created_at > ?", after.CreatedAt).Order("created_at ASC")
 	} else {
-		q = q.Order("sort ASC, created_at ASC")
+		q = q.Order("sort ASC, created_at ASC, id ASC")
+		if after != nil {
+			// 锚点即使被删除，游标内的排序键仍足以继续。
+			q = q.Where("(sort, created_at, id) > (?, ?, ?)", after.Sort, after.CreatedAt, after.ID)
+		}
 	}
 	if limit > 0 {
 		q = q.Limit(limit)
@@ -194,15 +206,11 @@ type PackWithMeta struct {
 const packMetaSelect = "sticker_packs.*, users.nickname AS owner_name, COUNT(stickers.id) AS sticker_count, " +
 	"(ARRAY_AGG(stickers.object_key ORDER BY stickers.created_at, stickers.id))[1] AS first_sticker_key"
 
-// ListMarket 商城列表：公开 + 未下架 + 未被敏感词打标，按 created_at 倒序游标分页
-// （before 为 nil 表示从最新开始；limit 由调用方钳制）。
+// ListMarket 列出公开、未下架、未打标的商城包，按创建时间与 ID 倒序分页。
 //
 // flagged 包对所有人（含发布者本人）从商城暂隐，管理员清标记后自动恢复——
 // 与 taken_down 的商城口径一致（商城不区分 owner）；已添加用户不受影响（ListVisible）。
-//
-// 排序键 created_at 是全局唯一有序的时间戳（timestamptz 微秒精度），
-// 不做 id tie-break——与 favorites 游标分页的精度承诺一致。
-func (r *StickerRepository) ListMarket(ctx context.Context, before *time.Time, limit int) ([]PackWithMeta, error) {
+func (r *StickerRepository) ListMarket(ctx context.Context, before *StickerCursor, limit int) ([]PackWithMeta, error) {
 	q := r.db.WithContext(ctx).
 		Model(&model.StickerPack{}).
 		Select(packMetaSelect).
@@ -212,8 +220,13 @@ func (r *StickerRepository) ListMarket(ctx context.Context, before *time.Time, l
 		Group("sticker_packs.id, users.nickname").
 		Order("sticker_packs.created_at DESC").
 		Limit(limit)
-	if before != nil {
-		q = q.Where("sticker_packs.created_at < ?", *before)
+	if before.IsLegacy() {
+		q = q.Where("sticker_packs.created_at < ?", before.CreatedAt)
+	} else {
+		q = q.Order("sticker_packs.id DESC")
+		if before != nil {
+			q = q.Where("(sticker_packs.created_at, sticker_packs.id) < (?, ?)", before.CreatedAt, before.ID)
+		}
 	}
 	var rows []PackWithMeta
 	return rows, q.Scan(&rows).Error

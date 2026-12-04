@@ -111,8 +111,8 @@ func (h *StickerHandler) Remove(c *gin.Context) {
 //	@Summary		本人收藏的贴纸列表
 //	@Tags			stickers
 //	@Security		BearerAuth
-//	@Param			before	query	string	false	"游标（RFC3339）"
-//	@Param			limit	query	int		false	"每页条数（默认 100，上限 200）"
+//	@Param			before	query	string	false	"上一页返回的 next_cursor，兼容旧时间戳"
+//	@Param			limit	query	int		false	"每页条数（默认 500，上限 500）"
 //	@Success		200	{object}	Response
 //	@Router			/api/v1/stickers/mine [get]
 func (h *StickerHandler) ListMine(c *gin.Context) {
@@ -122,7 +122,7 @@ func (h *StickerHandler) ListMine(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "0"))
-	rows, hasMore, err := h.svc.ListMine(c.Request.Context(), userID, c.Query("before"), limit)
+	rows, nextCursor, err := h.svc.ListMine(c.Request.Context(), userID, c.Query("before"), limit)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidCursor) {
 			BadRequest(c, "invalid before cursor")
@@ -132,18 +132,22 @@ func (h *StickerHandler) ListMine(c *gin.Context) {
 		InternalError(c, "list stickers failed")
 		return
 	}
-	Success(c, gin.H{"stickers": rows, "has_more": hasMore})
+	var next any
+	if nextCursor != "" {
+		next = nextCursor
+	}
+	Success(c, gin.H{"stickers": rows, "has_more": nextCursor != "", "next_cursor": next})
 }
 
 // ListPacks 列出「我的表情包」= 官方包 + 已添加包及各自贴纸（GET /sticker-packs）。
 // 返回结构与 H1 保持一致（{packs: [{pack, stickers}]}），集合语义随商城扩展。
-// 分页为可选：不传 limit 时返回全量；传 limit（可带 cursor）时按 created_at 升序
-// 游标分页，响应多一个 next_cursor（无下一页为 null）。
+// 分页为可选：不传 limit 时返回全量，分页按 sort、创建时间、ID 升序。
+// 下一页使用响应中的 next_cursor，无下一页为 null。
 //
 //	@Summary		我的表情包列表（官方包 + 已添加包）
 //	@Tags			stickers
 //	@Security		BearerAuth
-//	@Param			cursor	query	string	false	"游标（RFC3339，上一页 next_cursor）"
+//	@Param			cursor	query	string	false	"上一页返回的 next_cursor，兼容旧时间戳"
 //	@Param			limit	query	int		false	"每页条数（上限 50；缺省返回全量）"
 //	@Success		200	{object}	Response
 //	@Router			/api/v1/sticker-packs [get]

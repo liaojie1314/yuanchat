@@ -233,7 +233,7 @@ func TestListMarket(t *testing.T) {
 	}
 
 	// 游标：before=official.created_at → 只剩 old
-	cursor := official.CreatedAt
+	cursor := StickerCursor{CreatedAt: official.CreatedAt}
 	after, err := repo.ListMarket(ctx, &cursor, 100)
 	if err != nil {
 		t.Fatalf("ListMarket with cursor: %v", err)

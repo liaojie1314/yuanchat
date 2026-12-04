@@ -8,7 +8,7 @@
  * jsdom 默认 locale 为 en-US，故文案断言用英文。
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { EmojiPicker } from "../chat/EmojiPicker";
 import * as shared from "@yuanchat/shared";
@@ -27,6 +27,7 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
     ...mod,
     listMyStickers: vi.fn(),
     listStickerPacks: vi.fn(),
+    listStickerPacksPaged: vi.fn(),
     removeSticker: vi.fn(),
     getDownloadUrl: vi.fn(),
     showToast: vi.fn(),
@@ -58,6 +59,7 @@ describe("EmojiPicker sticker tabs", () => {
     vi.clearAllMocks();
     vi.mocked(shared.listMyStickers).mockResolvedValue(FAV);
     vi.mocked(shared.listStickerPacks).mockResolvedValue(PACKS);
+    vi.mocked(shared.listStickerPacksPaged).mockResolvedValue({ packs: PACKS, nextCursor: null });
     vi.mocked(shared.removeSticker).mockResolvedValue(undefined);
     vi.mocked(shared.getDownloadUrl).mockResolvedValue("https://cdn.example.com/x.png");
   });
@@ -112,9 +114,61 @@ describe("EmojiPicker sticker tabs", () => {
 
   it("shows an empty state for the official tab when no packs are seeded", async () => {
     vi.mocked(shared.listStickerPacks).mockResolvedValue([]);
+    vi.mocked(shared.listStickerPacksPaged).mockResolvedValue({ packs: [], nextCursor: null });
     await openTab("Official");
 
     expect(await screen.findByText("No official stickers")).toBeInTheDocument();
+  });
+
+  it("preserves stickers and retries the same cursor when loading the next page fails", async () => {
+    const fetch = vi
+      .mocked(shared.listStickerPacksPaged)
+      .mockResolvedValueOnce({ packs: PACKS, nextCursor: "next-page" })
+      .mockRejectedValueOnce(new Error("500"))
+      .mockResolvedValueOnce({
+        packs: [{ ...PACKS[0], stickers: FAV }],
+        nextCursor: null,
+      });
+    await openTab("Official");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Failed to load stickers")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Send sticker" })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Send sticker" })).toHaveLength(2),
+    );
+    expect(fetch.mock.calls[1]?.[0]?.cursor).toBe("next-page");
+    expect(fetch.mock.calls[2]?.[0]?.cursor).toBe("next-page");
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("can continue from a page of empty packs and ignores a response after switching tabs", async () => {
+    let resolvePage!: (page: shared.StickerPackPage) => void;
+    const pending = new Promise<shared.StickerPackPage>((resolve) => {
+      resolvePage = resolve;
+    });
+    const fetch = vi
+      .mocked(shared.listStickerPacksPaged)
+      .mockResolvedValueOnce({ packs: [{ ...PACKS[0], stickers: [] }], nextCursor: "next-page" })
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({ packs: PACKS, nextCursor: null });
+    await openTab("Official");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(screen.queryByText("No official stickers")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Favorites" }));
+    await act(async () => resolvePage({ packs: [], nextCursor: null }));
+    expect((await screen.findByRole("button", { name: "Send sticker" })).dataset.stickerId).toBe(
+      "s1",
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Official" }));
+    expect((await screen.findByRole("button", { name: "Send sticker" })).dataset.stickerId).toBe(
+      "s2",
+    );
+    expect(fetch.mock.calls[2]?.[0]?.cursor).toBe("next-page");
   });
 
   it("removes a favorite sticker locally on success", async () => {
