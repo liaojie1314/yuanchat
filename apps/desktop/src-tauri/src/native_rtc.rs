@@ -32,7 +32,9 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -99,6 +101,16 @@ fn helper_path() -> Result<std::path::PathBuf, String> {
     Err("找不到通话助手进程".to_string())
 }
 
+fn host_media_paths(value: &OsStr, app_dir: &Path) -> Option<OsString> {
+    let paths: Vec<_> = std::env::split_paths(value)
+        .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(app_dir))
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    std::env::join_paths(paths).ok()
+}
+
 /// 启动助手进程并挂上读取线程（幂等：已在跑就直接返回）。
 fn ensure_helper(app: &AppHandle) -> Result<(), String> {
     let mut slot = helper_slot().lock().map_err(|_| "通话助手锁异常")?;
@@ -109,8 +121,26 @@ fn ensure_helper(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    let path = helper_path()?;
-    let mut child = Command::new(&path)
+    let mut command = Command::new(helper_path()?);
+    if let Some(app_dir) =
+        std::env::var_os("APPDIR").filter(|_| std::env::var_os("APPIMAGE").is_some())
+    {
+        // AppRun 的包内插件供 WebView 使用，独立通话助手须加载宿主 GStreamer。
+        for key in [
+            "LD_LIBRARY_PATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                if let Some(paths) = host_media_paths(&value, Path::new(&app_dir)) {
+                    command.env(key, paths);
+                } else {
+                    command.env_remove(key);
+                }
+            }
+        }
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -374,5 +404,26 @@ pub fn shutdown() {
         // 先关 stdin：助手读到 EOF 会自行停掉管线释放设备，比直接 kill 干净
         drop(helper.stdin);
         let _ = helper.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimage_media_paths_leave_the_host_search_path() {
+        let app_dir = Path::new("/tmp/yuanchat");
+        assert!(
+            host_media_paths(OsStr::new("/tmp/yuanchat/usr/lib/gstreamer-1.0:"), app_dir).is_none()
+        );
+        assert_eq!(
+            host_media_paths(
+                OsStr::new("/tmp/yuanchat/usr/lib:/opt/gstreamer/lib:/tmp/yuanchat-host"),
+                app_dir
+            )
+            .as_deref(),
+            Some(OsStr::new("/opt/gstreamer/lib:/tmp/yuanchat-host"))
+        );
     }
 }

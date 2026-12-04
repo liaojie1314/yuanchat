@@ -89,6 +89,10 @@ app config 下的 `download-directory.json`，Linux 默认为
 读取损坏/失权应显示错误，不能静默切回默认目录。通过「设置 → 通用设置 → 文件下载」
 选择或恢复默认；恢复默认不移动文件，也不清历史授权。勿为复测直接删用户目录或偏好。
 
+Linux 的默认目录来自 `$XDG_CONFIG_HOME/user-dirs.dirs`（默认位于 `~/.config`）。
+用独立 `XDG_CONFIG_HOME` 启动本地测试时，如未准备 `XDG_DOWNLOAD_DIR`，原生读取会返回
+`unknown path`。将原系统的下载目录映射复制到测试配置中即可，用户的原配置和文件继续保留。
+
 ## Android / 移动端
 
 ### 构建时 `ANDROID_HOME` 未设置
