@@ -172,7 +172,11 @@ pub fn run() {
         local_file::install_apk,
         local_file::get_download_directory,
         local_file::choose_download_directory,
-        local_file::reset_download_directory
+        local_file::reset_download_directory,
+        #[cfg(target_os = "android")]
+        local_file::android_supported_abis,
+        #[cfg(target_os = "android")]
+        local_file::export_android_download
     ]);
 
     builder

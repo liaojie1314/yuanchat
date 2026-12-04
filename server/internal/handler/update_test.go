@@ -223,6 +223,82 @@ func TestUpdates_AndroidCarriesSha256(t *testing.T) {
 	}
 }
 
+// TestUpdates_AndroidABIs keeps the legacy universal slot and version/rollout authoritative.
+func TestUpdates_AndroidABIs(t *testing.T) {
+	db := packTestDB(t)
+	base := seedRel(t, db, model.AppRelease{
+		Platform: "android", Arch: "aarch64", Version: "0.8.0",
+		Status: model.ReleaseStatusPublished, Rollout: 100, Notes: "base notes", Mandatory: true,
+		ObjectKey: "releases/universal.apk", Sha256: strings.Repeat("a", 64), Size: 200,
+	})
+	variant := seedRel(t, db, model.AppRelease{
+		Platform: "android", Arch: "apk-x86_64", Version: base.Version,
+		Status: model.ReleaseStatusPublished, Rollout: 100, Notes: "variant notes",
+		ObjectKey: "releases/x86_64.apk", Sha256: strings.Repeat("b", 64), Size: 50,
+	})
+	seedPublished(t, db, "android", "apk-arm64-v8a", base.Version)
+	seedPublished(t, db, "android", "apk-armeabi-v7a", base.Version)
+	seedPublished(t, db, "android", "apk-x86", "0.9.0")
+	seedRel(t, db, model.AppRelease{
+		Platform: "android", Arch: "apk-x86", Version: base.Version, Channel: model.ReleaseChannelBeta,
+		Status: model.ReleaseStatusPublished, Rollout: 100,
+	})
+	p := &stubPresigner{url: "https://cdn.example/app.apk"}
+	r := newUpdateEngine(db, p)
+	const target = "/api/v1/updates/android/aarch64?version=0.7.0&device=fixed"
+
+	wantResult := func(abis, key string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		p.keys = nil
+		w := doGetNoAuth(t, r, target+abis)
+		if w.Code != status || (key != "" && (len(p.keys) != 1 || p.keys[0] != key)) ||
+			(key == "" && len(p.keys) != 0) {
+			t.Fatalf("abi option %q: HTTP %d with signed keys %v, want %d %q, body=%s",
+				abis, w.Code, p.keys, status, key, w.Body)
+		}
+		return w
+	}
+	wantResult("", base.ObjectKey, http.StatusOK)
+	if direct := doGetNoAuth(t, r, "/api/v1/updates/android/apk-x86_64?version=0.7.0"); direct.Code != http.StatusNoContent {
+		t.Fatalf("direct Android variant returned %d: %s", direct.Code, direct.Body)
+	}
+	if catalog := doGetNoAuth(t, r, "/api/v1/updates/catalog"); catalog.Code != http.StatusOK || strings.Contains(catalog.Body.String(), `"arch":"apk-`) {
+		t.Fatalf("catalog exposed Android OTA variants: %s", catalog.Body)
+	}
+	wantResult("&abis=x86", base.ObjectKey, http.StatusOK)
+	wantResult("&abis=future-abi,x86,arm64-v8a,x86_64", "releases/android-apk-arm64-v8a-0.8.0", http.StatusOK)
+	wantResult("&abis=armeabi-v7a", "releases/android-apk-armeabi-v7a-0.8.0", http.StatusOK)
+	w := wantResult("&abis=x86_64,arm64-v8a", variant.ObjectKey, http.StatusOK)
+	var body struct {
+		Version   string `json:"version"`
+		Notes     string `json:"notes"`
+		Mandatory bool   `json:"mandatory"`
+		SHA256    string `json:"sha256"`
+		Size      int64  `json:"size"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Version != base.Version ||
+		body.Notes != base.Notes || !body.Mandatory || body.SHA256 != variant.Sha256 || body.Size != variant.Size {
+		t.Fatalf("invalid base or variant metadata: %+v, %v", body, err)
+	}
+	p.missingObjects = map[string]bool{variant.ObjectKey: true}
+	wantResult("&abis=x86_64", "", http.StatusInternalServerError)
+	p.missingObjects = nil
+
+	repo := repository.NewReleaseRepository(db)
+	if _, err := repo.Update(t.Context(), variant.ID, map[string]any{"rollout": 0}); err != nil {
+		t.Fatal(err)
+	}
+	wantResult("&abis=x86_64,arm64-v8a", "", http.StatusNoContent)
+	if _, err := repo.SetStatus(t.Context(), variant.ID, model.ReleaseStatusRolledBack); err != nil {
+		t.Fatal(err)
+	}
+	wantResult("&abis=x86_64,arm64-v8a", "", http.StatusNoContent)
+	if _, err := repo.SetStatus(t.Context(), base.ID, model.ReleaseStatusRolledBack); err != nil {
+		t.Fatal(err)
+	}
+	wantResult("&abis=arm64-v8a", "", http.StatusNoContent)
+}
+
 // TestUpdates_UnknownPlatformIs204 未知平台当成「没有更新」而非报错。
 //
 // 这条区分很要紧：updater 收到 204 直接 return Ok(None)，**不会**继续试

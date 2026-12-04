@@ -1080,7 +1080,9 @@ IndexedDB + Web Locks**；缺任一能力时不提供选目录入口，继续浏
 恢复默认只影响后续下载，保留历史授权与已有文件。`open_local_file` 在 canonical 路径
 检查后打开所在文件夹，仅允许应用目录、默认下载目录和已授权目录；不接受前端任意
 指定授权根。Android 保持应用私有 external Download 目录和 FileProvider 打开文件，
-系统文件管理器不可见、卸载即删，不要求广泛存储权限。
+原件随卸载删除，无需广泛存储权限。聊天与「设置 → 通用设置 → 文件下载」可进入
+「已下载文件」；默认目录加载失败可重试。「另存为」由 Android 文档选择器授权目标，
+保留原件并尊重系统同名避让。自动更新的安装操作仍走单独的 FileProvider 授权。
 普通附件 MIME 为 `*/*` 时由 `contentResolver.getType(uri)` 识别，显式 APK MIME 保持
 优先。`95f0b95` 已在重启后的 PNG 下载上验证 Google Photos 打开、`image/png` Intent
 和 FileProvider 临时读取授权；合法 OTA 安装记录见下方 Android 验收说明。
@@ -1111,7 +1113,10 @@ OTA 管理页可登记、发布、改灰度与回滚；非法版本号返回 400
 桌面在 updater 的 endpoints 中重复自建 URL，包含 `version={{current_version}}` 与
 `bundle_type={{bundle_type}}`，继续发送匿名 cohort 桶头；下载与签名校验仍由 Tauri SDK 完成。
 Android 自建请求保留稳定设备标识，GitHub 请求不带设备标识、JWT 或自建请求头。GitHub
-只接受官方仓库稳定版本的通用 APK，核验 tag、文件名、仓库 URL、大小与 SHA-256。
+只接受官方仓库稳定版本资产，核验 tag、文件名、仓库 URL、大小与 SHA-256。
+Android 按 `Build.SUPPORTED_ABIS` 顺序选择分包，自建源用 `abis` 传入能力列表，
+GitHub 识别对应官方资产名。分包登记使用 `apk-<ABI>` 槽及真实字节数、SHA-256，
+同版本通用 APK 保留在 `android/aarch64`，兼容旧客户端及缺包回退。
 GitHub CDN 不提供 CORS，因此 APK 经仅 Android 启用的原生 HTTP 插件下载；插件关闭
 Cookie 功能，并逐跳检查官方 asset API 与该仓库 CDN 的 URL 权限。插件固定为兼容现有
 Tauri 核心的 2.7.0；下载完成后读回磁盘校验大小和 SHA-256，失败即删文件并拒绝安装。

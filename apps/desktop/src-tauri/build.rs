@@ -7,6 +7,8 @@ fn main() {
             "get_download_directory",
             "choose_download_directory",
             "reset_download_directory",
+            "android_supported_abis",
+            "export_android_download",
             "native_rtc_available",
             "native_rtc_video_available",
             "native_rtc_video_url",

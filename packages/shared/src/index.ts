@@ -54,6 +54,7 @@ export {
 export {
   useDownloadStore,
   startDownload,
+  actOnSavedDownload,
   revealDownload,
   refreshDownloads,
   startDownloadFromUrl,

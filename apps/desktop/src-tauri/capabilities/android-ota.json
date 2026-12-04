@@ -1,10 +1,12 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "android-ota",
-  "description": "Android 仅允许下载元聊官方 GitHub Release 安装包及其 CDN 重定向。",
+  "description": "Android 的更新包来源、ABI 和私有附件导出能力。",
   "platforms": ["android"],
   "windows": ["main"],
   "permissions": [
+    "allow-android-supported-abis",
+    "allow-export-android-download",
     {
       "identifier": "http:default",
       "allow": [

@@ -164,6 +164,42 @@ it("新登记拒绝空白灰度值", async () => {
   );
 });
 
+it("Android 登记时可选择精确 ABI 并提交 APK 摘要与字节数", async () => {
+  api.createRelease.mockResolvedValue(release);
+  await mount();
+  await act(async () => button("admin.releases.create").click());
+  const form = host.querySelector("form")!;
+  const [platform, arch] = form.querySelectorAll("select");
+  expect(arch.querySelector('option[value="apk-x86_64"]')).toBeNull();
+  const choose = async (select: HTMLSelectElement, value: string) => {
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  await choose(platform, "android");
+  expect(arch.value).toBe("aarch64");
+  expect(Array.from(arch.options).map((option) => option.value)).toEqual(
+    expect.arrayContaining(["apk-arm64-v8a", "apk-armeabi-v7a", "apk-x86", "apk-x86_64"]),
+  );
+  await choose(arch, "apk-x86_64");
+  await changeInput(form.querySelector('input[placeholder="0.8.0"]')!, "0.8.0");
+  await changeInput(form.querySelector('input[placeholder^="releases/"]')!, "releases/x86_64.apk");
+  const digest = "a".repeat(64);
+  await changeInput(form.querySelector("input[pattern]")!, digest);
+  await changeInput(form.querySelector('input[type="number"]')!, "24239367");
+  expect(form.checkValidity()).toBe(true);
+  await act(async () => form.requestSubmit());
+  expect(api.createRelease).toHaveBeenCalledWith(
+    expect.objectContaining({
+      platform: "android",
+      arch: "apk-x86_64",
+      sha256: digest,
+      size: 24239367,
+    }),
+  );
+});
+
 it("首屏读取失败显示重试，成功后才显示空结果", async () => {
   api.listReleases
     .mockRejectedValueOnce(new Error("offline"))

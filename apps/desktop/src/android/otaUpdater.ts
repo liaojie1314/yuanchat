@@ -18,6 +18,7 @@ import {
   checkUpdate,
   checkGitHubAndroidUpdate,
   isGitHubReleaseAssetUrl,
+  supportedAndroidAbis,
   deviceUid,
   getFileSink,
   startDownloadFromUrl,
@@ -26,7 +27,7 @@ import {
   type AndroidUpdate,
 } from "@yuanchat/shared";
 
-/** 安卓沿用 android/aarch64 发布槽；该槽和 GitHub 均分发通用 APK。 */
+/** 沿用已有通用 APK 槽，旧服务端可以忽略额外的 ABI 参数。 */
 const OTA_PLATFORM = "android";
 const OTA_ARCH = "aarch64";
 
@@ -55,15 +56,16 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
  */
 export async function checkAndroidUpdate(currentVersion: string): Promise<AndroidUpdate | null> {
   const device = deviceUid();
+  const abis = supportedAndroidAbis(await invoke("android_supported_abis").catch(() => undefined));
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       // 204 是灰度或回滚的权威决定，必须直接返回，不能继续后备来源。
-      return await checkUpdate(OTA_PLATFORM, OTA_ARCH, currentVersion, device);
+      return await checkUpdate(OTA_PLATFORM, OTA_ARCH, currentVersion, device, abis);
     } catch {
       // 只有检查失败才继续；两次自建请求耗尽后只尝试一次 GitHub。
     }
   }
-  return checkGitHubAndroidUpdate(currentVersion);
+  return checkGitHubAndroidUpdate(currentVersion, abis);
 }
 
 /**

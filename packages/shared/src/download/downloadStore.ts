@@ -38,6 +38,8 @@ export interface DownloadEntry {
   sha256?: string;
   /** 冷启动恢复的结果不再次弹出下载完成通知。 */
   restored?: boolean;
+  /** 来自当前账号的消息附件，可从应用内已下载入口操作。 */
+  attachment?: boolean;
   /** 失败原因的 i18n key —— store 在 UI 层之外，不能自己 t() */
   errorKey?: string;
 }
@@ -111,7 +113,7 @@ export async function refreshDownloads(): Promise<void> {
       useDownloadStore.getState().entries[id] !== current
     )
       continue;
-    if (selected) patch(id, { ...selected, restored: true });
+    if (selected) patch(id, { ...selected, restored: true, attachment: true });
     else clearDownload(id);
   }
 }
@@ -243,7 +245,7 @@ export async function startDownload(
   }
 }
 
-/** 打开下载结果或返回 Web 可读位置；文件丢失后重新下载，权限和系统错误交给界面提示。 */
+/** 打开下载结果或返回可定位的保存位置；确认文件丢失时重新下载。 */
 export async function revealDownload(
   messageId: string,
   objectKey: string,
@@ -251,6 +253,7 @@ export async function revealDownload(
 ): Promise<void | string> {
   const entry = useDownloadStore.getState().entries[messageId];
   const sink = getFileSink();
+  const ctx = sink.exportDownload ? currentVault() : undefined;
   const candidates =
     entry?.phase === "done"
       ? [
@@ -260,13 +263,17 @@ export async function revealDownload(
           ),
         ]
       : (downloadHistory.get(messageId) ?? []);
-  if (sink.reveal) {
+  if (sink.reveal || sink.exportDownload) {
     for (const candidate of candidates) {
       if (!(await isValidDownload(candidate))) continue;
+      if (ctx) assertVaultCurrent(ctx);
       try {
-        const result = await sink.reveal(candidate.savedPath!);
+        // Android 先在应用内定位，只有显式打开才交给外部应用。
+        const result = sink.exportDownload
+          ? candidate.savedPath
+          : await sink.reveal?.(candidate.savedPath!);
         if (useDownloadStore.getState().entries[messageId] === entry && candidate !== entry)
-          patch(messageId, { ...candidate, restored: true });
+          patch(messageId, { ...candidate, restored: true, attachment: true });
         return result;
       } catch (error) {
         // 检查到打开之间也可能被删除；仅确认文件丢失时重下，不能掩盖权限或系统错误。
@@ -274,7 +281,34 @@ export async function revealDownload(
       }
     }
   }
+  if (ctx) assertVaultCurrent(ctx);
   await startDownload(messageId, objectKey, fileName);
+}
+
+/** 核对当前账号的附件副本后打开或导出；系统选择器取消时返回 false。 */
+export async function actOnSavedDownload(
+  messageId: string,
+  action: "open" | "export",
+): Promise<boolean> {
+  const ctx = currentVault();
+  const entry = useDownloadStore.getState().entries[messageId];
+  if (
+    !entry?.attachment ||
+    entry.phase !== "done" ||
+    !entry.savedPath ||
+    !(await isValidDownload(entry))
+  ) {
+    throw new Error("download.savedMissing");
+  }
+  assertVaultCurrent(ctx);
+  if (useDownloadStore.getState().entries[messageId] !== entry)
+    throw new Error("download.savedMissing");
+  const sink = getFileSink();
+  const run = action === "export" ? sink.exportDownload : sink.reveal;
+  if (!run) throw new Error("saved download action unavailable");
+  const result = await run(entry.savedPath);
+  assertVaultCurrent(ctx);
+  return result !== false;
 }
 
 /**
@@ -323,6 +357,7 @@ function initEntry(messageId: string): void {
     total: 0,
     savedPath: undefined,
     sha256: undefined,
+    attachment: undefined,
     restored: undefined,
     errorKey: undefined,
   });
@@ -437,6 +472,7 @@ async function streamToSink(
     total,
     savedPath: savedPath ?? undefined,
     sha256: savedPath ? bytesToHex(sha256(bytes)) : undefined,
+    attachment: Boolean(ctx),
   };
   // 公共 OTA 包只保留当前下载进度；聊天附件必须在原账号上下文持久化结果。
   if (!ctrl.signal.aborted && ctx) await persistCompletedDownload(ctx, messageId, completed);

@@ -1472,15 +1472,16 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 
 检查更新（桌面 Tauri updater 与安卓自建更新链路共用）。
 
-| 参数                       | 位置   | 说明                                                                |
-| -------------------------- | ------ | ------------------------------------------------------------------- |
-| `platform`                 | path   | `darwin` / `linux` / `windows` / `android`                          |
-| `arch`                     | path   | `x86_64` / `aarch64` / `universal` / …                              |
-| `bundle_type`              | query  | 可选桌面安装器：`deb` / `rpm` / `appimage` / `msi` / `nsis` / `app` |
-| `version`                  | query  | 客户端当前版本（必填）                                              |
-| `channel`                  | query  | `stable`（默认）/ `beta`                                            |
-| `device`                   | query  | 显式设备标识，优先于匿名桶头；按 FNV-1a 32 位哈希取模 100 判定灰度  |
-| `X-YuanChat-Update-Cohort` | header | 可选匿名灰度桶，十进制整数 `0..99`；仅无显式 `device` 时使用        |
+| 参数                       | 位置   | 说明                                                                 |
+| -------------------------- | ------ | -------------------------------------------------------------------- |
+| `platform`                 | path   | `darwin` / `linux` / `windows` / `android`                           |
+| `arch`                     | path   | `x86_64` / `aarch64` / `universal` / …                               |
+| `abis`                     | query  | 可选 Android ABI 列表，按设备优先顺序以逗号分隔。详见 Android 规则。 |
+| `bundle_type`              | query  | 可选桌面安装器：`deb` / `rpm` / `appimage` / `msi` / `nsis` / `app`  |
+| `version`                  | query  | 客户端当前版本（必填）                                               |
+| `channel`                  | query  | `stable`（默认）/ `beta`                                             |
+| `device`                   | query  | 显式设备标识，优先于匿名桶头；按 FNV-1a 32 位哈希取模 100 判定灰度   |
+| `X-YuanChat-Update-Cohort` | header | 可选匿名灰度桶，十进制整数 `0..99`；仅无显式 `device` 时使用         |
 
 - 灰度优先级：非空 `device` 查询参数 → 有效匿名桶头 → ClientIP 的 FNV-1a 哈希桶。
   匿名桶以 `bucket < rollout` 放量，换网不改变结果；客户端同样使用 UTF-8 编码后的
@@ -1506,12 +1507,17 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 桌面安装器登记使用现有 `app_releases`，不另建表。基础记录的 `object_key` 供 Web 手动下载，
 可以指向 DMG、AppImage 等；自动更新只使用同版本、同渠道的独立变体：
 
-| 平台    | 基础 `arch` 示例                   | 变体 `arch`                                         | 安装器对象                                       |
-| ------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------ |
-| Linux   | `x86_64`                           | `x86_64-deb` / `x86_64-rpm` / `x86_64-appimage`     | 对应 `.deb` / `.rpm` / `.AppImage` 及各自 `.sig` |
-| Windows | `x86_64`                           | `x86_64-msi` / `x86_64-nsis`                        | 对应 `.msi` / NSIS `.exe` 及各自 `.sig`          |
-| macOS   | `x86_64` / `aarch64` / `universal` | 对应 `x86_64-app` / `aarch64-app` / `universal-app` | `.app.tar.gz` 及对应 `.sig`，不能使用 DMG        |
-| Android | `aarch64`                          | 无变体                                              | 基础记录的 APK 与 SHA-256                        |
+| 平台    | 基础 `arch` 示例                   | 变体 `arch`                                                    | 安装器对象                                       |
+| ------- | ---------------------------------- | -------------------------------------------------------------- | ------------------------------------------------ |
+| Linux   | `x86_64`                           | `x86_64-deb` / `x86_64-rpm` / `x86_64-appimage`                | 对应 `.deb` / `.rpm` / `.AppImage` 及各自 `.sig` |
+| Windows | `x86_64`                           | `x86_64-msi` / `x86_64-nsis`                                   | 对应 `.msi` / NSIS `.exe` 及各自 `.sig`          |
+| macOS   | `x86_64` / `aarch64` / `universal` | 对应 `x86_64-app` / `aarch64-app` / `universal-app`            | `.app.tar.gz` 及对应 `.sig`，不能使用 DMG        |
+| Android | `aarch64`（通用 APK）              | `apk-arm64-v8a` / `apk-armeabi-v7a` / `apk-x86` / `apk-x86_64` | APK 对象、字节数与 SHA-256                       |
+
+- Android 仍请求 `/updates/android/aarch64`。省略 `abis` 时仍返回基础记录的通用 APK。
+  新请求按 ABI 优先顺序选择同版本、同渠道的已发布分包。基础记录先决定版本、灰度和
+  回滚，已发布的匹配分包有自己的灰度限制。缺少兼容分包时使用该版本的通用 APK。
+  响应保留平面字段，客户端按返回值校验落盘字节数与 SHA-256。
 
 - 变体的 `version` 必须与基础记录完全相同，`object_key` 与 `signature` 必须对应同一真实产物。
   不能从文件名拼出未登记 URL，也不能用旧版或新版变体填补缺项。

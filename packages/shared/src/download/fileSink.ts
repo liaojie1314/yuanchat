@@ -44,13 +44,15 @@ export interface FileSink {
   describe?(path: string): string | undefined;
   /** 桌面显示文件夹、移动端打开文件；Web 返回可读保存位置供界面展示。 */
   reveal?(path: string): Promise<void | string>;
+  /** Android 通过系统保存器导出新副本；用户取消时返回 false。 */
+  exportDownload?(path: string): Promise<boolean>;
   /** 打开操作的目标，用于区分文件夹、文件与 Web 保存位置的提示。 */
   revealTarget?: "folder" | "file" | "location";
-  /** 桌面目录设置由原生层保存和授权；移动端不提供此能力。 */
+  /** 读取原生目录；仅桌面可选择其他目录并恢复默认。 */
   downloadDirectory?: {
     get(): Promise<DownloadDirectory>;
-    choose(): Promise<DownloadDirectory | null>;
-    reset(): Promise<DownloadDirectory>;
+    choose?(): Promise<DownloadDirectory | null>;
+    reset?(): Promise<DownloadDirectory>;
   };
 }
 

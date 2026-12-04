@@ -51,7 +51,7 @@ Android GitHub 兜底另以修复源码的本地 0.7.0 QA 包验证两次主源�
 
 文档与验收约定（2026-11-07）：核心清单使用正向产品能力描述，邮箱/元聊号登录归入认证；
 O1 已按 Android 模拟器真实安装证据勾选，检查入口不能代替安装结果。小改进债务仅在 MASTER_PLAN
-“未做清单总览”分级登记；当前改目录不移动旧文件，Android SAF 另存为仍未实现。
+“未做清单总览”分级登记；当前改目录不移动旧文件。2026-12-04 已验证 Android 应用内定位、SAF 另存与 x86_64 调试 OTA。
 新增真实缺陷已修复并验证：`97ab133` 将原生文件读写 IPC 限为每次 1 MiB，43,866,277
 字节坏 SHA APK 完成保存/读回后拒装并删除，无新增 OOM；JS 仍保留完整文件缓冲。
 `e0181c7` 在上传前持久化草稿与 MIME，Android 强停重启恢复失败气泡，重试收到真实
@@ -125,7 +125,7 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   后才完成，失权提示到「设置 → 通用设置 → 文件下载」重新授权。Web 授权目录提供
   「查看保存位置」单关闭按钮弹窗；未设置/不支持时交浏览器保存，应用无法确认最终保存，
   取消（含加载目录偏好期间）不得触发保存。桌面可选择/持久化/恢复默认目录，完成后打开
-  所在文件夹，Android 仍打开文件；原生 sink 必须在 React 挂载前注入。完成记录存账号
+  所在文件夹，Android 的应用内已下载记录可打开原件或通过系统选择器另存副本；原生 sink 必须在 React 挂载前注入。完成记录存账号
   本地库并按服务器隔离，保留实际路径（含避让后缀）和 SHA-256 历史候选；按当前目录与
   内容校验复用，A→B→A 切回可用旧副本。原路径改名/丢失或内容修改可重下，不扫描任意
   重命名、不覆盖用户文件。`open_local_file` 仅放行 canonical 校验后的应用目录、默认
@@ -153,7 +153,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   `GET /updates/catalog`。桌面返回 `platforms` 安装格式精确键，基础记录控制版本与总灰度，
   同版变体区分 Deb/RPM/AppImage、MSI/NSIS 与 macOS app；Android 保留平面动态格式。
   两端均先尝试服务器两次，检查失败才尝试一次 GitHub，204 立即停止。Android 通过
-  通用 APK 升级，校验大小与 SHA-256 后由 FileProvider 拉起安装器，失败即删文件拒装；
+  系统 ABI 顺序选择分包，无兼容分包时用通用 APK。校验大小与 SHA-256 后由 FileProvider
+  拉起安装器，失败即删文件拒装；
   GitHub APK 下载使用限定官方仓库与 CDN 的原生 HTTP。Release 保留四个分架构 APK，
   额外产出通用 APK。`releases/` 镜像文件由运维维护，聊天对象 GC 始终跳过该前缀
 - Web 下载入口：侧栏（桌面 web）+ 设置页（手机 web）的 DownloadPanel，
@@ -171,7 +172,7 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
 - 一键启动：`pnpm dev:web` / `dev:web:mock` / `dev:desktop` / `dev:android` /
   `dev:server` / `dev:stop`（`scripts/dev.mjs`，见 `docs/DEVELOPMENT.md` 第零章）
 
-未做：Android SAF 另存为、语音转文字、聊天机器人 / 开放 API、iOS 打包（需 Apple 开发者账户）。
+未做：语音转文字、聊天机器人 / 开放 API、iOS 打包（需 Apple 开发者账户）。
 
 后端单进程双端口：REST :8085 + WebSocket :8086（另有 Prometheus `:9090/metrics`）。
 消息分发是进程内 Hub（`Dispatcher` 接口，多实例需换分布式实现）；presence 可通过

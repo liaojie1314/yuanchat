@@ -12,7 +12,7 @@
  * 不进管理端进程**，这个页面只做登记。
  */
 import { useCallback, useRef, useState } from "react";
-import { ApiError, captureException } from "@yuanchat/shared";
+import { ANDROID_RELEASE_ARCHES, ApiError, captureException } from "@yuanchat/shared";
 import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@yuanchat/ui";
 import { cn } from "@yuanchat/shared/utils";
@@ -93,6 +93,7 @@ export function ReleasesPage() {
   const { page, setPage, list, total, totalPages, loading, refresh, updateList } = query;
 
   const [form, setForm] = useState<CreateReleaseBody>(EMPTY_FORM);
+  const android = form.platform === "android";
   const [rolloutRaw, setRolloutRaw] = useState("100");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -293,7 +294,16 @@ export function ReleasesPage() {
               {t("admin.releases.platform")}
               <select
                 value={form.platform}
-                onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                onChange={(e) => {
+                  const platform = e.target.value;
+                  const arch =
+                    platform === "android"
+                      ? "aarch64"
+                      : ANDROID_RELEASE_ARCHES.includes(form.arch)
+                        ? EMPTY_FORM.arch
+                        : form.arch;
+                  setForm({ ...form, platform, arch, size: undefined });
+                }}
                 className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
               >
                 {PLATFORMS.map((p) => (
@@ -310,7 +320,7 @@ export function ReleasesPage() {
                 onChange={(e) => setForm({ ...form, arch: e.target.value })}
                 className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
               >
-                {ARCHES.map((a) => (
+                {(android ? [...ARCHES, ...ANDROID_RELEASE_ARCHES] : ARCHES).map((a) => (
                   <option key={a} value={a}>
                     {a}
                   </option>
@@ -363,11 +373,29 @@ export function ReleasesPage() {
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.sha256")}
               <input
+                required={android}
+                pattern={android ? "[0-9a-fA-F]{64}" : undefined}
                 value={form.sha256 ?? ""}
                 onChange={(e) => setForm({ ...form, sha256: e.target.value })}
                 className="h-9 rounded-lg border border-outline-variant bg-surface px-2 font-mono text-body-sm text-on-surface"
               />
             </label>
+            {android && (
+              <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+                {t("admin.releases.apkBytes")}
+                <input
+                  type="number"
+                  min={1}
+                  max={Number.MAX_SAFE_INTEGER}
+                  required
+                  value={form.size ?? ""}
+                  onChange={(e) =>
+                    setForm({ ...form, size: e.target.value ? e.target.valueAsNumber : undefined })
+                  }
+                  className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
+                />
+              </label>
+            )}
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.minVersion")}
               <input

@@ -62,10 +62,29 @@ func (r *ReleaseRepository) PublishedVariants(
 	platform, version, channel string,
 	arches []string,
 ) ([]model.AppRelease, error) {
+	return r.variants(ctx, platform, version, channel, arches, model.ReleaseStatusPublished)
+}
+
+// AndroidUpdateVariants includes rolled-back APKs so clients cannot bypass a withdrawn ABI.
+func (r *ReleaseRepository) AndroidUpdateVariants(
+	ctx context.Context,
+	version, channel string,
+	arches []string,
+) ([]model.AppRelease, error) {
+	return r.variants(ctx, "android", version, channel, arches,
+		model.ReleaseStatusPublished, model.ReleaseStatusRolledBack)
+}
+
+func (r *ReleaseRepository) variants(
+	ctx context.Context,
+	platform, version, channel string,
+	arches []string,
+	statuses ...string,
+) ([]model.AppRelease, error) {
 	var rows []model.AppRelease
 	err := r.db.WithContext(ctx).
-		Where("platform = ? AND version = ? AND channel = ? AND status = ? AND arch IN ?",
-			platform, version, channel, model.ReleaseStatusPublished, arches).
+		Where("platform = ? AND version = ? AND channel = ? AND status IN ? AND arch IN ?",
+			platform, version, channel, statuses, arches).
 		Find(&rows).Error
 	return rows, err
 }

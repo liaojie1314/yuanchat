@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 
 	"github.com/yuanchat/server/internal/model"
@@ -28,8 +29,10 @@ type ResolveResult struct {
 	Release *model.AppRelease
 	// Mandatory 是否强制更新：记录自身标了强制，或客户端版本低于 MinVersion。
 	Mandatory bool
-	// Platforms 桌面安装器精确键对应的变体；Android 使用基础记录，留空。
+	// Platforms 桌面安装器精确键对应的变体；Android 留空。
 	Platforms map[string]model.AppRelease
+	// AndroidPackage 是与基础记录同版本的兼容分包；缺包时沿用基础通用 APK。
+	AndroidPackage *model.AppRelease
 }
 
 // InRollout 判断某设备是否落在灰度范围内。
@@ -126,6 +129,53 @@ func releaseInRollout(rollout int16, deviceKey string, cohort *int) bool {
 	return InRollout(deviceKey, int(rollout))
 }
 
+// ResolveAndroid 先检查通用槽的版本和灰度，再按设备兼容顺序挑选同版本分包。
+func (s *ReleaseService) ResolveAndroid(
+	ctx context.Context,
+	channel, currentVersion, deviceKey string,
+	cohort *int,
+	abis string,
+) (*ResolveResult, error) {
+	res, err := s.Resolve(ctx, "android", "aarch64", channel, currentVersion, deviceKey, cohort)
+	if err != nil || res == nil {
+		return res, err
+	}
+	var arches []string
+	for abi := range strings.SplitSeq(abis, ",") {
+		switch abi {
+		case "arm64-v8a", "armeabi-v7a", "x86", "x86_64":
+			arch := "apk-" + abi
+			if !slices.Contains(arches, arch) {
+				arches = append(arches, arch)
+			}
+		}
+	}
+	if len(arches) == 0 {
+		return res, nil
+	}
+	rows, err := s.repo.AndroidUpdateVariants(ctx, res.Release.Version, res.Release.Channel, arches)
+	if err != nil {
+		return nil, fmt.Errorf("android update variants: %w", err)
+	}
+	byArch := make(map[string]model.AppRelease, len(rows))
+	for _, row := range rows {
+		byArch[row.Arch] = row
+	}
+	for _, arch := range arches {
+		variant, found := byArch[arch]
+		if !found {
+			continue
+		}
+		// 灰度暂停与回滚是明确的决定，不能借其他分包或来源绕过。
+		if variant.Status == model.ReleaseStatusRolledBack || !releaseInRollout(variant.Rollout, deviceKey, cohort) {
+			return nil, nil
+		}
+		res.AndroidPackage = &variant
+		break
+	}
+	return res, nil
+}
+
 // desktopFormats 限定各平台可下发的安装器后缀，不能把一种格式作为另一种的兜底。
 func desktopFormats(platform string) []string {
 	switch platform {
@@ -200,6 +250,9 @@ func (s *ReleaseService) CatalogLatest(ctx context.Context, channel string) ([]m
 	items := rows[:0]
 records:
 	for _, row := range rows {
+		if row.Platform == "android" && strings.HasPrefix(row.Arch, "apk-") {
+			continue
+		}
 		for _, format := range desktopFormats(row.Platform) {
 			if strings.HasSuffix(row.Arch, "-"+format) {
 				continue records

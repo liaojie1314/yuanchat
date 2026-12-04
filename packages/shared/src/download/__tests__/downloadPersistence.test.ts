@@ -8,11 +8,13 @@ import { updateVaultMetadata } from "../../vault/metadata";
 import type { VaultContext } from "../../vault/types";
 import { __resetFileSink, setFileSink, uniqueFileName } from "../fileSink";
 import {
+  actOnSavedDownload,
   resetDownloads,
   restoreDownloads,
   refreshDownloads,
   revealDownload,
   startDownload,
+  startDownloadFromUrl,
   useDownloadStore,
 } from "../downloadStore";
 
@@ -74,6 +76,37 @@ it("完成记录在关闭本地库和清空内存后恢复，查看不重新下�
   vi.mocked(fetch).mockClear();
   await revealDownload("m1", "files/a", "a.txt");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("Android 恢复附件位置；打开和另存走独立操作，OTA 文件不进入历史", async () => {
+  await completed();
+  const exportDownload = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const reveal = vi.fn();
+  setFileSink({
+    read: async () => new Uint8Array([1, 2]),
+    save: async (_: Uint8Array, name: string) => `/Downloads/${name}`,
+    exists: async () => true,
+    exportDownload,
+    reveal,
+  });
+  resetDownloads();
+  await restoreDownloads(ctx);
+  expect(useDownloadStore.getState().entries.m1?.attachment).toBe(true);
+  await expect(revealDownload("m1", "files/a", "a.txt")).resolves.toBe("/Downloads/a.txt");
+  expect(reveal).not.toHaveBeenCalled();
+  await expect(actOnSavedDownload("m1", "export")).resolves.toBe(false);
+  await expect(actOnSavedDownload("m1", "export")).resolves.toBe(true);
+  expect(exportDownload).toHaveBeenCalledWith("/Downloads/a.txt");
+  await expect(actOnSavedDownload("m1", "open")).resolves.toBe(true);
+  expect(reveal).toHaveBeenCalledWith("/Downloads/a.txt");
+  await startDownloadFromUrl("ota-0.9.0", "http://localhost/file", "app.apk");
+  expect(useDownloadStore.getState().entries["ota-0.9.0"]?.attachment).toBeFalsy();
+  await expect(actOnSavedDownload("ota-0.9.0", "export")).rejects.toThrow("download.savedMissing");
+  resetDownloads();
+  await openDownloads("another-owner");
+  await restoreDownloads(ctx);
+  await expect(actOnSavedDownload("m1", "export")).rejects.toThrow("download.savedMissing");
+  expect(exportDownload).toHaveBeenCalledTimes(2);
 });
 
 it("重载时确认文件已删除则丢弃完成记录，不恢复成进行中", async () => {
