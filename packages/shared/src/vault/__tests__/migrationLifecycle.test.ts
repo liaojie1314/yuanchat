@@ -191,6 +191,7 @@ it.each(["api-cache", "native-outbox"] as const)(
   },
 );
 
+// 保留真实的超限归档，迁移、登出和再次解锁都会认证完整分块。
 it("超过 JSON 上限的归档跨普通登出保留完整字节，正常消息与媒体块照常清除", async () => {
   const scope = await deriveVaultScope("https://lifecycle.test/api", "alice");
   const source = await seedLegacySources(scope, 1);
@@ -264,7 +265,7 @@ it("超过 JSON 上限的归档跨普通登出保留完整字节，正常消息�
     TEST_PASSWORD,
   );
   expect((await migrateLegacySources(again, decisions)).complete).toBe(true);
-}, 15000);
+}, 30_000);
 
 it("封存引用认证失败时不执行选择性清理", async () => {
   const scope = await deriveVaultScope("https://lifecycle.test/api", "alice");

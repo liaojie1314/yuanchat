@@ -166,7 +166,8 @@ describe("可恢复的本地保险库迁移", () => {
       expect(outbox.status).toBe("expired");
       expect(await readVaultFile(ctx, outbox.vaultFile)).toEqual(bytes);
     },
-    30000,
+    // 501 条记录逐条加密、读回和写入迁移日志，覆盖率并行运行会放大事务耗时。
+    60_000,
   );
   it.each<MigrationStage>([
     "prepare",

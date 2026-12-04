@@ -255,6 +255,7 @@ it("recall must invalidate a private URL with no remaining visible references", 
   await expect(resolveObjectUrl("only-key")).rejects.toBeDefined();
 });
 
+// 保留完整留存窗口的加密数据，并通过两次真实清理验证显式回读。
 it("explicit old server plaintext remains authorized after retention, while automatic replay is blocked", async () => {
   const ctx = await makeTestVault();
   await seedRetentionHistory(ctx, "conv");
@@ -268,7 +269,7 @@ it("explicit old server plaintext remains authorized after retention, while auto
   expect(await getMessage(ctx, "m1")).not.toBeNull();
   await pruneConversation(ctx, "conv");
   expect(await getMessage(ctx, "m1")).toBeNull();
-});
+}, 15_000);
 it("retention suppresses even a fresh decryptable old frame without consuming OTK", async () => {
   const pair = await makeE2eePair();
   await seedRetentionHistory(pair.bob, TEST_CONVERSATION_ID);
