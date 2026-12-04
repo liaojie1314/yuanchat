@@ -2,9 +2,9 @@ use super::*;
 use std::fs;
 
 /// 每个用例只访问本轮专用临时目录，并在完成时回收。
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -20,7 +20,7 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn vault() -> VaultRef {
+pub(super) fn vault() -> VaultRef {
     VaultRef {
         server_scope: "a".repeat(64),
         user_id: "测试用户:/\\../one".into(),

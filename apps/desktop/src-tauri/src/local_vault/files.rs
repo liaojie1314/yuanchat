@@ -455,9 +455,18 @@ impl Directory {
     }
 }
 
+/// 显式解锁，避免尚未 exec 的子进程暂时持有同一个打开文件对象。
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 /// 同一保险库的初始化和文件写入共用 OS 锁，进程退出自动释放。
 pub(super) struct Store {
-    _lock: File,
+    _lock: StoreLock,
     pub(super) meta: Arc<Directory>,
     pub(super) directory: Arc<Directory>,
     pub(super) digest: String,
@@ -477,6 +486,7 @@ impl Store {
                 UNAVAILABLE
             }
         })?;
+        let lock = StoreLock(lock);
         let directory = if legacy::is_quarantine(vault) {
             root.child("quarantine", true, false)?
         } else {
@@ -620,4 +630,22 @@ impl Store {
             .child(&file.file_id, false, false)?
             .unlink(&file.generation, true)
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn local_vault_drop_unlocks_inherited_descriptor() {
+    use super::tests::{vault, Fixture};
+
+    let fixture = Fixture::new();
+    let vault = vault();
+    let store = Store::open(&fixture.0, &vault).unwrap();
+    // dup 和 fork 继承的描述符都引用同一个打开文件对象。
+    let inherited = store._lock.0.try_clone().unwrap();
+    assert!(matches!(Store::open(&fixture.0, &vault), Err(BUSY)));
+    drop(store);
+    let reopened = Store::open(&fixture.0, &vault).unwrap();
+    drop(inherited);
+    assert!(matches!(Store::open(&fixture.0, &vault), Err(BUSY)));
+    drop(reopened);
 }
