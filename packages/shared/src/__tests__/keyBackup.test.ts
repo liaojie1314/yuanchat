@@ -42,6 +42,7 @@ import {
   createBackup,
   restoreBackup,
   hasRemoteBackup,
+  BACKUP_VERSION,
   BackupDecryptError,
   WeakPinError,
   MIN_PIN_LENGTH,
@@ -61,7 +62,6 @@ import { initSessionAsSender, encryptMessage, decryptMessage } from "../crypto/d
 import {
   generateDHKeyPair,
   toBase64,
-  fromBase64,
   concatBytes,
   encrypt,
   utf8ToBytes,
@@ -108,18 +108,22 @@ afterEach(resetTestStorage);
 
 describe("createBackup / restoreBackup", () => {
   it("认证通过但明文是 null 时也拒绝，错误统一为 BackupDecryptError", async () => {
-    await seedLocalKeys();
-    await createBackup(ctx, PIN);
-    const key = scrypt(utf8ToBytes(PIN), fromBase64(remote!.salt), {
+    const salt = new Uint8Array(16).fill(7);
+    const key = scrypt(utf8ToBytes(PIN), salt, {
       N: 2 ** 15,
       r: 8,
       p: 1,
       dkLen: 32,
     });
     const sealed = encrypt(key, utf8ToBytes("null"));
-    remote = { ...remote!, blob: toBase64(concatBytes(sealed.nonce, sealed.ciphertext)) };
-    await moveToEmptyDevice();
-    await expect(restoreBackup(ctx, PIN)).rejects.toThrow(BackupDecryptError);
+    remote = {
+      blob: toBase64(concatBytes(sealed.nonce, sealed.ciphertext)),
+      salt: toBase64(salt),
+      version: BACKUP_VERSION,
+    };
+    const restore = restoreBackup(ctx, PIN);
+    await expect(restore).rejects.toThrow(BackupDecryptError);
+    await expect(restore).rejects.toThrow("backup created by a newer version");
     expect(await loadKeyMaterial(ctx)).toBeNull();
   });
   it.each(["blob", "salt"] as const)(

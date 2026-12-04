@@ -812,6 +812,8 @@ packages/shared/coverage/
 
 当前 CI 临时安装 `@vitest/coverage-v8@2.1.9` 后执行 `LANG=C.UTF-8 pnpm test:coverage`。
 本地若同样临时补装，验证后只撤回该依赖造成的 manifest/lockfile 改动，保留其他工作。
+共享包的覆盖率使用一个 Vitest worker。V8 插桩时，多份真实加密和大批量迁移用例并发
+执行会在 GitHub runner 上争用 CPU 并超时。普通单测和 Turborepo 的包间调度沿用默认配置。
 
 | 包                       | statements | lines | 备注                                                                  |
 | ------------------------ | ---------- | ----- | --------------------------------------------------------------------- |
