@@ -34,6 +34,8 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
+    // 自定义协议的首份 HTML 到达前，WebView 先沿用原生启动底色。
+    webView.setBackgroundColor(getColor(R.color.startup_background))
     // 通话保活桥，见 CallBridge 的说明（其它平台上前端拿到的是 undefined）
     webView.addJavascriptInterface(CallBridge(this), "__yuanchatCall__")
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -43,6 +45,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // 系统用 Manifest 里的启动主题，真实窗口由常规主题承载。
+    setTheme(R.style.Theme_yuanchat_desktop)
     // edge-to-edge 只在 Android 11（API 30）及以上启用。
     // IME 的 inset 是 Android 11 才有的能力，更早的系统上
     // WindowInsetsCompat.Type.ime() 恒为 0；而 edge-to-edge

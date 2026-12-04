@@ -47,6 +47,7 @@
             android:launchMode="singleTask"
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
+            android:theme="@style/Theme.yuanchat_desktop.Starting"
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
