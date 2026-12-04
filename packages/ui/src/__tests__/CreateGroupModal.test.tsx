@@ -105,9 +105,9 @@ describe("CreateGroupModal", () => {
     await waitFor(() => {
       const convs = useConversationStore.getState().conversations;
       expect(convs.some((c) => c.id === "g-new" && c.unreadCount === 0)).toBe(true);
+      expect(useConversationStore.getState().activeId).toBe("g-new");
+      expect(onClose).toHaveBeenCalledTimes(1);
     });
-    expect(useConversationStore.getState().activeId).toBe("g-new");
-    expect(onClose).toHaveBeenCalled();
   });
 
   it("会话已在列表（帧先到竞态）→ 不重复插入、且清零未读", async () => {

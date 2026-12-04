@@ -50,8 +50,8 @@ async function mount() {
   await act(async () => root.render(<ReleasesPage />));
   await act(async () => vi.runOnlyPendingTimersAsync());
 }
-function button(key: string) {
-  const found = Array.from(host.querySelectorAll("button")).find(
+function button(key: string, scope: ParentNode = host) {
+  const found = Array.from(scope.querySelectorAll("button")).find(
     (b) => b.textContent?.trim() === i18n.t(key),
   );
   if (!found) throw new Error(`missing button: ${key}`);
@@ -265,13 +265,17 @@ it.each(["publish", "rollback"])("%s 失败保留版本状态并允许重新确�
   call.mockRejectedValueOnce(new Error("503 backend unavailable"));
   await mount();
   await act(async () => button(`admin.releases.${action}`).click());
-  await act(async () => button("common.confirm").click());
+  await act(async () =>
+    button("common.confirm", document.body.querySelector('[role="dialog"]')!).click(),
+  );
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(
     i18n.t("admin.releases.actionFailed"),
   );
   call.mockResolvedValue({ status: action === "publish" ? "published" : "rolled_back" });
   await act(async () => button(`admin.releases.${action}`).click());
-  await act(async () => button("common.confirm").click());
+  await act(async () =>
+    button("common.confirm", document.body.querySelector('[role="dialog"]')!).click(),
+  );
   expect(call).toHaveBeenCalledTimes(2);
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });

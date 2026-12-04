@@ -64,7 +64,7 @@ async function waitForText(text: string, selector = "tbody") {
 
 async function confirmReset() {
   await act(async () => button("清除状态文本").click());
-  const dialog = host.querySelector('[role="dialog"]')!;
+  const dialog = document.body.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("仅当当前状态文本仍与这条记录一致时才会清除");
   await act(async () => button("确认", dialog).click());
 }
