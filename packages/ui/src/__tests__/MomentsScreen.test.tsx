@@ -138,13 +138,25 @@ describe("MomentsScreen", () => {
     expect(screen.queryByText("Delete this moment?")).toBeNull();
   });
 
-  it("未读互动显示角标，点铃铛进互动页", async () => {
-    setStore({ unreadCount: 5 });
+  it.each([
+    [5, "5"],
+    [42, "42"],
+    [123, "99+"],
+  ])("通知显示 %s 条未读并可通过铃铛进入互动页", async (unread, shown) => {
+    setStore({ unreadCount: unread });
     renderScreen();
 
-    expect(screen.getByTestId("moments-unread").textContent).toBe("5");
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    const badge = screen.getByTestId("moments-unread");
+    expect(badge).toHaveTextContent(shown);
+    expect(badge).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(screen.getByRole("button", { name: `Activity, ${unread} unread` }));
     expect(await screen.findByText("activities-probe")).toBeInTheDocument();
+  });
+
+  it("没有未读互动时铃铛只读出活动名称", () => {
+    renderScreen();
+    expect(screen.getByRole("button", { name: "Activity" })).toBeInTheDocument();
+    expect(screen.queryByTestId("moments-unread")).toBeNull();
   });
 
   it("个人页模式按 userId 拉他人动态，不走信息流 store", async () => {

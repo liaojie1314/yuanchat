@@ -858,6 +858,7 @@
   "moments.loadFailed": "불러오기 실패",
   "moments.deleteConfirm": "이 게시물을 삭제할까요?",
   "moments.activities": "알림",
+  "moments.activitiesUnread": "알림, 읽지 않음 %{count}개",
   "moments.activityLike": "회원님의 게시물을 좋아합니다",
   "moments.activityEmpty": "활동이 없습니다",
   "moments.publishFailed": "게시 실패",

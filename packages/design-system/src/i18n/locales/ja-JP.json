@@ -858,6 +858,7 @@
   "moments.loadFailed": "読み込みに失敗しました",
   "moments.deleteConfirm": "この投稿を削除しますか？",
   "moments.activities": "お知らせ",
+  "moments.activitiesUnread": "お知らせ、未読 %{count} 件",
   "moments.activityLike": "あなたの投稿にいいねしました",
   "moments.activityEmpty": "お知らせはありません",
   "moments.publishFailed": "投稿に失敗しました",

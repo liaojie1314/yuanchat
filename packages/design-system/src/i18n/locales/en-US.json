@@ -858,6 +858,7 @@
   "moments.loadFailed": "Failed to load",
   "moments.deleteConfirm": "Delete this moment?",
   "moments.activities": "Activity",
+  "moments.activitiesUnread": "Activity, %{count} unread",
   "moments.activityLike": "liked your moment",
   "moments.activityEmpty": "No activity yet",
   "moments.publishFailed": "Failed to post",

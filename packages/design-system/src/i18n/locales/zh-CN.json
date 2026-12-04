@@ -858,6 +858,7 @@
   "moments.loadFailed": "加载失败",
   "moments.deleteConfirm": "删除这条动态？",
   "moments.activities": "互动消息",
+  "moments.activitiesUnread": "互动消息，%{count} 条未读",
   "moments.activityLike": "赞了你的动态",
   "moments.activityEmpty": "暂无互动",
   "moments.publishFailed": "发布失败",

@@ -5,8 +5,8 @@
  *
  * jsdom 默认 locale 钉在 en-US（见 setup.ts），故文案断言用英文。
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { MomentActivitiesView } from "../moments/MomentActivitiesView";
 import { useMomentsStore } from "@yuanchat/shared";
@@ -52,15 +52,59 @@ function renderActivities() {
 
 describe("MomentActivitiesView", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("挂载时拉列表并标记已读", () => {
+  it("挂载时拉列表并标记已读", async () => {
     const { loadActivities, markRead } = setStore([makeActivity()]);
     renderActivities();
     expect(loadActivities).toHaveBeenCalledTimes(1);
-    expect(markRead).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(markRead).toHaveBeenCalledTimes(1));
   });
 
-  it("点赞行显示赞文案，评论行显示评论预览", () => {
+  it.each([0, 2])("服务端列表迟到时仍清除未读角标（本地已有 %s 条）", async (unreadCount) => {
+    useMomentsStore.setState({ ...useMomentsStore.getInitialState(), unreadCount });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const fetch = vi.fn((_url: string, init?: RequestInit) =>
+      init?.method === "POST" ? Promise.resolve(new Response(null, { status: 204 })) : pending,
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    renderActivities();
+    await act(async () => {
+      finish(
+        Response.json({
+          code: 0,
+          data: {
+            activities: [
+              {
+                id: "a1",
+                kind: 1,
+                post_id: "p1",
+                actor: { id: "u2", nickname: "Bob", avatar_url: "", status_emoji: "" },
+                comment_preview: "",
+                post_preview: "朋友圈",
+                post_thumb_key: "",
+                read: false,
+                created_at: "2026-09-13T10:00:00Z",
+              },
+            ],
+            unread_count: 2,
+            next_cursor: "",
+          },
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+    expect(useMomentsStore.getState().unreadCount).toBe(0);
+    expect(useMomentsStore.getState().activities[0].read).toBe(true);
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+  });
+
+  it("点赞行显示赞文案，评论行显示评论预览", async () => {
     setStore([
       makeActivity(),
       makeActivity({
@@ -72,7 +116,7 @@ describe("MomentActivitiesView", () => {
     ]);
     renderActivities();
 
-    expect(screen.getByText("liked your moment")).toBeInTheDocument();
+    expect(await screen.findByText("liked your moment")).toBeInTheDocument();
     expect(screen.getByText("说得好")).toBeInTheDocument();
     expect(screen.getByText("Cara")).toBeInTheDocument();
   });
