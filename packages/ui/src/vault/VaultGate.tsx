@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type FormEvent } from "react";
-import { LockKeyhole } from "lucide-react";
+import { Check, LockKeyhole } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { API_BASE, useAuthStore } from "@yuanchat/shared";
-import { useVaultStore } from "@yuanchat/shared";
+import { Link, useLocation } from "react-router-dom";
+import { API_BASE, useAuthStore, useVaultStore } from "@yuanchat/shared";
 import type { OpenVaultOptions } from "@yuanchat/shared";
-type SourceAction = NonNullable<OpenVaultOptions["decisions"]>[number]["action"];
 import { Button } from "../primitives/Button";
 import { Input } from "../primitives/Input";
 import { newLocalPasswordError, vaultErrorKey } from "./vaultForm";
+
+type SourceAction = NonNullable<OpenVaultOptions["decisions"]>[number]["action"];
 
 /**
  * 仅在当前账号与认证会话均已解锁时挂载正文，准备或失败阶段保留宿主退出入口。
@@ -55,11 +56,18 @@ const sourceKeys = {
   "api-cache": "vault.sources.apiCache",
   "native-outbox": "vault.sources.nativeOutbox",
 } as const;
+const sourceActionKeys = {
+  import: "vault.sources.import",
+  archive: "vault.sources.archive",
+} as const;
+const choiceFocus =
+  "peer-focus:ring-primary peer-focus:ring-offset-surface-container-low peer-focus:ring-2 peer-focus:ring-offset-2";
 
 /** 每次认证会话独立持有密码与来源选择，不把敏感输入放进持久 Store。 */
 function VaultForm() {
   const { t } = useTranslation();
   const id = useId();
+  const { pathname, search } = useLocation();
   const { snapshot, native, busy, sources, error, open, prepare } = useVaultStore();
   const logout = useAuthStore((s) => s.logout);
   const [password, setPassword] = useState("");
@@ -76,6 +84,9 @@ function VaultForm() {
     };
   }, []);
   const setup = snapshot.phase === "unconfigured";
+  const hasSources = !!sources?.length;
+  const inAccountSettings =
+    pathname === "/settings" && new URLSearchParams(search).get("section") === "account";
   const conflict = sources?.some((s) => s.ownership === "conflict") ?? false;
   const failure = error ?? snapshot.error;
   // 在途迁移隐藏操作；失败后保留输入和来源选择，允许继续同一份迁移。
@@ -124,17 +135,60 @@ function VaultForm() {
     }
   }
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-6">
-      <div className="mx-auto my-auto w-full max-w-md space-y-5 py-3">
-        <div className="space-y-3">
-          <LockKeyhole size={28} className="text-primary" aria-hidden="true" />
-          <h1 className="text-headline-sm">{t("vault.title")}</h1>
-          <p className="text-body-md text-on-surface-variant">{t("vault.description")}</p>
-          <p className="text-body-md text-on-surface-variant">
-            {t(native ? "vault.nativeProtection" : "vault.webProtection")}
-          </p>
+  if (hasSources && !inAccountSettings)
+    return (
+      <main
+        aria-labelledby={id + "-title"}
+        className="grid min-h-0 flex-1 place-items-center overflow-y-auto p-4"
+      >
+        <div className="border-outline-variant bg-surface-container-low w-full max-w-md space-y-3 rounded-lg border p-5">
+          <LockKeyhole size={23} className="text-primary" aria-hidden="true" />
+          <h1 id={id + "-title"} className="text-title-md font-semibold">
+            {t("vault.title")}
+          </h1>
+          <p className="text-body-md text-on-surface-variant">{t("vault.sources.pending")}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/settings?section=account"
+              className="text-label-lg bg-primary text-primary-on focus-visible:ring-primary focus-visible:ring-offset-surface-container-low inline-flex min-h-[44px] items-center rounded-lg px-4 py-2 font-medium focus-visible:ring-2 focus-visible:ring-offset-2"
+            >
+              {t("vault.sources.openSettings")}
+            </Link>
+            <Button variant="ghost" onClick={() => void logout()}>
+              {t("settings.logout")}
+            </Button>
+          </div>
         </div>
+      </main>
+    );
+
+  return (
+    <main
+      aria-labelledby={id + "-title"}
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:py-10"
+    >
+      <div className="mx-auto w-full max-w-xl space-y-4">
+        {inAccountSettings && (
+          <p className="text-label-md text-on-surface-variant flex flex-wrap items-center gap-2">
+            <span>{t("settings.title")}</span>
+            <span aria-hidden="true">/</span>
+            <span>{t("settings.account")}</span>
+          </p>
+        )}
+        <header className="flex items-start gap-3 sm:gap-4">
+          <span className="bg-primary-container text-primary-on-container grid h-11 w-11 shrink-0 place-items-center rounded-lg">
+            <LockKeyhole size={23} aria-hidden="true" />
+          </span>
+          <div className="min-w-0 space-y-1">
+            <h1 id={id + "-title"} className="text-headline-sm">
+              {t("vault.title")}
+            </h1>
+            <p className="text-body-md text-on-surface-variant">{t("vault.description")}</p>
+            <p className="text-body-sm text-on-surface-variant">
+              {t(native ? "vault.nativeProtection" : "vault.webProtection")}
+            </p>
+          </div>
+        </header>
         {errorKey && (
           <p role="alert" className="text-body-md text-error break-words">
             {t(errorKey)}
@@ -151,7 +205,10 @@ function VaultForm() {
           </Button>
         )}
         {!waiting && (
-          <form onSubmit={(event) => void submit(event)} className="space-y-4">
+          <form
+            onSubmit={(event) => void submit(event)}
+            className="border-outline-variant bg-surface-container-low space-y-4 rounded-lg border p-4 sm:p-5"
+          >
             <h2 className="text-title-md">{t(setup ? "vault.setupTitle" : "vault.unlockTitle")}</h2>
             {!native && (
               <>
@@ -205,53 +262,88 @@ function VaultForm() {
               </>
             )}
             {!!sources?.length && (
-              <fieldset className="space-y-3" disabled={busy}>
-                <legend className="text-title-md">{t("vault.sources.title")}</legend>
-                <p className="text-body-md break-all">
+              <fieldset className="min-w-0 space-y-3" disabled={busy}>
+                <legend className="text-label-lg text-on-surface font-semibold">
+                  {t("vault.sources.title")}
+                </legend>
+                <p className="text-body-sm text-on-surface-variant break-all">
                   {t("vault.sources.server", { server: API_BASE })}
                 </p>
-                {sources.map((source, index) => (
-                  <div key={source.id} className="space-y-2">
-                    <label htmlFor={id + "-source-" + index} className="text-body-md block">
-                      {t(sourceKeys[source.kind], { count: source.records })}
+                {sources.map((source, index) => {
+                  const groupName = id + "-source-" + index;
+                  const actions: SourceAction[] =
+                    source.kind === "api-cache" ? ["archive"] : ["import", "archive"];
+                  return (
+                    <fieldset
+                      key={source.id}
+                      aria-describedby={source.ownership === "conflict" ? undefined : groupName}
+                      className="border-outline-variant min-w-0 border-b pb-3"
+                    >
+                      <legend className="text-label-lg font-medium">
+                        {t(sourceKeys[source.kind], { count: source.records })}
+                      </legend>
                       {source.ownership !== "conflict" && (
-                        <span className="text-on-surface-variant block">
-                          {t(
-                            source.ownership === "verified"
-                              ? "vault.sources.verified"
-                              : "vault.sources.unclaimed",
-                          )}
-                        </span>
+                        <>
+                          <p id={groupName} className="text-body-sm text-on-surface-variant mt-1">
+                            {t(
+                              source.ownership === "verified"
+                                ? "vault.sources.verified"
+                                : "vault.sources.unclaimed",
+                            )}
+                          </p>
+                          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {actions.map((action) => (
+                              <label key={action} className="relative flex min-w-0">
+                                {/* 隐藏平台外观，保留互斥、读屏和方向键切换。 */}
+                                <input
+                                  type="radio"
+                                  name={groupName}
+                                  value={action}
+                                  className="peer sr-only"
+                                  checked={decisions[source.id] === action}
+                                  onChange={() =>
+                                    setDecisions((previous) => ({
+                                      ...previous,
+                                      [source.id]: action,
+                                    }))
+                                  }
+                                />
+                                <span
+                                  className={`text-body-md border-outline-variant bg-surface peer-checked:border-primary peer-checked:bg-primary-container peer-checked:text-primary-on-container flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 peer-disabled:cursor-default ${choiceFocus}`}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="grid size-4 shrink-0 place-items-center rounded-full border border-current"
+                                  >
+                                    {decisions[source.id] === action && (
+                                      <span className="size-2 rounded-full bg-current" />
+                                    )}
+                                  </span>
+                                  <span className="min-w-0 break-words">
+                                    {t(sourceActionKeys[action])}
+                                  </span>
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        </>
                       )}
-                    </label>
-                    {source.ownership !== "conflict" && (
-                      <select
-                        id={id + "-source-" + index}
-                        className="input-base"
-                        value={decisions[source.id] ?? ""}
-                        onChange={(e) =>
-                          setDecisions((previous) => ({
-                            ...previous,
-                            [source.id]: e.target.value as SourceAction,
-                          }))
-                        }
-                      >
-                        <option value="">{t("vault.sources.choose")}</option>
-                        {source.kind !== "api-cache" && (
-                          <option value="import">{t("vault.sources.import")}</option>
-                        )}
-                        <option value="archive">{t("vault.sources.archive")}</option>
-                      </select>
-                    )}
-                  </div>
-                ))}
-                <label className="text-body-md flex min-h-[44px] items-start gap-3 py-2">
+                    </fieldset>
+                  );
+                })}
+                <label className="text-body-md relative flex min-h-[44px] cursor-pointer items-start gap-3 py-2">
                   <input
                     type="checkbox"
                     checked={writersClosed}
-                    className="mt-1 h-[20px] w-[20px] shrink-0"
+                    className="peer sr-only"
                     onChange={(e) => setWritersClosed(e.target.checked)}
                   />
+                  <span
+                    aria-hidden="true"
+                    className={`border-outline-variant peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-on mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-[4px] border ${choiceFocus}`}
+                  >
+                    {writersClosed && <Check size={12} strokeWidth={3} />}
+                  </span>
                   <span>{t("vault.sources.writersClosed")}</span>
                 </label>
               </fieldset>
@@ -261,11 +353,13 @@ function VaultForm() {
             </Button>
           </form>
         )}
-        <p className="text-body-md text-on-surface-variant">{t("vault.historyBoundary")}</p>
-        <Button variant="ghost" className="w-full" onClick={() => void logout()}>
-          {t("settings.logout")}
-        </Button>
+        <div className="text-on-surface-variant flex flex-wrap items-center justify-between gap-2">
+          <p className="text-body-sm max-w-sm">{t("vault.historyBoundary")}</p>
+          <Button variant="ghost" onClick={() => void logout()}>
+            {t("settings.logout")}
+          </Button>
+        </div>
       </div>
-    </div>
+    </main>
   );
 }

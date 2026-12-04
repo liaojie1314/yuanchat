@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreApi, UseBoundStore } from "zustand";
+import { MemoryRouter } from "react-router-dom";
 import { useAuthStore } from "@yuanchat/shared";
 import i18n from "@yuanchat/design-system/i18n";
 import type { VaultState } from "@yuanchat/shared";
@@ -62,11 +63,13 @@ function setupPassword(value = password, confirmation = value) {
     target: { value: confirmation },
   });
 }
-function gate() {
+function gate(initialPath = "/chat") {
   return render(
-    <VaultGate titleBar={<header>Desktop title</header>}>
-      <main>Private chat</main>
-    </VaultGate>,
+    <MemoryRouter initialEntries={[initialPath]}>
+      <VaultGate titleBar={<header>Desktop title</header>}>
+        <main>Private chat</main>
+      </VaultGate>
+    </MemoryRouter>,
   );
 }
 beforeEach(() => {
@@ -194,19 +197,37 @@ describe("保险库入口", () => {
         { id: "cache", kind: "api-cache", records: 3, ownership: "verified" },
       ],
     });
-    gate();
+    gate("/settings?section=account");
     setupPassword();
     const submit = screen.getByRole("button", { name: t("vault.setup") });
     expect(submit).toBeDisabled();
-    const choices = screen.getAllByRole("combobox");
-    fireEvent.change(choices[0], { target: { value: "import" } });
-    expect(
-      within(choices[1]).queryByRole("option", { name: t("vault.sources.import") }),
-    ).toBeNull();
-    fireEvent.change(choices[1], { target: { value: "archive" } });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    const local = within(
+      screen.getByRole("group", { name: i18n.t("vault.sources.l1", { count: 12 }) }),
+    );
+    const cache = within(
+      screen.getByRole("group", { name: i18n.t("vault.sources.apiCache", { count: 3 }) }),
+    );
+    const importLocal = local.getByRole("radio", { name: t("vault.sources.import") });
+    const archiveLocal = local.getByRole("radio", { name: t("vault.sources.archive") });
+    const archiveCache = cache.getByRole("radio", { name: t("vault.sources.archive") });
+    const writersClosed = screen.getByRole("checkbox", { name: t("vault.sources.writersClosed") });
+    for (const control of [importLocal, archiveLocal, archiveCache, writersClosed]) {
+      expect(control).not.toBeChecked();
+      expect(control).toHaveClass("sr-only");
+    }
+    fireEvent.click(archiveLocal);
+    fireEvent.click(importLocal);
+    expect(archiveLocal).not.toBeChecked();
+    expect(importLocal).toBeChecked();
+    expect(cache.queryByRole("radio", { name: t("vault.sources.import") })).toBeNull();
+    fireEvent.click(writersClosed);
     expect(submit).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox", { name: t("vault.sources.writersClosed") }));
+    fireEvent.click(archiveCache);
     expect(submit).toBeEnabled();
+    fireEvent.click(writersClosed);
+    expect(submit).toBeDisabled();
+    fireEvent.click(writersClosed);
     fireEvent.click(submit);
     await waitFor(() =>
       expect(external.open).toHaveBeenCalledWith({
@@ -223,10 +244,25 @@ describe("保险库入口", () => {
     external.store.setState({
       sources: [{ id: "conflict", kind: "e2ee-localStorage", records: 1, ownership: "conflict" }],
     });
-    gate();
+    gate("/settings?section=account");
     expect(screen.getByRole("alert")).toHaveTextContent(t("vault.error.conflict"));
     expect(screen.getByRole("button", { name: t("vault.setup") })).toBeDisabled();
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+  });
+  it("有旧来源时聊天只给设置入口，确认表单在账号与安全中打开", () => {
+    external.store.setState({
+      sources: [{ id: "local", kind: "l1", records: 1, ownership: "unclaimed" }],
+    });
+    gate();
+    const settings = screen.getByRole("link", { name: t("vault.sources.openSettings") });
+    expect(settings).toHaveAttribute("href", "/settings?section=account");
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByText("Private chat")).toBeNull();
+    fireEvent.click(settings);
+    expect(screen.getByText(t("settings.account"))).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: t("vault.sources.import") })).toBeInTheDocument();
+    expect(screen.queryByText("Private chat")).toBeNull();
+    expect(external.open).not.toHaveBeenCalled();
   });
   it("原生不可用提供重试且从不显示密码", async () => {
     external.store.setState({

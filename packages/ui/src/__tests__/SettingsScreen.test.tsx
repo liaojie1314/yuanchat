@@ -47,6 +47,7 @@ describe("SettingsScreen", () => {
   it.each([
     ["/settings", "Settings"],
     ["/settings?section=about", "About"],
+    ["/settings?section=account", "Account & Security"],
   ])("手机进入 %s 从首次提交起就不挂载个人资料表单", (path, title) => {
     vi.mocked(useBreakpoint).mockReturnValue("mobile");
     const mountedProfileFields: HTMLElement[] = [];
