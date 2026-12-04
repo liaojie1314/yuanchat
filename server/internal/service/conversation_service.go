@@ -159,6 +159,22 @@ func (s *ConversationService) List(ctx context.Context, userID uuid.UUID) ([]Con
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
 
+	privateIDs := make([]uuid.UUID, 0, len(items))
+	for _, item := range items {
+		if item.Type == model.ConversationTypePrivate {
+			privateIDs = append(privateIDs, item.ID)
+		}
+	}
+	// 对端和预览是展示字段，保留基础列表在任一补充查询失败时的可用性。
+	peers, err := s.convRepo.PeerUsersByConversation(ctx, privateIDs, userID)
+	if err != nil {
+		s.logger.Warn("load conversation peers failed", zap.Error(err))
+	}
+	lastMessages, err := s.msgRepo.LastMessagesByConversation(ctx, items)
+	if err != nil {
+		s.logger.Warn("load conversation previews failed", zap.Error(err))
+	}
+
 	dtos := make([]ConversationDTO, 0, len(items))
 	for _, item := range items {
 		dto := ConversationDTO{
@@ -185,22 +201,17 @@ func (s *ConversationService) List(ctx context.Context, userID uuid.UUID) ([]Con
 		}
 
 		// 单聊：显示名/头像取对端用户
-		if item.Type == model.ConversationTypePrivate {
-			peer, err := s.convRepo.GetPeerUser(ctx, item.ID, userID)
-			if err != nil {
-				s.logger.Warn("load peer failed", zap.Error(err), zap.String("conv_id", item.ID.String()))
-			} else if peer != nil {
-				dto.Peer = &PeerDTO{ID: peer.ID, Nickname: peer.Nickname, AvatarURL: peer.AvatarURL}
-				if dto.Name == "" {
-					dto.Name = peer.Nickname
-				}
-				if dto.AvatarURL == nil {
-					dto.AvatarURL = peer.AvatarURL
-				}
+		if peer, ok := peers[item.ID]; ok {
+			dto.Peer = &PeerDTO{ID: peer.ID, Nickname: peer.Nickname, AvatarURL: peer.AvatarURL}
+			if dto.Name == "" {
+				dto.Name = peer.Nickname
+			}
+			if dto.AvatarURL == nil {
+				dto.AvatarURL = peer.AvatarURL
 			}
 		}
 
-		if last, err := s.msgRepo.GetLastMessage(ctx, item.ID, item.ClearedBeforeSeq); err == nil && last != nil {
+		if last := lastMessages[item.ID]; last != nil {
 			preview, kind := previewOf(last)
 			dto.LastMessage = &LastMessageDTO{
 				Preview:        preview,
