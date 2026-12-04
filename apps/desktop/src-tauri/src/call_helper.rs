@@ -28,8 +28,8 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -57,14 +57,26 @@ struct Peer {
 /// 对端的 `appsrc`。顺带省下 N-1 次编码 —— vp8enc 是整条链路最吃 CPU 的一环。
 struct Capture {
     pipeline: gst::Pipeline,
-    /// 摄像头 / 黑帧两路输入的切换器（关摄像头 = 切到黑帧）
     selector: gst::Element,
-    camera_pad: Option<gst::Pad>,
-    black_pad: Option<gst::Pad>,
+    black_pad: gst::Pad,
+    camera: Option<Camera>,
+}
+
+struct Camera {
+    bin: gst::Bin,
+    state: Arc<Mutex<CameraState>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CameraState {
+    Off,
+    Warming,
+    Active,
 }
 
 static PEERS: OnceLock<Mutex<HashMap<String, Peer>>> = OnceLock::new();
 static CAPTURE: OnceLock<Mutex<Option<Capture>>> = OnceLock::new();
+static CAMERA_OFF: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn peers() -> &'static Mutex<HashMap<String, Peer>> {
@@ -234,44 +246,11 @@ fn ensure_capture() -> Result<(), String> {
         return Ok(());
     }
 
-    // 摄像头与黑帧两路都接进 input-selector：关摄像头时切到黑帧而不是断流。
-    // 断流的话对端抖动缓冲会把最后一帧冻在屏幕上，看起来像卡死而不是「他关了摄像头」
-    let common = format!("videoconvert ! videoscale ! videorate ! {VIDEO_CAPS}");
-    let base = format!(
-        "input-selector name=sel ! tee name=vt \
-         vt. ! queue leaky=downstream max-size-buffers=2 ! videoscale ! {PREVIEW_CAPS} ! \
-         jpegenc quality=60 ! appsink name=preview max-buffers=1 drop=true sync=false \
-         vt. ! queue leaky=downstream max-size-buffers=4 ! \
-         vp8enc deadline=1 keyframe-max-dist=30 ! \
-         appsink name=enc max-buffers=2 drop=true sync=false \
-         videotestsrc pattern=black is-live=true ! {common} ! sel.sink_1"
-    );
-    let with_camera = format!("v4l2src ! {common} ! sel.sink_0 {base}");
-
-    let (pipeline, has_camera) = match build_capture(&with_camera) {
-        Ok(p) => (p, true),
-        Err(e) => {
-            emit(&json!({ "event": "warn", "error": format!("摄像头不可用，改发黑帧: {e}") }));
-            (build_capture(&base)?, false)
-        }
-    };
-
-    let selector = pipeline.by_name("sel").ok_or("找不到 input-selector")?;
-    let camera_pad = if has_camera {
-        find_pad(&selector, "sink_0")
-    } else {
-        None
-    };
-    let black_pad = find_pad(&selector, "sink_1");
-    // 没摄像头时 sink_0 不存在，active-pad 默认就是黑帧那路
-    if let Some(pad) = camera_pad.as_ref() {
-        selector.set_property("active-pad", pad);
-    }
-
-    if let Some(preview) = pipeline.by_name("preview") {
+    let cap = build_capture("v4l2src")?;
+    if let Some(preview) = cap.pipeline.by_name("preview") {
         publish_frames_from(&preview, SELF_STREAM.to_string());
     }
-    if let Some(enc) = pipeline.by_name("enc") {
+    if let Some(enc) = cap.pipeline.by_name("enc") {
         enc.set_property("emit-signals", true);
         let _ = enc.connect("new-sample", false, |values| {
             let sink = values.first()?.get::<gst::Element>().ok()?;
@@ -281,34 +260,143 @@ fn ensure_capture() -> Result<(), String> {
             Some(gst::FlowReturn::Ok.to_value())
         });
     }
-
-    *slot = Some(Capture {
-        pipeline,
-        selector,
-        camera_pad,
-        black_pad,
-    });
+    cap.set_camera_off(CAMERA_OFF.load(Ordering::Relaxed))?;
+    *slot = Some(cap);
     Ok(())
 }
 
-/// 建并启动采集 pipeline，确认真的进了 Playing 才算成功。
-///
-/// `set_state` 返回 Ok 不代表起来了 —— v4l2 的失败是异步的，必须再 `state()`
-/// 等一次状态确认，否则「摄像头被占用」会一路装作没事直到画面全黑。
-fn build_capture(description: &str) -> Result<gst::Pipeline, String> {
-    let pipeline = gst::parse::launch(description)
+/// 黑帧与编码保持运行，摄像头按独立 bin 起停并共用同一条时间线。
+fn build_capture(camera_source: &str) -> Result<Capture, String> {
+    let common = format!("videoconvert ! videoscale ! videorate ! capsfilter caps={VIDEO_CAPS}");
+    let base = format!(
+        "input-selector name=sel sync-mode=clock ! tee name=vt \
+         vt. ! queue leaky=downstream max-size-buffers=2 ! videoscale ! {PREVIEW_CAPS} ! \
+         jpegenc quality=60 ! appsink name=preview max-buffers=1 drop=true sync=false \
+         vt. ! queue leaky=downstream max-size-buffers=4 ! \
+         vp8enc deadline=1 keyframe-max-dist=30 ! \
+         appsink name=enc max-buffers=2 drop=true sync=false \
+         videotestsrc pattern=black is-live=true ! {common} ! sel.sink_0"
+    );
+    let pipeline = gst::parse::launch(&base)
         .map_err(|e| format!("采集管线创建失败: {e}"))?
         .downcast::<gst::Pipeline>()
         .map_err(|_| "采集管线类型异常".to_string())?;
-    pipeline
+    let selector = pipeline.by_name("sel").ok_or("找不到 input-selector")?;
+    let black_pad = find_pad(&selector, "sink_0").ok_or("找不到黑帧输入端")?;
+    selector.set_property("active-pad", &black_pad);
+    let camera = match Camera::attach(&pipeline, &selector, &format!("{camera_source} ! {common}"))
+    {
+        Ok(camera) => Some(camera),
+        Err(error) => {
+            emit(&json!({ "event": "warn", "error": format!("摄像头不可用，改发黑帧: {error}") }));
+            None
+        }
+    };
+    let cap = Capture {
+        pipeline,
+        selector,
+        black_pad,
+        camera,
+    };
+    cap.pipeline
         .set_state(gst::State::Playing)
         .map_err(|e| format!("采集管线启动失败: {e}"))?;
-    let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
-    if result.is_err() {
-        let _ = pipeline.set_state(gst::State::Null);
+    let (result, state, _) = cap.pipeline.state(gst::ClockTime::from_seconds(5));
+    if result.is_err() || state != gst::State::Playing {
         return Err("采集管线未能进入 Playing".to_string());
     }
-    Ok(pipeline)
+    Ok(cap)
+}
+
+impl Camera {
+    fn attach(
+        pipeline: &gst::Pipeline,
+        selector: &gst::Element,
+        description: &str,
+    ) -> Result<Self, String> {
+        let bin = gst::parse::bin_from_description(description, true)
+            .map_err(|e| format!("摄像头管线创建失败: {e}"))?;
+        let source = bin.static_pad("src").ok_or("找不到摄像头输出端")?;
+        // 父管线一直 Playing，锁定状态才能单独释放和重开摄像头。
+        bin.set_locked_state(true);
+        pipeline.add(&bin).map_err(|e| e.to_string())?;
+        let Some(input) = selector.request_pad_simple("sink_%u") else {
+            let _ = pipeline.remove(&bin);
+            return Err("找不到摄像头输入端".into());
+        };
+        if let Err(error) = source.link(&input) {
+            selector.release_request_pad(&input);
+            let _ = pipeline.remove(&bin);
+            return Err(error.to_string());
+        }
+
+        let state = Arc::new(Mutex::new(CameraState::Off));
+        let shared_state = Arc::clone(&state);
+        let selector = selector.downgrade();
+        let input = input.downgrade();
+        source.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            let Ok(mut state) = shared_state.lock() else {
+                return gst::PadProbeReturn::Drop;
+            };
+            match *state {
+                CameraState::Off => gst::PadProbeReturn::Drop,
+                CameraState::Warming => {
+                    // 黑帧持续发送，直到重开的设备交来第一张新画面。
+                    if let (Some(selector), Some(input)) = (selector.upgrade(), input.upgrade()) {
+                        selector.set_property("active-pad", &input);
+                        *state = CameraState::Active;
+                    }
+                    gst::PadProbeReturn::Ok
+                }
+                CameraState::Active => gst::PadProbeReturn::Ok,
+            }
+        });
+        Ok(Self { bin, state })
+    }
+}
+
+impl Capture {
+    fn release_camera(&self, camera: &Camera) -> Result<(), String> {
+        {
+            let mut state = camera.state.lock().map_err(|_| "摄像头状态锁异常")?;
+            *state = CameraState::Off;
+            self.selector.set_property("active-pad", &self.black_pad);
+        }
+        // Null 会等采集线程退出；先释放状态锁让在途的帧回调返回。
+        camera
+            .bin
+            .set_state(gst::State::Null)
+            .map(|_| ())
+            .map_err(|e| format!("释放摄像头失败: {e}"))
+    }
+
+    fn set_camera_off(&self, off: bool) -> Result<(), String> {
+        let Some(camera) = self.camera.as_ref() else {
+            return Ok(());
+        };
+        if off {
+            return self.release_camera(camera);
+        }
+        {
+            let mut state = camera.state.lock().map_err(|_| "摄像头状态锁异常")?;
+            if *state != CameraState::Off {
+                return Ok(());
+            }
+            *state = CameraState::Warming;
+        }
+        if let Err(error) = camera.bin.sync_state_with_parent() {
+            self.release_camera(camera)?;
+            emit(&json!({ "event": "warn", "error": format!("摄像头不可用，改发黑帧: {error}") }));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.set_camera_off(true);
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
 }
 
 /// 把一帧编码后的 VP8 分发给所有视频对端。
@@ -335,30 +423,17 @@ fn fanout_encoded(buffer: &gst::BufferRef) {
 /// 停掉采集并释放摄像头（最后一个视频对端离开时）。
 fn stop_capture() {
     if let Ok(mut slot) = capture().lock() {
-        if let Some(cap) = slot.take() {
-            // 必须显式置 Null，否则摄像头灯会一直亮着
-            let _ = cap.pipeline.set_state(gst::State::Null);
-        }
+        slot.take();
     }
     crate::mjpeg::drop_stream(SELF_STREAM);
 }
 
-/// 关/开摄像头：切 input-selector 的活动 pad。
-///
-/// 不停采集是刻意的 —— 停了再开有一两秒的设备初始化，用户会以为按钮卡住。
-/// 代价是关摄像头期间摄像头指示灯仍亮，这一点在设计文档里已注明。
+/// 切换全通话的摄像头状态；首个对端尚未建立时也记住已关闭的意图。
 fn set_camera_off(off: bool) -> Result<(), String> {
     let slot = capture().lock().map_err(|_| "采集状态锁异常")?;
-    let Some(cap) = slot.as_ref() else {
-        return Ok(()); // 语音通话没有采集，静默忽略
-    };
-    let target = if off {
-        cap.black_pad.as_ref()
-    } else {
-        cap.camera_pad.as_ref().or(cap.black_pad.as_ref())
-    };
-    if let Some(pad) = target {
-        cap.selector.set_property("active-pad", pad);
+    CAMERA_OFF.store(off, Ordering::Relaxed);
+    if let Some(cap) = slot.as_ref() {
+        cap.set_camera_off(off)?;
     }
     Ok(())
 }
@@ -623,6 +698,7 @@ fn close_all() -> Result<(), String> {
         let _ = peer.pipeline.set_state(gst::State::Null);
     }
     stop_capture();
+    CAMERA_OFF.store(false, Ordering::Relaxed);
     crate::mjpeg::clear();
     Ok(())
 }
@@ -734,8 +810,68 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{gst, percent_encode, AUDIO_RTP_CAPS};
+    use super::{build_capture, gst, percent_encode, Capture, AUDIO_RTP_CAPS};
     use gst::prelude::*;
+
+    fn encoded_frame_time(capture: &Capture) -> gst::ClockTime {
+        capture
+            .pipeline
+            .by_name("enc")
+            .unwrap()
+            .emit_by_name::<Option<gst::Sample>>(
+                "try-pull-sample",
+                &[&gst::ClockTime::from_seconds(2)],
+            )
+            .and_then(|sample| sample.buffer()?.pts())
+            .expect("等待编码帧超时")
+    }
+
+    /// 用活测试源验证预热期间继续编码，关闭后只停止摄像头分支。
+    #[test]
+    fn camera_release_keeps_black_frames_live() {
+        gst::init().unwrap();
+        let cap =
+            build_capture("videotestsrc is-live=true pattern=white ! identity sleep-time=300000")
+                .unwrap();
+        let camera = cap.camera.as_ref().unwrap();
+        let active = || cap.selector.property::<gst::Pad>("active-pad");
+        let start = encoded_frame_time(&cap);
+        cap.set_camera_off(false).unwrap();
+        assert_eq!(active(), cap.black_pad);
+        let during_warmup = encoded_frame_time(&cap);
+        assert!(during_warmup > start);
+        for _ in 0..10 {
+            if active() != cap.black_pad {
+                break;
+            }
+            encoded_frame_time(&cap);
+        }
+        assert_ne!(active(), cap.black_pad);
+
+        cap.set_camera_off(true).unwrap();
+        assert_eq!(camera.bin.current_state(), gst::State::Null);
+        assert_eq!(active(), cap.black_pad);
+        // 切换时编码队列还可能留有上一分支的帧，继续读到新的黑帧为止。
+        assert!((0..5).any(|_| encoded_frame_time(&cap) > during_warmup));
+    }
+
+    /// 物理设备打不开时继续编码黑帧，同时清理尝试打开的分支。
+    #[test]
+    fn unavailable_camera_keeps_black_frames_live() {
+        gst::init().unwrap();
+        let cap = build_capture("v4l2src device=/dev/null").unwrap();
+        let initial = encoded_frame_time(&cap);
+        cap.set_camera_off(false).unwrap();
+        assert_eq!(
+            cap.camera.as_ref().unwrap().bin.current_state(),
+            gst::State::Null
+        );
+        assert_eq!(
+            cap.selector.property::<gst::Pad>("active-pad"),
+            cap.black_pad
+        );
+        assert!(encoded_frame_time(&cap) > initial);
+    }
 
     /// base64 凭据里的 `+` `/` `=` 必须转义 —— 不转义会让 TURN 静默 401，
     /// 表现为「只有同网段能通」，是最难查的那类故障

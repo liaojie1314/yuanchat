@@ -164,7 +164,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   房间上限 4 人；TURN 走 coturn + HMAC 临时凭据（`GET /calls/ice-servers`）。
   **Linux 桌面端没有 `RTCPeerConnection`**（WebKitGTK 未编进 GstWebRTC），媒体面在独立
   助手进程 `yuanchat-call-helper`（GStreamer `webrtcbin`）里，前端由 `nativeRtc.ts` 垫片
-  顶替标准 API，故 `peerMesh.ts` 不含平台分支；画面经本地 MJPEG 服务（127.0.0.1 +
+  顶替标准 API，故 `peerMesh.ts` 不含平台分支。关闭摄像头先切黑帧再释放设备，重开等首帧；
+  画面经本地 MJPEG 服务（127.0.0.1 +
   随机 token）以 `<img>` 送回 WebView。改通话相关代码前先读
   `docs/superpowers/specs/2026-09-06-voice-video-call-design.md` §3.11a
 - 一键启动：`pnpm dev:web` / `dev:web:mock` / `dev:desktop` / `dev:android` /
