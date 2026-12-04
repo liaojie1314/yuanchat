@@ -268,6 +268,26 @@ fn ensure_capture(preferred_device: Option<&str>) -> Result<(), String> {
         });
     }
     cap.set_camera_off(CAMERA_OFF.load(Ordering::Relaxed))?;
+    if let Some(encoder) = cap.pipeline.by_name("video_encoder") {
+        encoder.set_property("target-bitrate", crate::call_bitrate::INITIAL_BITRATE);
+        crate::call_bitrate::monitor(encoder, || {
+            peers().lock().map_or_else(
+                |_| Vec::new(),
+                |guard| {
+                    guard
+                        .iter()
+                        .filter_map(|(id, peer)| {
+                            Some((
+                                id.clone(),
+                                peer.webrtc.clone(),
+                                peer.pipeline.by_name("video_payloader")?,
+                            ))
+                        })
+                        .collect()
+                },
+            )
+        });
+    }
     *slot = Some(cap);
     Ok(())
 }
@@ -280,7 +300,7 @@ fn build_capture(camera_source: &str) -> Result<Capture, String> {
          vt. ! queue leaky=downstream max-size-buffers=2 ! videoscale ! {PREVIEW_CAPS} ! \
          jpegenc quality=60 ! appsink name=preview max-buffers=1 drop=true sync=false \
          vt. ! queue leaky=downstream max-size-buffers=4 ! \
-         vp8enc deadline=1 keyframe-max-dist=30 ! \
+         vp8enc name=video_encoder deadline=1 keyframe-max-dist=30 ! \
          appsink name=enc max-buffers=2 drop=true sync=false \
          videotestsrc pattern=black is-live=true ! {common} ! sel.sink_0"
     );
@@ -607,7 +627,7 @@ fn create_peer(
         // rtpvp8pay 拿到相对自己 base-time 不单调的时间戳，直接不发包
         description.push_str(&format!(
             " appsrc name=vsrc{seq} is-live=true format=time do-timestamp=true ! \
-             rtpvp8pay ! application/x-rtp,media=video,encoding-name=VP8,payload=96 ! wb{seq}."
+             rtpvp8pay name=video_payloader ! application/x-rtp,media=video,encoding-name=VP8,payload=96 ! wb{seq}."
         ));
     }
     let pipeline = gst::parse::launch(&description)
