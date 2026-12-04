@@ -33,6 +33,11 @@ Chromium 在 1280px 与 320px 检查卡片边框、间距、等宽与视口边�
   测试系统钥匙失效和跨窗口边界仍缺最终结果。两台原生构建使用设置导航调整前的
   `a74973d`，Web 设置截图使用调整后的源代码。
 
+Linux AppImage 在原生隔离配置和空 Secret Service 上用真实后端登录。密钥缺失时
+界面保留错误和重试入口，重试后仍不进入聊天，未发出会话查询。Secret Service 前后均为空，
+三套 IndexedDB 的记录摘要及两个原生文件摘要均与冷基线一致。原始证据位于
+`20261204-vault-linux/evidence/no-key-hash-compare.json`。
+
 ## Web 双标签冻结接管
 
 同一个 Chromium 配置内用正式页面分别解锁两个标签。确认原租约持有者仍打开、已隐藏并
