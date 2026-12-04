@@ -211,6 +211,12 @@ export function MessageBubble({
   }, [msg.kind]);
 
   const isSelf = msg.isSelf;
+  // 未获服务端确认的附件可能已有上传键，但此时还没有可下载的消息。
+  const canDownloadFile =
+    msg.kind === "file" &&
+    !!msg.file?.key &&
+    !!msg.file.name &&
+    (!isSelf || (msg.status !== "sending" && msg.status !== "failed"));
   // 撤回资格（render 纯判定）：仅自己且父层给了回调；实际的 2 分钟窗口在开菜单时判
   const recallEligible = !!onRecall && isSelf && !!msg.createdAtMs;
   // 文本消息才提供复制项
@@ -594,83 +600,84 @@ export function MessageBubble({
                   </div>
                   <div className="text-label-xs mt-0.5 opacity-80">{msg.file.size}</div>
                 </div>
-                {(() => {
-                  // 下载按钮按阶段分流：downloading/saving → 取消；failed → 重试；
-                  // done 且拿得到保存结果 → 打开或查看保存位置；
-                  // 其余（未开始 / done 但拿不到路径）→ 下载
-                  const entry = downloadEntries[msg.id];
-                  const phase = entry?.phase;
-                  const key = msg.file?.key;
-                  const name = msg.file?.name;
+                {canDownloadFile &&
+                  (() => {
+                    // 下载按钮按阶段分流：downloading/saving → 取消；failed → 重试；
+                    // done 且拿得到保存结果 → 打开或查看保存位置；
+                    // 其余（未开始 / done 但拿不到路径）→ 下载
+                    const entry = downloadEntries[msg.id];
+                    const phase = entry?.phase;
+                    const key = msg.file?.key;
+                    const name = msg.file?.name;
 
-                  const onClick = () => {
-                    if (!key || !name) return;
-                    if (phase === "downloading" || phase === "saving") {
-                      cancelDownload(msg.id);
-                      return;
-                    }
-                    if (phase === "done" && entry?.savedPath) {
-                      void revealDownload(msg.id, key, name)
-                        .then((path) => {
-                          if (path) setSavedLocation(path);
-                        })
-                        .catch((error: unknown) =>
-                          showToast(
-                            "error",
-                            t(
-                              error instanceof Error &&
-                                error.message === "download.directoryPermissionRequired"
-                                ? "download.directoryPermissionRequired"
-                                : "chat.file.openFailed",
+                    const onClick = () => {
+                      if (!key || !name) return;
+                      if (phase === "downloading" || phase === "saving") {
+                        cancelDownload(msg.id);
+                        return;
+                      }
+                      if (phase === "done" && entry?.savedPath) {
+                        void revealDownload(msg.id, key, name)
+                          .then((path) => {
+                            if (path) setSavedLocation(path);
+                          })
+                          .catch((error: unknown) =>
+                            showToast(
+                              "error",
+                              t(
+                                error instanceof Error &&
+                                  error.message === "download.directoryPermissionRequired"
+                                  ? "download.directoryPermissionRequired"
+                                  : "chat.file.openFailed",
+                              ),
                             ),
-                          ),
-                        );
-                      return;
-                    }
-                    // 带上原始文件名：服务端据此签出带 Content-Disposition: attachment
-                    // 的 URL。不带的话浏览器按 Content-Type 内联渲染（PDF 直接打开
-                    // 预览，什么都没存下来），存下来的名字也是对象键里的那串 uuid。
-                    // 走应用内下载而非 openExternal：跳出应用后用户看不到进度
-                    // 也不知道文件去哪了，桌面与安卓改成落盘 + 一键打开
-                    void startDownload(msg.id, key, name);
-                  };
+                          );
+                        return;
+                      }
+                      // 带上原始文件名：服务端据此签出带 Content-Disposition: attachment
+                      // 的 URL。不带的话浏览器按 Content-Type 内联渲染（PDF 直接打开
+                      // 预览，什么都没存下来），存下来的名字也是对象键里的那串 uuid。
+                      // 走应用内下载而非 openExternal：跳出应用后用户看不到进度
+                      // 也不知道文件去哪了，桌面与安卓改成落盘 + 一键打开
+                      void startDownload(msg.id, key, name);
+                    };
 
-                  const Icon =
-                    phase === "downloading" || phase === "saving"
-                      ? X
-                      : phase === "failed"
-                        ? RefreshCw
-                        : phase === "done" && entry?.savedPath
-                          ? FolderOpen
-                          : Download;
+                    const Icon =
+                      phase === "downloading" || phase === "saving"
+                        ? X
+                        : phase === "failed"
+                          ? RefreshCw
+                          : phase === "done" && entry?.savedPath
+                            ? FolderOpen
+                            : Download;
 
-                  return (
-                    <button
-                      aria-label={t(
-                        phase === "downloading" || phase === "saving"
-                          ? "common.cancel"
-                          : phase === "failed"
-                            ? "common.retry"
-                            : phase === "done" && entry?.savedPath
-                              ? getFileSink().revealTarget === "location"
-                                ? "chat.file.viewLocation"
-                                : getFileSink().revealTarget === "folder"
-                                  ? "chat.file.openFolder"
-                                  : "chat.file.open"
-                              : "file.download",
-                      )}
-                      onClick={onClick}
-                      className={cn(
-                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors",
-                        isSelf
-                          ? "bg-white/15 text-white hover:bg-white/25"
-                          : "bg-primary-container text-primary-on-container hover:opacity-85",
-                      )}
-                    >
-                      <Icon size={15} />
-                    </button>
-                  );
-                })()}
+                    return (
+                      <button
+                        aria-label={t(
+                          phase === "downloading" || phase === "saving"
+                            ? "common.cancel"
+                            : phase === "failed"
+                              ? "common.retry"
+                              : phase === "done" && entry?.savedPath
+                                ? getFileSink().revealTarget === "location"
+                                  ? "chat.file.viewLocation"
+                                  : getFileSink().revealTarget === "folder"
+                                    ? "chat.file.openFolder"
+                                    : "chat.file.open"
+                                : "file.download",
+                        )}
+                        onClick={onClick}
+                        className={cn(
+                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors",
+                          isSelf
+                            ? "bg-white/15 text-white hover:bg-white/25"
+                            : "bg-primary-container text-primary-on-container hover:opacity-85",
+                        )}
+                      >
+                        <Icon size={15} />
+                      </button>
+                    );
+                  })()}
               </div>
             )}
 
@@ -870,7 +877,7 @@ export function MessageBubble({
         {/* 下载进度条：挂在气泡行之后（与气泡行同级），不放气泡内 ——
             进度条有最小宽度诉求，放里面会向上贡献 min-content，
             再踩一次「气泡顶穿父列」那个坑（见上方 w-full 的长注释） */}
-        {msg.kind === "file" && (
+        {canDownloadFile && (
           <FileProgressBar
             messageId={msg.id}
             location={savedLocation}

@@ -75,3 +75,51 @@ test("客户端下载从骨架切到结果时面板高度与位置不变", async
   expect((await panel.boundingBox())!.height).toBe(after.height);
   expect((await panel.boundingBox())!.y).toBe(after.y);
 });
+
+test("320px 客户端目录长文件名不会挤走后缀、大小或下载入口", async ({ page }) => {
+  const name = "YuanChat-desktop-installer-with-promoted-build-".repeat(5) + ".AppImage";
+  await page.addInitScript((fileName) => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) =>
+      String(input).includes("/updates/catalog")
+        ? Promise.resolve(
+            Response.json({
+              code: 0,
+              data: {
+                items: [
+                  {
+                    platform: "linux",
+                    arch: "x86_64",
+                    version: "0.8.0",
+                    size: 64 * 1024 * 1024,
+                    notes: "",
+                    url: "http://localhost:9002/releases/" + fileName,
+                  },
+                ],
+              },
+            }),
+          )
+        : original(input, init);
+  }, name);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await setAuth(page);
+  await page.getByRole("link", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: /下载客户端/ }).click();
+  const row = page.getByRole("dialog").getByRole("link", { name: /^Linux/ });
+  const suffix = row.getByText(".AppImage", { exact: true });
+  const size = row.getByText(/64\.0 MB/);
+  const download = row.getByText("下载", { exact: true });
+  for (const part of [suffix, size, download]) {
+    await expect(part).toBeVisible();
+    const bounds = await part.boundingBox();
+    const rowBounds = await row.boundingBox();
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(rowBounds!.x + rowBounds!.width);
+  }
+  expect(
+    await row.getByTitle(name).evaluate((element) => {
+      const stem = element.firstElementChild!;
+      return stem.scrollWidth > stem.clientWidth;
+    }),
+  ).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});

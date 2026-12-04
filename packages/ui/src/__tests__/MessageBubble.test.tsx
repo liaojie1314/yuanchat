@@ -373,6 +373,17 @@ describe("文件气泡宽度与失败原因", () => {
     };
   }
 
+  it("发送失败的未确认附件不显示下载入口或预留下载状态的高度", () => {
+    const message = fileMsg({ seq: undefined, status: "failed" });
+    const { rerender } = render(<MessageBubble msg={message} />);
+    expect(screen.queryByRole("button", { name: label("file.download") })).toBeNull();
+    expect(screen.queryByTestId("file-progress-slot")).toBeNull();
+    expect(screen.getByText(label("chat.status.failed"))).toBeInTheDocument();
+    rerender(<MessageBubble msg={fileMsg()} />);
+    expect(screen.getByRole("button", { name: label("file.download") })).toBeInTheDocument();
+    expect(screen.getByTestId("file-progress-slot")).toBeInTheDocument();
+  });
+
   /**
    * 气泡列、气泡行与气泡本体的宽度约束都必须在位。
    *
