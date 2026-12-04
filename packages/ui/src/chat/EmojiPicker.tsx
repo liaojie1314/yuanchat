@@ -19,8 +19,15 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Trash2 } from "lucide-react";
 import { cn } from "@yuanchat/shared/utils";
-import { listMyStickers, listStickerPacks, removeSticker, showToast } from "@yuanchat/shared";
-import type { StickerItem, StickerPackItem } from "@yuanchat/shared";
+import {
+  listMyStickers,
+  listStickerPacksPaged,
+  removeSticker,
+  showToast,
+  useAuthStore,
+  useConversationStore,
+} from "@yuanchat/shared";
+import type { StickerItem } from "@yuanchat/shared";
 import { EMOJI_CATEGORIES } from "./emojiData";
 import { StickerThumb } from "../stickers/StickerThumb";
 
@@ -29,8 +36,20 @@ const RECENT_KEY = "yuanchat-recent-emojis";
 /** 最近使用最大保留数量 */
 const RECENT_LIMIT = 24;
 
-/** 贴纸列表拉取状态：idle 未发起 / loading 进行中 / done 成功 / error 失败可重试 */
-type LoadState = "idle" | "loading" | "done" | "error";
+/** 每次从我的表情包读取的包数。 */
+const PACK_PAGE_SIZE = 20;
+
+/** 贴纸列表拉取状态。 */
+type LoadState = "loading" | "done" | "error";
+
+/** 已读包中的贴纸、续页位置及当前请求。 */
+interface PackPages {
+  stickers: StickerItem[];
+  nextCursor: string | null;
+  request: { cursor?: string } | null;
+  loaded: boolean;
+  failed: boolean;
+}
 
 /** 读取最近使用列表，异常时返回空数组 */
 function readRecent(): string[] {
@@ -55,12 +74,8 @@ function pushRecent(prev: string[], emoji: string): string[] {
   return next;
 }
 
-export function EmojiPicker({
-  onPick,
-  onClose: _onClose,
-  compact = false,
-  onPickSticker,
-}: {
+/** 表情面板回调与布局配置。 */
+interface EmojiPickerProps {
   onPick: (emoji: string) => void;
   onClose: () => void;
   compact?: boolean;
@@ -70,57 +85,90 @@ export function EmojiPicker({
     width: number;
     height: number;
   }) => void;
-}) {
+}
+
+/** 在登录会话或聊天会话切换时重置表情面板。 */
+export function EmojiPicker(props: EmojiPickerProps) {
+  const sessionId = useAuthStore((state) => state.sessionId ?? state.user?.id);
+  const conversationId = useConversationStore((state) => state.activeId);
+  return <EmojiPickerContent key={JSON.stringify([sessionId, conversationId])} {...props} />;
+}
+
+/** 在同一会话中保留已读取的贴纸页。 */
+function EmojiPickerContent({ onPick, compact = false, onPickSticker }: EmojiPickerProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [recent, setRecent] = useState<string[]>(() => readRecent());
   const tabsRef = useRef<HTMLDivElement>(null);
   const [activeKey, setActiveKey] = useState<string>(EMOJI_CATEGORIES[0].key);
   const [myStickers, setMyStickers] = useState<StickerItem[]>([]);
-  const [packs, setPacks] = useState<StickerPackItem[]>([]);
+  const [packPages, setPackPages] = useState<PackPages>({
+    stickers: [],
+    nextCursor: null,
+    request: {},
+    loaded: false,
+    failed: false,
+  });
   const [stickerMenuId, setStickerMenuId] = useState<string | null>(null);
-  // 收藏 / 官方两个 tab 各自的拉取状态。用显式状态机而非 "list.length === 0" 判断：
-  // 后者会把「拉取失败」和「确实没有」混成同一个空白面板，且失败后依赖值不变导致
-  // effect 不再重跑（用户必须切走再切回才会重试，而他没理由知道要这么做）。
-  const [favState, setFavState] = useState<LoadState>("idle");
-  const [packState, setPackState] = useState<LoadState>("idle");
-  // 点「重试」时递增，作为 effect 依赖强制重跑
-  const [retryTick, setRetryTick] = useState(0);
+  const [favState, setFavState] = useState<LoadState>("loading");
 
   const handlePick = (emoji: string) => {
     setRecent((prev) => pushRecent(prev, emoji));
     onPick(emoji);
   };
 
-  // 惰性拉取收藏贴纸（仅在 idle 时发起，避免 setState 触发的重渲染重复请求）
+  // 切换分类或关闭面板时丢弃迟到结果；返回时重新发起尚未完成的请求。
   useEffect(() => {
-    if (activeKey !== "favorites" || favState !== "idle") return;
-    setFavState("loading");
-    listMyStickers()
+    if (activeKey !== "favorites" || favState !== "loading") return;
+    let current = true;
+    void listMyStickers()
       .then((list) => {
+        if (!current) return;
         setMyStickers(list);
         setFavState("done");
       })
-      .catch(() => setFavState("error"));
-  }, [activeKey, favState, retryTick]);
+      .catch(() => {
+        if (current) setFavState("error");
+      });
+    return () => {
+      current = false;
+    };
+  }, [activeKey, favState]);
 
-  // 惰性拉取官方包
+  const packRequest = packPages.request;
   useEffect(() => {
-    if (activeKey !== "official" || packState !== "idle") return;
-    setPackState("loading");
-    listStickerPacks()
-      .then((list) => {
-        setPacks(list);
-        setPackState("done");
+    if (activeKey !== "official" || !packRequest) return;
+    let current = true;
+    void listStickerPacksPaged({ limit: PACK_PAGE_SIZE, ...packRequest })
+      .then(({ packs, nextCursor }) => {
+        if (!current) return;
+        if (nextCursor && nextCursor === packRequest.cursor) {
+          throw new Error("sticker pack cursor did not advance");
+        }
+        const stickers = packs.reduce<StickerItem[]>((all, pack) => all.concat(pack.stickers), []);
+        setPackPages((previous) => ({
+          stickers: previous.stickers.concat(stickers),
+          nextCursor,
+          request: null,
+          loaded: true,
+          failed: false,
+        }));
       })
-      .catch(() => setPackState("error"));
-  }, [activeKey, packState, retryTick]);
+      .catch(() => {
+        if (current) setPackPages((previous) => ({ ...previous, request: null, failed: true }));
+      });
+    return () => {
+      current = false;
+    };
+  }, [activeKey, packRequest]);
 
-  /** 重试当前 tab 的拉取：把状态打回 idle，由 retryTick 驱动 effect 重跑 */
-  const retryLoad = () => {
-    if (activeKey === "favorites") setFavState("idle");
-    else setPackState("idle");
-    setRetryTick((n) => n + 1);
+  /** 续页失败后沿用原游标，连点只保留一个请求。 */
+  const requestPackPage = () => {
+    setPackPages((previous) =>
+      previous.request
+        ? previous
+        : { ...previous, request: { cursor: previous.nextCursor ?? undefined }, failed: false },
+    );
   };
 
   /**
@@ -183,12 +231,12 @@ export function EmojiPicker({
       ? recent
       : (EMOJI_CATEGORIES.find((c) => c.key === activeKey)?.emojis ?? []);
 
-  // 官方 tab 聚合全部包的贴纸。用 concat 而非 flatMap：项目 build.target=es2019
-  // 且不注入运行时 polyfill，禁用 es2020+ 数组 API（见 browser-compat 约束）。
-  const officialStickers = packs.reduce<StickerItem[]>((acc, p) => acc.concat(p.stickers), []);
-  const isStickerTab = activeKey === "favorites" || activeKey === "official";
-  const gridStickers = activeKey === "favorites" ? myStickers : officialStickers;
-  const gridState = activeKey === "favorites" ? favState : packState;
+  const isOfficial = activeKey === "official";
+  const isStickerTab = activeKey === "favorites" || isOfficial;
+  const gridStickers = isOfficial ? packPages.stickers : myStickers;
+  const gridLoading = isOfficial ? !packPages.loaded && !packPages.failed : favState === "loading";
+  const gridFailed = isOfficial ? !packPages.loaded && packPages.failed : favState === "error";
+  const hasPackContinuation = isOfficial && packPages.nextCursor !== null;
 
   return (
     <div
@@ -244,28 +292,31 @@ export function EmojiPicker({
 
       {/* 贴纸网格（收藏 / 官方）或 emoji 网格 */}
       {isStickerTab ? (
-        gridState === "error" ? (
+        gridFailed ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4">
             <span className="text-body-sm text-on-surface-variant text-center">
               {t("sticker.listFailed")}
             </span>
             <button
               type="button"
-              onClick={retryLoad}
+              onClick={isOfficial ? requestPackPage : () => setFavState("loading")}
               className="text-label-md text-primary hover:bg-surface-container-low rounded-lg px-3 py-1 transition-colors"
             >
               {t("common.retry")}
             </button>
           </div>
-        ) : gridState === "done" && gridStickers.length === 0 ? (
+        ) : !gridLoading && gridStickers.length === 0 && !hasPackContinuation ? (
           <div className="flex flex-1 items-center justify-center p-4">
             <span className="text-body-sm text-on-surface-variant text-center">
               {t(activeKey === "favorites" ? "sticker.emptyFavorites" : "sticker.emptyOfficial")}
             </span>
           </div>
         ) : (
-          <div className="grid flex-1 auto-rows-min grid-cols-4 gap-1.5 overflow-y-auto p-1.5">
-            {gridState === "loading" &&
+          <div
+            aria-busy={gridLoading || (isOfficial && packRequest !== null)}
+            className="grid flex-1 auto-rows-min grid-cols-4 gap-1.5 overflow-y-auto p-1.5"
+          >
+            {gridLoading &&
               // 骨架占位：数量与列数对齐，避免出图时面板高度跳动
               [0, 1, 2, 3].map((i) => (
                 <div
@@ -315,6 +366,27 @@ export function EmojiPicker({
                 )}
               </div>
             ))}
+            {hasPackContinuation && (
+              <div className="col-span-full flex flex-col items-center py-1">
+                {packPages.failed && (
+                  <span role="status" className="text-body-sm text-on-surface-variant text-center">
+                    {t("sticker.listFailed")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={packRequest !== null}
+                  onClick={requestPackPage}
+                  className="text-label-md text-primary hover:bg-surface-container-low rounded-lg px-3 py-1 transition-colors disabled:opacity-60"
+                >
+                  {packRequest
+                    ? t("common.loading")
+                    : packPages.failed
+                      ? t("common.retry")
+                      : t("common.loadMore")}
+                </button>
+              </div>
+            )}
           </div>
         )
       ) : (

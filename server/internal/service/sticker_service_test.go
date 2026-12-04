@@ -417,7 +417,7 @@ func TestStickerResolveSendablePackPolicy(t *testing.T) {
 	}
 }
 
-// TestStickerListMinePagination 游标分页：limit 生效、hasMore 正确、非法游标报错。
+// TestStickerListMinePagination 游标分页：limit 生效、有续页游标、非法游标报错。
 func TestStickerListMinePagination(t *testing.T) {
 	db := testDB(t)
 	db.AutoMigrate(&model.StickerPack{}, &model.Sticker{})
@@ -441,14 +441,13 @@ func TestStickerListMinePagination(t *testing.T) {
 		}
 	}
 
-	first, hasMore, err := svc.ListMine(ctx, alice.ID, "", 2)
+	first, cursor, err := svc.ListMine(ctx, alice.ID, "", 2)
 	if err != nil {
 		t.Fatalf("page 1: %v", err)
 	}
-	if len(first) != 2 || !hasMore {
-		t.Fatalf("want 2 rows + hasMore, got %d hasMore=%v", len(first), hasMore)
+	if len(first) != 2 || cursor == "" {
+		t.Fatalf("want 2 rows + cursor, got %d cursor=%q", len(first), cursor)
 	}
-	cursor := first[len(first)-1].CreatedAt.Format(time.RFC3339Nano)
 	second, _, err := svc.ListMine(ctx, alice.ID, cursor, 2)
 	if err != nil {
 		t.Fatalf("page 2: %v", err)
@@ -472,12 +471,12 @@ func TestStickerListMineEmptyIsNonNilSlice(t *testing.T) {
 	alice := newTestUser(t, db, "甲empty")
 	svc := newStickerSvc(db)
 
-	rows, hasMore, err := svc.ListMine(context.Background(), alice.ID, "", 20)
+	rows, cursor, err := svc.ListMine(context.Background(), alice.ID, "", 20)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if hasMore {
-		t.Fatalf("empty list should not report hasMore")
+	if cursor != "" {
+		t.Fatalf("empty list should not have a continuation cursor")
 	}
 	if rows == nil {
 		t.Fatalf("want non-nil empty slice (marshals to []), got nil (marshals to null)")

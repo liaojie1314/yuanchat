@@ -22,9 +22,18 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { chatSocket, fetchCall, showToast, useCallSocket, useCallStore } from "@yuanchat/shared";
+import {
+  chatSocket,
+  fetchCall,
+  showToast,
+  useAuthStore,
+  useCallSocket,
+  useCallStore,
+} from "@yuanchat/shared";
 import { CallView, probeLocalMedia } from "@yuanchat/ui";
 import { isNativeRtc, NativeRTCPeerConnection } from "../nativeRtc";
+import { useVaultWindowAccess } from "../vault/windowAccess";
+import { CameraDevicePicker } from "./CameraDevicePicker";
 
 /** 最小化后的悬浮窗尺寸：容得下 CallView 那条悬浮条（顶距 4rem + 44px 按钮） */
 const MINI_SIZE = { width: 300, height: 160 };
@@ -40,7 +49,18 @@ async function closeSelf(): Promise<void> {
   }
 }
 
+/** 独立通话承载；异步启动动作只允许使用打开窗口时的有效登录。 */
 export function CallWindowPage() {
+  const access = useVaultWindowAccess("call", async () => {
+    chatSocket.disconnect();
+    useCallStore.getState().reset();
+    await NativeRTCPeerConnection.closeAll();
+  });
+  return access.allowed ? <CallWindowContent isAllowed={access.isAllowed} /> : null;
+}
+
+/** 仅主窗许可后挂载call-only信令和媒体；子窗不解锁保险库或初始化聊天数据。 */
+function CallWindowContent({ isAllowed }: { isAllowed: () => boolean }) {
   const { t } = useTranslation();
   useCallSocket();
 
@@ -48,6 +68,10 @@ export function CallWindowPage() {
   const minimized = useCallStore((s) => s.minimized);
   // 首帧就读死 query：通话中不会再变，放进 state 省得每次渲染重新解析
   const [params] = useState(() => new URLSearchParams(window.location.search));
+  const [sessionId] = useState(() => {
+    const auth = useAuthStore.getState();
+    return auth.sessionId ?? auth.accessToken;
+  });
   // 启动动作只能跑一次：React 18 StrictMode 下 effect 会被刻意执行两遍，
   // 不挡住的话会发出两份 call.invite（服务端按连接建房，第二份直接撞忙线）
   const started = useRef(false);
@@ -58,6 +82,7 @@ export function CallWindowPage() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+    if (!isAllowed() || !useAuthStore.getState().isCurrentSession(sessionId)) return;
 
     const role = params.get("role");
     const media = params.get("media") === "video" ? "video" : "audio";
@@ -78,6 +103,7 @@ export function CallWindowPage() {
       if (role === "callee") {
         try {
           const room = await fetchCall(callId);
+          if (!isAllowed() || !useAuthStore.getState().isCurrentSession(sessionId)) return;
           const caller = room.participants.filter((p) => p.user_id === room.caller_id)[0];
           store.applyIncoming({
             call_id: room.call_id,
@@ -92,6 +118,7 @@ export function CallWindowPage() {
             participants: room.participants,
           });
         } catch {
+          if (!isAllowed() || !useAuthStore.getState().isCurrentSession(sessionId)) return;
           // 404 = 房间已终结（对方在开窗这几百毫秒里挂了），没有可渲染的通话
           showToast("info", t("call.gone"));
           void closeSelf();
@@ -99,12 +126,17 @@ export function CallWindowPage() {
         return;
       }
 
-      if (!(await probeLocalMedia(probeMedia))) {
+      const mediaReady = await probeLocalMedia(probeMedia);
+      // 权限探测可能晚于吊销/关窗完成；旧 URL 的动作不能重启通话或使用新登录。
+      if (!isAllowed() || !useAuthStore.getState().isCurrentSession(sessionId)) return;
+      if (!mediaReady) {
         // 取不到麦克风/摄像头就没有通话可言，但**不能一闪就关**：窗口自己消失
         // 而 toast 挂在主窗口上，用户看到的是「点了没反应」，毫无线索。
         // 留 2.5s 让本窗口自己的 toast 显示完再退
         console.error("[call] 本地媒体获取失败，通话窗口即将关闭");
-        setTimeout(() => void closeSelf(), 2500);
+        setTimeout(() => {
+          if (isAllowed()) void closeSelf();
+        }, 2500);
         return;
       }
 
@@ -123,7 +155,7 @@ export function CallWindowPage() {
         invitee_ids: invitees.length > 0 ? invitees : undefined,
       });
     })();
-  }, [params, t]);
+  }, [params, sessionId, t, isAllowed]);
 
   // 通话结束（挂断 / 对方拒接 / 超时）→ 关窗。窗口留着就是一块黑屏
   useEffect(() => {
@@ -131,8 +163,10 @@ export function CallWindowPage() {
       wasLive.current = true;
       return;
     }
-    if (wasLive.current) void closeSelf();
-  }, [phase]);
+    // 退役关闭由平台处理器等待原生媒体释放，不能从这里提前关闭同一窗口。
+    if (wasLive.current && isAllowed() && useAuthStore.getState().isCurrentSession())
+      void closeSelf();
+  }, [phase, isAllowed]);
 
   // 最小化 = 缩成置顶悬浮窗；还原则复位。组件全程不卸载，mesh 与本地轨都还在
   useEffect(() => {
@@ -177,9 +211,9 @@ export function CallWindowPage() {
   // 下一通电话会拿不到设备
   useEffect(() => {
     return () => {
-      void NativeRTCPeerConnection.closeAll();
+      if (isAllowed()) void NativeRTCPeerConnection.closeAll();
     };
-  }, []);
+  }, [isAllowed]);
 
-  return <CallView />;
+  return <CallView cameraControl={isNativeRtc() ? <CameraDevicePicker /> : undefined} />;
 }

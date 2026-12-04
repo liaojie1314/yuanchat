@@ -29,7 +29,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-const { NativeRTCPeerConnection, installNativeRtc, nativeVideoUrl } = await import("../nativeRtc");
+const {
+  NativeRTCPeerConnection,
+  installNativeRtc,
+  nativeVideoUrl,
+  listNativeCameras,
+  readNativeCameraPreference,
+  selectNativeCamera,
+} = await import("../nativeRtc");
 
 /** 等垫片内部的建连 promise 落地（构造函数里的 invoke 是异步的） */
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -161,6 +168,29 @@ describe("事件分发", () => {
 });
 
 describe("视频", () => {
+  it("读取原生摄像头，并在下一次视频建连时恢复选定设备", async () => {
+    const devices = [{ id: "/dev/video0", name: "Native camera" }];
+    returns["native_rtc_camera_devices"] = devices;
+    expect(await listNativeCameras()).toEqual(devices);
+    try {
+      await selectNativeCamera(devices[0].id);
+      expect(invoked).toContainEqual({
+        cmd: "native_rtc_select_camera",
+        args: { deviceId: devices[0].id },
+      });
+      expect(readNativeCameraPreference()).toBe(devices[0].id);
+      NativeRTCPeerConnection.setCallMedia("video");
+      new NativeRTCPeerConnection();
+      await settle();
+      expect(invoked.find((call) => call.cmd === "native_rtc_create")?.args.cameraDevice).toBe(
+        devices[0].id,
+      );
+    } finally {
+      localStorage.removeItem("yuanchat-linux-camera");
+      NativeRTCPeerConnection.setCallMedia("audio");
+    }
+  });
+
   it("建连时必须带上本次通话的媒体类型", async () => {
     // Rust 侧据此决定开不开摄像头分支，而摄像头分支必须在 SDP 协商前就位 ——
     // 漏传的话视频通话会以纯语音接通，且双方都没有任何报错

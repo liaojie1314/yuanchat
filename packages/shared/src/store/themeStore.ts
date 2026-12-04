@@ -1,8 +1,8 @@
 /**
- * 增强版主题状态管理 Store — 皮肤 + 亮暗 + 字号 + locale
+ * 主题状态管理 Store — 皮肤 + 亮暗 + locale
  *
  * @description
- * 管理应用的完整视觉配置：皮肤 ID、亮暗模式、字号缩放、locale。
+ * 管理应用的视觉配置：皮肤 ID、亮暗模式、locale。
  * 通过 Zustand persist 中间件持久化到 localStorage。
  *
  * 核心方法 applyTheme() 将当前皮肤的颜色方案批量写入 CSS 自定义属性，
@@ -12,7 +12,7 @@
  *
  * @example
  * ```tsx
- * const { setSkin, toggleMode, fontScale } = useThemeStore();
+ * const { setSkin, toggleMode } = useThemeStore();
  * setSkin("ocean-light");  // 切换到海洋亮色
  * toggleMode();            // 切换亮暗
  * ```
@@ -20,24 +20,24 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { M3ColorScheme } from "@yuanchat/design-system/tokens";
-import { lightScheme, darkScheme, type FontScale } from "@yuanchat/design-system/tokens";
+import { lightScheme, darkScheme } from "@yuanchat/design-system/tokens";
 import { findSkin, getDefaultSkin } from "@yuanchat/design-system/skins";
 import i18n, { detectLocale, type SupportedLocale } from "@yuanchat/design-system/i18n";
 
 interface ThemeState {
   skinId: string;
   mode: "light" | "dark";
-  fontScale: FontScale;
   locale: SupportedLocale;
 
   setSkin: (skinId: string) => void;
   toggleMode: () => void;
-  setFontScale: (scale: FontScale) => void;
   setLocale: (locale: SupportedLocale) => void;
   getCurrentScheme: () => M3ColorScheme;
   /** 将当前皮肤颜色写入 CSS 变量，切换暗色 class */
   applyTheme: () => void;
 }
+
+type ThemePreferences = Pick<ThemeState, "skinId" | "mode" | "locale">;
 
 /** 检测系统亮暗偏好 */
 function prefersDark(): boolean {
@@ -46,6 +46,7 @@ function prefersDark(): boolean {
   );
 }
 
+/** 持久化主题与语言偏好，并将当前主题应用到共享页面。 */
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set, get) => {
@@ -55,7 +56,6 @@ export const useThemeStore = create<ThemeState>()(
       return {
         skinId: isDark ? "yuan-dark" : defaultSkin.id,
         mode: isDark ? "dark" : "light",
-        fontScale: "normal",
         // 从未选过语言时才跟随系统；与 i18n 初始 lng 共用同一套判定，两边不会打架
         locale: detectLocale(),
 
@@ -73,11 +73,6 @@ export const useThemeStore = create<ThemeState>()(
             skinId: s.mode === "light" ? "yuan-dark" : "yuan-light",
           }));
           get().applyTheme();
-        },
-
-        setFontScale: (scale: FontScale) => {
-          set({ fontScale: scale });
-          document.documentElement.style.setProperty("--font-scale", String(scale));
         },
 
         setLocale: (locale: SupportedLocale) => {
@@ -148,6 +143,7 @@ export const useThemeStore = create<ThemeState>()(
             ["surfaceContainerHighest", "surface-container-highest"],
             ["outline", "outline"],
             ["outlineVariant", "outline-variant"],
+            ["scrim", "scrim"],
           ];
 
           colorProps.forEach(([propName, cssName]) => {
@@ -163,12 +159,18 @@ export const useThemeStore = create<ThemeState>()(
           Object.entries(rgbKeys).forEach(([k, v]) => root.style.setProperty(k, v));
 
           root.classList.toggle("dark", get().mode === "dark");
-          root.style.setProperty("--font-scale", String(get().fontScale));
         },
       };
     },
     {
       name: "yuanchat-theme-v2",
+      version: 1,
+      partialize: ({ skinId, mode, locale }) => ({ skinId, mode, locale }),
+      // 旧版偏好只保留仍有对应功能的字段；迁移结果由 persist 写回原键。
+      migrate: (persistedState) => {
+        const { skinId, mode, locale } = persistedState as ThemePreferences;
+        return { skinId, mode, locale };
+      },
       /**
        * 恢复持久化状态后把语言推给 i18n。
        * i18n 初始化时只看得到 navigator.language（模块加载期 store 还没建起来），

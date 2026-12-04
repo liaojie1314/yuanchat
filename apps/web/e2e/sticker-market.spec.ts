@@ -15,7 +15,7 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** locale 固定为 zh-CN（见 playwright.config.ts），故直接用中文文案定位。 */
@@ -35,14 +35,14 @@ const TXT = {
 
 /** 打开商城列表页。 */
 async function openMarket(page: Page) {
-  await page.goto("/stickers");
+  await gotoAuthenticated(page, "/stickers");
   await waitForMSW(page);
   await expect(page).toHaveURL(/\/stickers/);
 }
 
 /** 发布一个收藏来源的包并停在详情页（SPA 流程，供后续用例复用状态）。 */
 async function publishPack(page: Page, name: string) {
-  await page.goto("/stickers/publish");
+  await gotoAuthenticated(page, "/stickers/publish");
   await waitForMSW(page);
   // mock 预置 2 张收藏贴纸，勾选第一张（按钮可达名为「添加到表情」）
   const stickerButtons = page.getByRole("button", { name: "添加到表情" });
@@ -123,7 +123,7 @@ test.describe("表情商城", () => {
   });
 
   test("发布页：表单校验拦截空提交", async ({ page }) => {
-    await page.goto("/stickers/publish");
+    await gotoAuthenticated(page, "/stickers/publish");
     await waitForMSW(page);
 
     await page.getByRole("button", { name: TXT.submitPublish }).click();

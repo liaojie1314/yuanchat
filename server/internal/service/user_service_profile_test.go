@@ -7,9 +7,143 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/repository"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
+
+// TestUpdateProfileKeepsConcurrentAvatar 迟到的签名保存不能回写旧头像，返回资料也采用数据库当前值。
+func TestUpdateProfileKeepsConcurrentAvatar(t *testing.T) {
+	db := testDB(t)
+	self := newTestUser(t, db, "并行资料本人")
+	oldAvatar := "https://example.com/old.png"
+	if err := db.Model(self).Update("avatar_url", oldAvatar).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewUserService(repository.NewUserRepository(db), nil, nil, nil, zap.NewNop())
+	type snapshotKey struct{}
+	read := make(chan struct{})
+	resume := make(chan struct{}, 1)
+	paused := false
+	callback := "test:pause-profile-snapshot"
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(query *gorm.DB) {
+		if query.Statement.Context.Value(snapshotKey{}) == true && !paused {
+			paused = true
+			close(read)
+			<-resume
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Query().Remove(callback) })
+	defer func() {
+		select {
+		case resume <- struct{}{}:
+		default:
+		}
+	}()
+	type saveResult struct {
+		user *model.User
+		err  error
+	}
+	result := make(chan saveResult, 1)
+	bio := "新的签名"
+	go func() {
+		user, err := svc.UpdateProfile(context.WithValue(context.Background(), snapshotKey{}, true), self.ID, ProfilePatch{Bio: &bio})
+		result <- saveResult{user: user, err: err}
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("资料读取未到达确定的并发窗口")
+	}
+	newAvatar := "https://example.com/new.png"
+	if _, err := svc.UpdateProfile(context.Background(), self.ID, ProfilePatch{AvatarURL: &newAvatar}); err != nil {
+		t.Fatal(err)
+	}
+	resume <- struct{}{}
+	var saved saveResult
+	select {
+	case saved = <-result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("并行资料保存未完成")
+	}
+	if saved.err != nil {
+		t.Fatal(saved.err)
+	}
+	stored, err := svc.Profile(context.Background(), self.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []*model.User{stored, saved.user} {
+		if user.AvatarURL == nil || *user.AvatarURL != newAvatar || user.Bio == nil || *user.Bio != bio {
+			t.Fatalf("签名保存回退并行头像：avatar=%v bio=%v", user.AvatarURL, user.Bio)
+		}
+	}
+}
+
+// TestUpdateProfileNotifiesAssociatedUsers 资料落库后通知本人、好友及共同会话成员，清空头像也通知。
+func TestUpdateProfileNotifiesAssociatedUsers(t *testing.T) {
+	db := testDB(t)
+	self := newTestUser(t, db, "资料本人")
+	friend := newTestUser(t, db, "资料好友")
+	member := newTestUser(t, db, "共同会话成员")
+	removed := newTestUser(t, db, "已删好友")
+	stranger := newTestUser(t, db, "无关用户")
+	for _, u := range []*model.User{friend, removed} {
+		row := model.Contact{UserID: self.ID, ContactUserID: u.ID, Status: model.ContactStatusAccepted}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if u.ID == removed.ID {
+			if err := db.Delete(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	newSendConv(t, db, self, friend, member)
+	dissolved := newSendConv(t, db, self, stranger)
+	if err := db.Delete(&model.Conversation{}, "id = ?", dissolved).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewUserService(repository.NewUserRepository(db), nil, nil, nil, zap.NewNop())
+	calls := 0
+	svc.SetProfileNotifier(func(ids []uuid.UUID, updated *model.User) {
+		calls++
+		got := make(map[uuid.UUID]bool)
+		for _, id := range ids {
+			if got[id] {
+				t.Fatalf("重复收件人 %s", id)
+			}
+			got[id] = true
+		}
+		if len(got) != 3 || !got[self.ID] || !got[friend.ID] || !got[member.ID] {
+			t.Fatalf("资料收件人错误：%v", got)
+		}
+		stored, err := svc.Profile(context.Background(), self.ID)
+		if err != nil || stored.Nickname != updated.Nickname || stored.AvatarURL == nil || *stored.AvatarURL != *updated.AvatarURL {
+			t.Fatalf("事件早于落库：%+v %v", stored, err)
+		}
+	})
+	nickname, avatar := "新昵称", "https://example.com/avatar.png"
+	if _, err := svc.UpdateProfile(context.Background(), self.ID, ProfilePatch{Nickname: &nickname, AvatarURL: &avatar}); err != nil {
+		t.Fatal(err)
+	}
+	avatar = ""
+	if _, err := svc.UpdateProfile(context.Background(), self.ID, ProfilePatch{AvatarURL: &avatar}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("通知次数 = %d，期望更新与清空各一次", calls)
+	}
+	if _, err := svc.UpdateProfile(context.Background(), uuid.New(), ProfilePatch{AvatarURL: &avatar}); err == nil {
+		t.Fatal("不存在用户不得更新")
+	}
+	if calls != 2 {
+		t.Fatal("失败的资料更新不得发事件")
+	}
+}
 
 // TestProfile_NotFoundForUnknownUser 不存在的用户必须返回 ErrUserNotFound，
 // 而非 (nil, nil)——后者会让 GetPublicProfile 对 nil user 解引用 panic。

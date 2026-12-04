@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-rtc",
+  "description": "Linux 通话助手仅在 Linux 构建并保持原有窗口权限。",
+  "windows": ["main", "register", "login", "forgot-password", "call", "search"],
+  "permissions": [
+    "allow-native-rtc-available",
+    "allow-native-rtc-video-available",
+    "allow-native-rtc-video-url",
+    "allow-native-rtc-create",
+    "allow-native-rtc-create-offer",
+    "allow-native-rtc-create-answer",
+    "allow-native-rtc-set-remote",
+    "allow-native-rtc-add-candidate",
+    "allow-native-rtc-set-muted",
+    "allow-native-rtc-set-camera",
+    "allow-native-rtc-close",
+    "allow-native-rtc-close-all"
+  ],
+  "platforms": ["linux"]
+}

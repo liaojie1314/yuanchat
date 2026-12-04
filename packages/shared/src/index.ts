@@ -54,6 +54,7 @@ export {
 export {
   useDownloadStore,
   startDownload,
+  actOnSavedDownload,
   revealDownload,
   refreshDownloads,
   startDownloadFromUrl,
@@ -107,3 +108,21 @@ export { registerBackInterceptor, runBackInterceptors } from "./utils/androidBac
 export type { BackInterceptor } from "./utils/androidBack";
 export type { ActionableMessage } from "./utils/messageActions";
 export type { MessagePreviewKind } from "./utils/messagePreview";
+export { VaultError } from "./vault/types";
+export { useVaultStore } from "./store/vaultStore";
+export type { VaultState, OpenVaultOptions } from "./store/vaultStore";
+export { installVaultLifecycle, reportVaultFailure } from "./store/localStoreLifecycle";
+export { currentVault, assertVaultCurrent } from "./vault/runtime";
+export type { VaultSnapshot } from "./vault/runtime";
+export type {
+  VaultContext,
+  VaultPhase,
+  VaultErrorCode,
+  VaultRef,
+  NativeWrapper,
+  NativeVaultProvider,
+  VaultFileRef,
+  VaultFileStorage,
+} from "./vault/types";
+export { setNativeVaultProvider } from "./vault/nativeProvider";
+export { setVaultFileStorage } from "./vault/chunks";

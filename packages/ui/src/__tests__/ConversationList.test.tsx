@@ -4,7 +4,7 @@
  * 测试范围：会话列表渲染 + 点击切换活跃会话 + 搜索
  * 依赖：conversationStore、MemoryRouter（Link 组件）
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ConversationList } from "../chat/ConversationList";
@@ -17,9 +17,11 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
 import { applyConversationSetting } from "@yuanchat/shared";
 
 beforeEach(() => {
+  // 这里只验证会话选择；已读的受保护持久提交由共享层回归覆盖。
+  vi.spyOn(useConversationStore.getState(), "clearUnread").mockResolvedValue(undefined);
   // 只对 DOM API 打 spy，不整体替换 document
   //（jsdom 已提供可用的 document.body / document.head 供 React 使用）
-  vi.spyOn(document.documentElement.style, "setProperty").mockImplementation(() => {});
+  vi.spyOn(document.documentElement.style, "setProperty");
   vi.spyOn(document.documentElement.classList, "toggle").mockImplementation(() => false);
 
   useConversationStore.setState({
@@ -57,6 +59,8 @@ beforeEach(() => {
     ],
   });
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("ConversationList", () => {
   it("renders all conversations", () => {
@@ -233,6 +237,27 @@ describe("pinned ordering and context menu", () => {
     expect(applyConversationSetting).toHaveBeenCalledWith("r1", { isPinned: true });
   });
 
+  it("原生键盘已展开时菜单留在可用高度内，高度变化关闭旧菜单", () => {
+    const previous = document.documentElement.style.cssText;
+    try {
+      document.documentElement.style.cssText = "--app-height: 500px";
+      render(
+        <MemoryRouter>
+          <ConversationList />
+        </MemoryRouter>,
+      );
+      document.documentElement.style.setProperty("--app-height", "500px");
+      fireEvent.contextMenu(screen.getByText("普通会话"), { clientX: 100, clientY: 480 });
+      const menu = screen.getByRole("menu");
+      expect(parseFloat(menu.style.top) + 88).toBeLessThanOrEqual(500);
+
+      fireEvent(window, new Event("yuanchat:viewport"));
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    } finally {
+      document.documentElement.style.cssText = previous;
+    }
+  });
+
   it("shows unpin and unmute labels for pinned/muted conversations", () => {
     useConversationStore.setState((s) => ({
       conversations: s.conversations.map((c) => (c.id === "p2" ? { ...c, isMuted: true } : c)),
@@ -246,6 +271,24 @@ describe("pinned ordering and context menu", () => {
     expect(screen.getByRole("menuitem", { name: /unpin/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: /unmute/i }));
     expect(applyConversationSetting).toHaveBeenCalledWith("p2", { isMuted: false });
+  });
+
+  it("大字号菜单按真实高度避让键盘，不沿用两行菜单的固定高度", () => {
+    const previous = document.documentElement.style.cssText;
+    const size = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(154);
+    try {
+      render(
+        <MemoryRouter>
+          <ConversationList />
+        </MemoryRouter>,
+      );
+      document.documentElement.style.setProperty("--app-height", "500px");
+      fireEvent.contextMenu(screen.getByText("新置顶"), { clientX: 100, clientY: 480 });
+      expect(parseFloat(screen.getByRole("menu").style.top) + 154).toBeLessThanOrEqual(500);
+    } finally {
+      document.documentElement.style.cssText = previous;
+      size.mockRestore();
+    }
   });
 
   // 防秒关的豁免只针对触屏长按的合成事件；桌面右键开菜单后左键点同一条目

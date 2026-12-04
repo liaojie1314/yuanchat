@@ -2,8 +2,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
+import { invoke } from "@tauri-apps/api/core";
 import { checkAndroidUpdate } from "../android/otaUpdater";
 import { setTokenProvider } from "@yuanchat/shared";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const githubApi = "https://api.github.com/repos/liaojie1314/yuanchat/releases/latest";
 const serverApi = "*/api/v1/updates/android/aarch64";
@@ -36,6 +39,16 @@ const githubRelease = {
 const server = setupServer();
 const calls: string[] = [];
 
+function githubApk(label: string, id: number) {
+  const name = `yuanchat-v0.9.0-app-${label}-release.apk`;
+  return {
+    ...githubRelease.assets[0],
+    name,
+    browser_download_url: `https://github.com/liaojie1314/yuanchat/releases/download/v0.9.0/${name}`,
+    url: `https://api.github.com/repos/liaojie1314/yuanchat/releases/assets/${id}`,
+  };
+}
+
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterAll(() => server.close());
 afterEach(() => {
@@ -46,6 +59,7 @@ afterEach(() => {
 });
 beforeEach(() => {
   calls.length = 0;
+  vi.mocked(invoke).mockReset().mockResolvedValue(["x86_64", "x86", "arm64-v8a"]);
   localStorage.setItem("yuanchat-device-uid", "private-device-id");
   setTokenProvider(() => "private-access-token");
   server.use(
@@ -70,12 +84,68 @@ describe("Android 更新来源", () => {
     server.use(
       http.get(serverApi, ({ request }) => {
         calls.push("server");
-        expect(new URL(request.url).searchParams.get("device")).toBe("private-device-id");
+        const params = new URL(request.url).searchParams;
+        expect(params.get("device")).toBe("private-device-id");
+        expect(params.get("abis")).toBe("x86_64,x86,arm64-v8a");
         return HttpResponse.json(serverUpdate);
       }),
     );
     await expect(checkAndroidUpdate("0.7.0")).resolves.toMatchObject({ notes: "server" });
     expect(calls).toEqual(["server"]);
+    expect(invoke).toHaveBeenCalledWith("android_supported_abis");
+  });
+
+  it.each([
+    ["arm64-v8a", "arm64"],
+    ["armeabi-v7a", "arm"],
+    ["x86", "x86"],
+    ["x86_64", "x86_64"],
+  ])("GitHub 按系统顺序优先选择 %s", async (abi, label) => {
+    vi.mocked(invoke).mockResolvedValue([abi, "future-abi", "arm64-v8a", "x86_64", abi]);
+    const exact = githubApk(label, 456);
+    server.use(
+      http.get(githubApi, () =>
+        HttpResponse.json({
+          ...githubRelease,
+          assets: [
+            ...githubRelease.assets,
+            githubApk(abi === "arm64-v8a" ? "x86_64" : "arm64", 789),
+            exact,
+          ],
+        }),
+      ),
+    );
+    await expect(checkAndroidUpdate("0.7.0")).resolves.toMatchObject({ url: exact.url });
+  });
+
+  it("GitHub 优先 ABI 缺包时选后续匹配，匹配包摘要损坏时拒绝通用包", async () => {
+    const second = githubApk("x86", 456);
+    server.use(
+      http.get(githubApi, () =>
+        HttpResponse.json({ ...githubRelease, assets: [...githubRelease.assets, second] }),
+      ),
+    );
+    await expect(checkAndroidUpdate("0.7.0")).resolves.toMatchObject({ url: second.url });
+    server.use(
+      http.get(githubApi, () =>
+        HttpResponse.json({
+          ...githubRelease,
+          assets: [...githubRelease.assets, second, { ...githubApk("x86_64", 789), digest: null }],
+        }),
+      ),
+    );
+    await expect(checkAndroidUpdate("0.7.0")).rejects.toThrow("invalid GitHub APK metadata");
+  });
+
+  it("原生读取 ABI 失败时使用兼容旧服务器的通用槽", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("native ABI unavailable"));
+    server.use(
+      http.get(serverApi, ({ request }) => {
+        expect(new URL(request.url).searchParams.has("abis")).toBe(false);
+        return HttpResponse.json(serverUpdate);
+      }),
+    );
+    await expect(checkAndroidUpdate("0.7.0")).resolves.toMatchObject({ notes: "server" });
   });
 
   it("服务器第一次失败后第二次成功，不请求 GitHub", async () => {

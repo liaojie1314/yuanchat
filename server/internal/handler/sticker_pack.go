@@ -70,7 +70,7 @@ func parsePathUUID(c *gin.Context, name string) (uuid.UUID, bool) {
 //	@Summary		表情商城列表（公开未下架的包）
 //	@Tags			stickers
 //	@Security		BearerAuth
-//	@Param			cursor	query	string	false	"游标（上一页 next_cursor，RFC3339）"
+//	@Param			cursor	query	string	false	"上一页返回的 next_cursor，兼容旧时间戳"
 //	@Param			limit	query	int		false	"每页条数（默认 20，上限 50）"
 //	@Success		200	{object}	Response
 //	@Router			/api/v1/sticker-packs/market [get]
@@ -86,7 +86,7 @@ func (h *StickerHandler) Market(c *gin.Context) {
 		respondPackError(c, h.logger, "list market", err)
 		return
 	}
-	// 契约：还有下一页时 next_cursor 为最后一条的 created_at，否则为 null
+	// 无下一页时保持 next_cursor 为 null。
 	var next any
 	if nextCursor != "" {
 		next = nextCursor

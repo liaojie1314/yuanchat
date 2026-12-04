@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, resetTestStorage } from "../vault/__tests__/fixtures";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
-  openLocalDb,
-  deleteLocalDb,
   enqueueOutbox,
   listOutbox,
   markOutbox,
@@ -17,7 +17,7 @@ import {
 
 const USER = "outbox-test";
 const CONV = "c1";
-let db: IDBDatabase;
+let db: VaultContext;
 
 function pending(id: string, createdAt: number, convId = CONV): OutboxRow {
   return {
@@ -31,16 +31,31 @@ function pending(id: string, createdAt: number, convId = CONV): OutboxRow {
 }
 
 function confirmed(seq: number): LocalMessageRow {
-  return { id: "m" + seq, conversationId: CONV, seq, dto: { seq }, mediaKeys: [] };
+  return {
+    id: "m" + seq,
+    conversationId: CONV,
+    seq,
+    dto: {
+      id: "m" + seq,
+      conversationId: CONV,
+      seq,
+      kind: "text",
+      isSelf: false,
+      senderId: "peer",
+      text: "正文" + seq,
+      time: "00:00",
+    },
+    mediaKeys: [],
+  };
 }
 
 beforeEach(async () => {
-  db = (await openLocalDb(USER))!;
+  resetTestStorage();
+  db = await makeTestVault({ userId: USER });
 });
 
 afterEach(async () => {
-  db.close();
-  await deleteLocalDb(USER);
+  resetTestStorage();
 });
 
 describe("过期阈值", () => {

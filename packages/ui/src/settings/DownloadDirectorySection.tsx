@@ -15,24 +15,43 @@ import {
   type DownloadDirectory,
 } from "@yuanchat/shared";
 import { Button } from "../primitives/Button";
+import { DownloadedFilesDialog } from "../download/DownloadedFilesDialog";
 
 /** 三端目录设置：桌面使用原生选择器，Web 授权目录，移动端保留应用私有目录。 */
 export function DownloadDirectorySection() {
   const { t } = useTranslation();
-  const native = useIsDesktop();
+  const isTauri = useIsDesktop();
+  const { downloadDirectory: nativeSettings, exportDownload } = getFileSink();
+  const native = isTauri || !!nativeSettings;
   const supported = supportsBrowserDownloadDirectory();
-  const nativeSettings = native ? getFileSink().downloadDirectory : undefined;
-  const canChoose = !!nativeSettings || (!native && supported);
+  const canLoad = !!nativeSettings || (!native && supported);
+  const canChoose = !!nativeSettings?.choose || (!native && supported);
   const [directory, setDirectory] = useState<BrowserDownloadDirectory | null>(null);
   const [nativeDirectory, setNativeDirectory] = useState<DownloadDirectory | null>(null);
   const [permission, setPermission] = useState<PermissionState>("prompt");
-  const [loading, setLoading] = useState(canChoose);
+  const [loadState, setLoadState] = useState(canLoad ? "loading" : "ready");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const loading = canLoad && loadState === "loading";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
 
   useEffect(() => {
-    if (!canChoose) return;
+    if (!canLoad) {
+      setLoadState("ready");
+      return;
+    }
+    setLoadState("loading");
     let active = true;
+    const fail = (reason: unknown) => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timeout);
+      captureException(reason, { context: "downloadDirectory.load" });
+      setLoadState("error");
+    };
+    // WebView IPC or browser storage can stall; let the user retry without accepting a stale result.
+    const timeout = setTimeout(() => fail(new Error("download directory read timed out")), 5000);
     void (async () => {
       if (nativeSettings) {
         const result = await nativeSettings.get();
@@ -45,18 +64,16 @@ export function DownloadDirectorySection() {
           setPermission(granted);
         }
       }
-    })()
-      .catch((reason) => {
-        captureException(reason, { context: "downloadDirectory.load" });
-        if (active) setError("download.directoryFailed");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      if (active) {
+        clearTimeout(timeout);
+        setLoadState("ready");
+      }
+    })().catch(fail);
     return () => {
       active = false;
+      clearTimeout(timeout);
     };
-  }, [canChoose, nativeSettings]);
+  }, [canLoad, nativeSettings, loadAttempt]);
 
   /** 只在用户动作中调用目录选择或权限请求，取消不会清掉已有设置。 */
   const change = async (action: "choose" | "authorize" | "reset") => {
@@ -65,7 +82,7 @@ export function DownloadDirectorySection() {
     try {
       if (nativeSettings) {
         const result =
-          action === "reset" ? await nativeSettings.reset() : await nativeSettings.choose();
+          action === "reset" ? await nativeSettings.reset?.() : await nativeSettings.choose?.();
         if (result) {
           setNativeDirectory(result);
           await refreshDownloads();
@@ -121,7 +138,10 @@ export function DownloadDirectorySection() {
                     aria-label={t("common.loading")}
                   />
                 ) : (
-                  <span className="truncate" title={nativeDirectory?.path ?? directory?.name}>
+                  <span
+                    className={nativeSettings && !canChoose ? "break-all" : "truncate"}
+                    title={nativeDirectory?.path ?? directory?.name}
+                  >
                     {native
                       ? (nativeDirectory?.path ?? t("download.directoryNativeName"))
                       : (directory?.name ?? t("download.directoryDefault"))}
@@ -132,13 +152,20 @@ export function DownloadDirectorySection() {
           </div>
           <p className="text-body-md text-on-surface-variant leading-relaxed">
             {t(
-              native && !nativeSettings
+              native && !canChoose
                 ? "download.directoryNative"
                 : nativeSettings || supported
                   ? "download.directoryDescription"
                   : "download.directoryUnsupported",
             )}
           </p>
+          {exportDownload && (
+            <div>
+              <Button type="button" variant="secondary" onClick={() => setDownloadsOpen(true)}>
+                {t("download.savedTitle")}
+              </Button>
+            </div>
+          )}
           {canChoose && (
             <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               {directory && permission !== "granted" && (
@@ -149,7 +176,7 @@ export function DownloadDirectorySection() {
               <Button
                 type="button"
                 variant={directory || nativeDirectory?.custom ? "secondary" : "primary"}
-                disabled={loading || busy}
+                disabled={loading || busy || loadState === "error"}
                 className="gap-2"
                 onClick={() => void change("choose")}
               >
@@ -158,14 +185,25 @@ export function DownloadDirectorySection() {
               </Button>
             </div>
           )}
-          {error && (
+          {(error || (canLoad && loadState === "error")) && (
             <p
               role="alert"
               className="bg-error-container text-error-on-container text-body-sm flex items-start gap-2 rounded-lg p-3"
             >
               <Info size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-              {t(error)}
+              {t(error ?? "download.directoryFailed")}
             </p>
+          )}
+          {canLoad && loadState === "error" && (
+            <div>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setLoadAttempt((n) => n + 1)}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
           )}
         </div>
         {canChoose && (directory || nativeDirectory?.custom) && (
@@ -200,6 +238,7 @@ export function DownloadDirectorySection() {
           {t(nativeSettings ? "download.directoryDesktopHint" : "download.directoryPrivacyHint")}
         </p>
       )}
+      {downloadsOpen && <DownloadedFilesDialog onClose={() => setDownloadsOpen(false)} />}
     </section>
   );
 }

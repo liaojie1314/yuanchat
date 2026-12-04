@@ -84,6 +84,8 @@ upload:
     - application/vnd.openxmlformats-officedocument.wordprocessingml.document
     - text/plain
     - audio/webm
+    - audio/mp4
+    - audio/ogg
     - application/zip
     - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
     - application/vnd.openxmlformats-officedocument.presentationml.presentation

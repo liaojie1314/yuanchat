@@ -13,16 +13,7 @@
  */
 import { useEffect } from "react";
 import i18n from "@yuanchat/design-system/i18n";
-import {
-  dateKeyOf,
-  formatFileMeta,
-  formatListTime,
-  formatMessageTime,
-  mapConversation,
-  conversationUpdatePatch,
-  pseudoWave,
-} from "../api/chat";
-import { setTokenProvider } from "../api/client";
+import { dateKeyOf, formatListTime, mapConversation, conversationUpdatePatch } from "../api/chat";
 import { fetchPresence } from "../api/presence";
 import { notifyIncoming } from "../notify";
 import {
@@ -34,14 +25,26 @@ import {
 } from "../mocks/demoData";
 import { useAuthStore } from "../store/authStore";
 import { useContactStore } from "../store/contactStore";
-import { useConversationStore } from "../store/conversationStore";
+import { useConversationStore, type Conversation } from "../store/conversationStore";
 import { useMomentsStore } from "../store/momentsStore";
 import { setE2EEContext, setMessageMockMode, useMessageStore } from "../store/messageStore";
 import { decryptFrom } from "../crypto/e2eeManager";
 import { captureException } from "../observability/sentry";
 import { usePresenceStore } from "../store/presenceStore";
-import { keepOnlyUnconfirmed, resetChatStores, revokeAllLocalPreviews } from "../store/resetStores";
-import { startLocalStore, reconcileOnForeground } from "../store/localStoreLifecycle";
+import { keepOnlyUnconfirmed, revokeAllLocalPreviews } from "../store/resetStores";
+import {
+  startLocalStore,
+  reconcileOnForeground,
+  reportVaultFailure,
+} from "../store/localStoreLifecycle";
+import { currentVault, assertVaultCurrent } from "../vault/runtime";
+import { useVaultStore } from "../store/vaultStore";
+import { reconcileConversation } from "../store/messageLocalSync";
+import { getConversation } from "../localdb/conversations";
+import { persistConversationList } from "../store/conversationLocalSync";
+import { drainOutboxFileCleanup, flushOutbox } from "../store/outboxSync";
+import type { ClientFrames } from "../ws/chatSocket";
+import type { VaultContext } from "../vault/types";
 import { showToast } from "../store/toastStore";
 import { previewBodyOf } from "../utils/messagePreview";
 import type { ChatMessage } from "../store/messageStore";
@@ -53,6 +56,7 @@ interface ImportMetaEnv {
   VITE_ENABLE_MOCK?: string;
 }
 
+/** 构建环境只控制网络演示模式，不能绕过本地解锁 Gate。 */
 export function isMockEnabled(): boolean {
   if (typeof import.meta === "undefined") return false;
   const env = (import.meta as { env?: ImportMetaEnv }).env;
@@ -93,8 +97,15 @@ function wireSocket() {
   if (wired) return;
   wired = true;
 
-  setTokenProvider(() => useAuthStore.getState().accessToken);
-  chatSocket.setTokenProvider(() => useAuthStore.getState().accessToken);
+  chatSocket.setTokenProvider(
+    () =>
+      useVaultStore.getState().snapshot.phase === "ready" &&
+      useAuthStore.getState().isCurrentSession()
+        ? useAuthStore.getState().accessToken
+        : null,
+    () => useAuthStore.getState().sessionId ?? useAuthStore.getState().accessToken,
+  );
+  chatSocket.onSessionRevoked = (sessionId) => useAuthStore.getState().clearSession(sessionId);
 
   // E2EE 上下文：仅单聊有对端 id，群聊返回 undefined 即整体走明文
   //（群聊 E2EE 需 Sender Key 方案，v1.1 再做）
@@ -109,200 +120,100 @@ function wireSocket() {
   );
 
   chatSocket.setHandlers({
-    "message.ack": (p) => {
-      useMessageStore
+    "message.ack": async (p) => {
+      const ctx = currentVault();
+      await useMessageStore
         .getState()
         .applyAck(p.client_msg_id, p.message_id, p.conversation_id, p.seq, p.timestamp);
-      useConversationStore
+      assertVaultCurrent(ctx);
+      const accepted = useMessageStore
         .getState()
-        .updateConversation(p.conversation_id, { lastSeq: p.seq, myLastReadSeq: p.seq });
+        .messagesByConv[p.conversation_id]?.some((m) => m.id === p.message_id && m.seq === p.seq);
+      if (accepted)
+        await useConversationStore
+          .getState()
+          .updateConversation(p.conversation_id, { lastSeq: p.seq, myLastReadSeq: p.seq });
     },
 
-    "message.receive": (p) => {
-      const selfId = useAuthStore.getState().user?.id ?? "";
-      const isSelf = p.sender_id === selfId;
-      const iso = new Date(p.timestamp).toISOString();
-
-      // E2EE 密文：就地解密后按普通文本消息渲染。
-      // 自己发的密文无需解密（本端已有明文乐观条目，且棘轮状态不含
-      // 自己发送链的解密密钥）；解密失败降级为占位提示，不丢消息。
-      if (p.content.type === "e2ee") {
-        if (isSelf) return;
-        const outcome = decryptFrom(selfId, p.sender_id, {
-          type: "e2ee",
-          ratchet_key: p.content.ratchet_key ?? "",
-          n: p.content.n ?? 0,
-          pn: p.content.pn ?? 0,
-          nonce: p.content.nonce ?? "",
-          ciphertext: p.content.ciphertext ?? "",
-          identity_key: p.content.identity_key,
-          ephemeral_key: p.content.ephemeral_key,
-          otk_id: p.content.otk_id,
-        });
-        p = {
-          ...p,
-          content: {
-            type: "text",
-            text: outcome.ok ? outcome.text : i18n.t("e2ee.undecryptable"),
-          },
-        };
-      }
-
-      const isImage = p.content.type === "image";
-      const isSystem = p.content.type === "system";
-      const isFile = p.content.type === "file";
-      const isVoice = p.content.type === "voice";
-      const isSticker = p.content.type === "sticker";
-      const isVideo = p.content.type === "video";
-
-      const kind: ChatMessage["kind"] = isSystem
-        ? "system"
-        : isImage
-          ? "image"
-          : isFile
-            ? "file"
-            : isVoice
-              ? "voice"
-              : isVideo
-                ? "video"
-                : isSticker
-                  ? "sticker"
-                  : "text";
-      const msg: ChatMessage = {
-        id: p.message_id,
-        conversationId: p.conversation_id,
-        kind,
-        isSelf,
-        senderName: p.sender_nickname,
-        senderId: p.sender_id,
-        text: kind === "text" || kind === "system" ? p.content.text : undefined,
-        image: isImage
-          ? { key: p.content.key, width: p.content.width ?? 0, height: p.content.height ?? 0 }
-          : undefined,
-        file: isFile
-          ? {
-              name: p.content.name ?? "",
-              ...formatFileMeta(p.content.name ?? "", p.content.size ?? 0),
-              key: p.content.key,
-            }
-          : undefined,
-        voice: isVoice
-          ? {
-              seconds: p.content.duration ?? 0,
-              wave: pseudoWave(p.content.duration ?? 0),
-              key: p.content.key,
-            }
-          : undefined,
-        video: isVideo
-          ? {
-              duration: p.content.duration ?? 0,
-              width: p.content.width ?? 0,
-              height: p.content.height ?? 0,
-              key: p.content.key,
-              thumbKey: p.content.thumb_key,
-              name: p.content.name,
-              size:
-                p.content.size !== undefined
-                  ? formatFileMeta(p.content.name ?? "", p.content.size).size
-                  : undefined,
-            }
-          : undefined,
-        sticker: isSticker
-          ? {
-              stickerId: p.content.sticker_id,
-              key: p.content.key,
-              width: p.content.width ?? 96,
-              height: p.content.height ?? 96,
-            }
-          : undefined,
-        // 通话记录：系统消息带 call 键时气泡走 i18n 渲染，不带则回退 text
-        call: isSystem ? p.content.call : undefined,
-        seq: p.seq,
-        time: formatMessageTime(iso),
-        dateKey: dateKeyOf(new Date(p.timestamp)),
-        createdAtMs: p.timestamp,
-        status: isSelf && !isSystem ? "sent" : undefined,
-        clientMsgId: p.client_msg_id,
-        replyToId: p.reply_to_id,
-        mentions: p.mentions,
-      };
+    "message.receive": async (p) => {
+      const ctx = currentVault();
+      const msg = await decryptFrom(ctx, p);
+      assertVaultCurrent(ctx);
+      // 清空/成员移除后的旧帧不能重新挂可显示对象或发通知。
+      if (msg.recalled) return;
+      const local = await getConversation(ctx, p.conversation_id);
+      const gap = msg.availability !== "unavailable" && !!local && p.seq > local.maxSeq;
+      const readSeq = Math.min(p.seq, local?.maxSeq ?? 0);
+      assertVaultCurrent(ctx);
       useMessageStore.getState().receiveMessage(msg);
-
       const convStore = useConversationStore.getState();
       const conv = convStore.conversations.find((c) => c.id === p.conversation_id);
-      // 列表预览与 REST 路径（mapConversation）同源：非文本类走本地化占位、文本用正文。
-      // 两条路径各自写一遍占位文案是"实时英文、刷新中文"的成因，见 previewBodyOf。
-      const body = previewBodyOf(kind, p.content.text);
-      // system 消息不加昵称前缀
+      const fresh = p.seq > (conv?.lastSeq ?? 0);
+      const isSystem = msg.kind === "system";
+      const body =
+        msg.availability === "unavailable"
+          ? i18n.t("e2ee.undecryptable")
+          : previewBodyOf(msg.kind, msg.text);
       const preview =
-        conv && conv.type === "group" && !isSelf && !isSystem
-          ? p.sender_nickname + ": " + body
-          : body;
-
-      if (isSelf) {
-        // 自己发的消息（本设备或其他设备）：只刷新预览，不加未读
-        convStore.updateConversation(p.conversation_id, {
+        conv?.type === "group" && !msg.isSelf && !isSystem ? p.sender_nickname + ": " + body : body;
+      const time = formatListTime(new Date(p.timestamp).toISOString());
+      if (msg.isSelf)
+        await convStore.updateConversation(p.conversation_id, {
           lastMessage: preview,
-          lastTime: formatListTime(iso),
+          lastTime: time,
           lastSeq: p.seq,
         });
-        return;
+      else await convStore.applyIncoming(p.conversation_id, preview, time, p.seq);
+      assertVaultCurrent(ctx);
+      if (!msg.isSelf && fresh && conv)
+        notifyIncoming({ name: conv.name, isMuted: conv.isMuted }, preview);
+      if (p.mentions?.includes(ctx.userId) && convStore.activeId !== p.conversation_id)
+        await convStore.markMentioned(p.conversation_id);
+      if (
+        !msg.isSelf &&
+        msg.availability !== "unavailable" &&
+        convStore.activeId === p.conversation_id &&
+        readSeq > 0
+      ) {
+        const latest = await getConversation(ctx, p.conversation_id);
+        const confirmed = (latest?.dto as Conversation | undefined)?.myLastReadSeq ?? 0;
+        if (readSeq > confirmed) {
+          await convStore.updateConversation(p.conversation_id, { myLastReadSeq: readSeq });
+          assertVaultCurrent(ctx);
+          const saved = await getConversation(ctx, p.conversation_id);
+          if ((saved?.dto as Conversation | undefined)?.myLastReadSeq === readSeq)
+            chatSocket.send("message.read", { conversation_id: p.conversation_id, seq: readSeq });
+        }
       }
-
-      convStore.applyIncoming(p.conversation_id, preview, formatListTime(iso), p.seq);
-      // 系统通知：失焦 + 非免打扰时弹（桌面端注入 Tauri 实现，web 端静默）
-      if (conv) notifyIncoming({ name: conv.name, isMuted: conv.isMuted }, preview);
-
-      // 被 @ 且非当前活跃会话：置 mentionUnread 供列表红点（进入会话时 clearUnread 自动清零）
-      const selfIdNow = useAuthStore.getState().user?.id;
-      const mentionedMe = !!(selfIdNow && p.mentions?.includes(selfIdNow));
-      if (mentionedMe && convStore.activeId !== p.conversation_id) {
-        convStore.markMentioned(p.conversation_id);
-      }
-
-      // 正在看这个会话：立即上报已读
-      if (convStore.activeId === p.conversation_id) {
-        chatSocket.send("message.read", { conversation_id: p.conversation_id, seq: p.seq });
-        convStore.updateConversation(p.conversation_id, { myLastReadSeq: p.seq });
-      }
+      if (gap)
+        void reconcileConversation(ctx, p.conversation_id, ctx.userId).catch((error) =>
+          reportVaultFailure(error, ctx),
+        );
+      await useVaultStore.getState().refreshE2EE(ctx);
     },
 
-    "message.read": (p) => {
-      const selfId = useAuthStore.getState().user?.id ?? "";
-      if (p.user_id === selfId) {
-        // 自己其他设备读了：同步未读清零
-        useConversationStore.getState().updateConversation(p.conversation_id, {
-          unreadCount: 0,
-          myLastReadSeq: p.seq,
-        });
-        return;
-      }
-      // 对方读了：把自己已送达的消息翻成已读
-      useMessageStore.getState().applyRead(p.conversation_id, p.seq);
-      // 同时推进会话上的「别人最落后已读水位」，否则下次重进会话、重拉历史时
-      // mapMessage 会按旧水位把这些气泡又算回「已送达」，双勾当场退回单勾。
-      //
-      // 只对单聊做：这一帧带的是某**一个**成员的水位，单聊里「别人」只有对方一人，
-      // 他的水位就是最小值。群聊里拿一个人的水位当全群最小值会偏乐观
-      // （还有人没读也显示已读），故留给会话列表接口按 min() 如实算。
-      const conv = useConversationStore
+    "message.read": async (p) => {
+      if (!Number.isSafeInteger(p.seq) || p.seq < 0) return;
+      await useConversationStore
         .getState()
-        .conversations.find((c) => c.id === p.conversation_id);
-      if (conv?.type === "private" && p.seq > (conv.othersMinReadSeq ?? 0)) {
-        useConversationStore.getState().updateConversation(p.conversation_id, {
-          othersMinReadSeq: p.seq,
-        });
-      }
+        .applyReadReceipt(
+          p.conversation_id,
+          p.user_id === useAuthStore.getState().user?.id,
+          p.seq,
+          p.others_min_read_seq,
+        );
     },
 
-    "message.recalled": (p) => {
+    "message.recalled": async (p) => {
       const selfId = useAuthStore.getState().user?.id ?? "";
-      useMessageStore.getState().applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
+      await useMessageStore
+        .getState()
+        .applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
       const convStore = useConversationStore.getState();
       const conv = convStore.conversations.find((c) => c.id === p.conversation_id);
       // 撤回的是最后一条时刷新列表预览
       if (conv && conv.lastSeq === p.seq) {
-        convStore.updateConversation(p.conversation_id, {
+        await convStore.updateConversation(p.conversation_id, {
           lastMessage: i18n.t(
             p.operator_id === selfId ? "chat.message.revokedBySelf" : "chat.message.revokedBy",
             { name: p.operator_nickname },
@@ -311,8 +222,10 @@ function wireSocket() {
       }
     },
 
-    "message.edited": (p) => {
-      useMessageStore.getState().applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
+    "message.edited": async (p) => {
+      await useMessageStore
+        .getState()
+        .applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
       // 编辑最后一条时会话列表预览必须同步刷新，否则实时下预览停在旧文本
       //（刷新页面后服务端 GetLastMessage 实时查库会给出新文本，此处只补实时缺口）
       const convStore = useConversationStore.getState();
@@ -327,7 +240,7 @@ function wireSocket() {
         conv.type === "group" && edited && !edited.isSelf && edited.senderName
           ? edited.senderName + ": "
           : "";
-      convStore.updateConversation(p.conversation_id, { lastMessage: prefix + p.text });
+      await convStore.updateConversation(p.conversation_id, { lastMessage: prefix + p.text });
     },
 
     typing: (p) => {
@@ -347,6 +260,13 @@ function wireSocket() {
         );
     },
 
+    "user.profile_updated": async (p) => {
+      if (!useAuthStore.getState().isCurrentSession()) return;
+      const profile = { id: p.id, nickname: p.nickname, avatarUrl: p.avatar_url };
+      useAuthStore.getState().applyProfile(profile);
+      await useContactStore.getState().applyProfile(profile);
+    },
+
     "contact.request": (p) => {
       useContactStore.getState().applyIncomingRequest({
         id: p.request_id,
@@ -363,8 +283,8 @@ function wireSocket() {
       });
     },
 
-    "contact.accepted": (p) => {
-      useContactStore.getState().applyAccepted(
+    "contact.accepted": async (p) => {
+      await useContactStore.getState().applyAccepted(
         p.request_id,
         {
           id: p.friend.id,
@@ -376,22 +296,24 @@ function wireSocket() {
       );
     },
 
-    "conversation.created": (p) => {
+    "conversation.created": async (p) => {
       const conv = mapConversation(p.conversation);
       const convStore = useConversationStore.getState();
       // 发起者已由 POST 响应把会话插入本地：按 id 去重，避免帧重复冒出
       if (convStore.conversations.some((c) => c.id === conv.id)) return;
-      convStore.addConversation(conv);
+      await convStore.addConversation(conv);
     },
 
-    "conversation.updated": (p) => {
-      useConversationStore
+    "conversation.updated": async (p) => {
+      await useConversationStore
         .getState()
         .updateConversation(p.conversation_id, conversationUpdatePatch(p));
     },
 
-    "conversation.removed": (p) => {
-      useConversationStore.getState().removeConversation(p.conversation_id);
+    "conversation.removed": async (p) => {
+      const ctx = currentVault();
+      await useConversationStore.getState().removeConversation(p.conversation_id);
+      assertVaultCurrent(ctx);
       if (p.reason === "kicked") showToast("info", i18n.t("chat.group.kickedNotice"));
       else if (p.reason === "dissolved") showToast("info", i18n.t("chat.group.dissolvedNotice"));
     },
@@ -406,8 +328,8 @@ function wireSocket() {
       else showToast("info", i18n.t("group.revokedAdminToast"));
     },
 
-    "friend.removed": (p) => {
-      useContactStore.getState().removeFriend(p.friend_id);
+    "friend.removed": async (p) => {
+      await useContactStore.getState().removeFriend(p.friend_id);
     },
 
     "moments.activity": (p) => {
@@ -442,45 +364,42 @@ function wireSocket() {
     ...callFrameHandlers,
   });
 
-  chatSocket.onReconnect = () => {
-    // 掉线期间可能漏消息：重拉会话列表，清掉能从服务端拉回来的消息缓存让会话按需重载。
-    // 快照串在列表加载之后（applyPresenceSnapshot 按 peerId 匹配，须先有列表）
-    void useConversationStore
-      .getState()
-      .loadConversations()
-      .then(() => fetchPresence())
-      .then((ids) => {
-        useConversationStore.getState().applyPresenceSnapshot(ids);
-        usePresenceStore.getState().applySnapshot(ids);
-      })
-      .catch(() => {});
-    // 两处都必须跳过「未确认」消息（sending / failed）：它们只存在于内存，
-    // 服务端没有、拉不回来，blob 也是重发唯一的字节来源。
-    // 以前这里是 revokeAllLocalPreviews() + messagesByConv: {} ——
-    // 断网时发失败的消息一来网就凭空消失，侥幸没消失的也因为 blob 被 revoke
-    // 而「点重试毫无反应」。断网恰恰是最需要重试的场景，等于把这功能废掉了。
+  chatSocket.onReconnect = async () => {
+    const ctx = currentVault();
+    await useConversationStore.getState().loadConversations();
+    assertVaultCurrent(ctx);
+    try {
+      const ids = await fetchPresence();
+      assertVaultCurrent(ctx);
+      useConversationStore.getState().applyPresenceSnapshot(ids);
+      usePresenceStore.getState().applySnapshot(ids);
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
+    assertVaultCurrent(ctx);
     revokeAllLocalPreviews(true);
     keepOnlyUnconfirmed();
     const activeId = useConversationStore.getState().activeId;
-    if (activeId) useMessageStore.getState().loadHistory(activeId);
-    // 掉线期间可能漏好友申请/同意推送
-    void useContactStore.getState().loadRequests();
+    if (activeId) await useMessageStore.getState().loadHistory(activeId);
+    await useContactStore.getState().loadRequests();
   };
-
-  chatSocket.onForeground = () => {
-    reconcileOnForeground();
+  chatSocket.onConnected = async () => {
+    const ctx = currentVault();
+    await drainOutboxFileCleanup(ctx);
+    await flushOutbox(ctx, (payload) =>
+      chatSocket.send("message.send", payload as ClientFrames["message.send"]),
+    );
   };
-
-  // 登出（isAuthenticated true→false）时回收 blob 并清空聊天 store，防跨账号残留
-  useAuthStore.subscribe((s, prev) => {
-    if (prev.isAuthenticated && !s.isAuthenticated) resetChatStores();
-  });
+  chatSocket.onFrameError = (error) => reportVaultFailure(error);
+  chatSocket.onForeground = reconcileOnForeground;
 }
 
 /** 演示数据注入（幂等：列表已有数据时跳过） */
-function injectDemoData() {
+async function injectDemoData(ctx: VaultContext) {
   setMessageMockMode(true);
   if (useConversationStore.getState().conversations.length === 0) {
+    await persistConversationList(ctx, DEMO_CONVERSATIONS);
+    assertVaultCurrent(ctx);
     useConversationStore.setState({ conversations: DEMO_CONVERSATIONS });
   }
   const msgState = useMessageStore.getState();
@@ -505,40 +424,50 @@ function injectDemoData() {
   }
 }
 
+/** 在已解锁主布局启动本地水合、真实帧接线或演示数据，并在卸载时断开网络。 */
 export function useChatBootstrap() {
   useEffect(() => {
     // 被叫侧响铃时没有任何用户手势，AudioContext 会停在 suspended —— 静音来电
     // 与「没收到来电」在用户看来完全一样。这里借应用的首个 pointerdown 预热
     ringtone.primeOnFirstGesture();
 
-    if (isMockEnabled()) {
-      injectDemoData();
-      return;
+    const ctx = currentVault();
+    const mock = isMockEnabled();
+    if (!mock) {
+      setMessageMockMode(false);
+      wireSocket();
     }
-
-    wireSocket();
     let alive = true;
     void (async () => {
-      // 本地库必须在拉列表之前开好：冷启动水合与 WS 建连后的离线补发都要靠句柄，
-      // 开晚了本地数据白存、积压的消息这一轮也补不出去。
-      // 返回 false 即降级模式（IDB 不可用），照常往下走，不阻塞登录。
-      const userId = useAuthStore.getState().user?.id;
-      if (userId) await startLocalStore(userId);
-      if (!alive) return;
-      // 快照串在列表加载之后（applyPresenceSnapshot 按 peerId 匹配，须先有列表）
       try {
+        await startLocalStore(ctx);
+        if (!alive) return;
+        assertVaultCurrent(ctx);
+        if (mock) {
+          await injectDemoData(ctx);
+          return;
+        }
         await useConversationStore.getState().loadConversations();
         const ids = await fetchPresence();
         if (!alive) return;
+        assertVaultCurrent(ctx);
         useConversationStore.getState().applyPresenceSnapshot(ids);
         usePresenceStore.getState().applySnapshot(ids);
-      } catch {
-        // 列表或快照拉取失败不影响建连，本地水合出来的内容照旧可用
+        await useContactStore.getState().loadRequests();
+        if (alive) chatSocket.connect();
+      } catch (error) {
+        reportVaultFailure(error, ctx);
+        // 网络暂时失败保留已认证本地列表，仍可等待正常重连。
+        if (alive) {
+          try {
+            assertVaultCurrent(ctx);
+            chatSocket.connect();
+          } catch {
+            /* 锁定状态不拨号。 */
+          }
+        }
       }
-      if (alive) chatSocket.connect();
     })();
-    // 申请列表随登录拉取（"新的朋友"角标；好友列表进通讯录页再拉）
-    void useContactStore.getState().loadRequests();
 
     return () => {
       alive = false;

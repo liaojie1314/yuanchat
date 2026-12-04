@@ -10,7 +10,7 @@
 import { test, expect } from "@playwright/test";
 import { RegisterPage } from "./pages/RegisterPage";
 import { waitForMSW } from "./utils/msw";
-import { clearAuth } from "./fixtures/auth.fixture";
+import { clearAuth, unlockVault } from "./fixtures/auth.fixture";
 
 /** mock 侧唯一被接受的验证码 */
 const OTP = "123456";
@@ -28,6 +28,7 @@ test.describe("Register Flow", () => {
 
   test("successful registration redirects to /chat", async ({ page }) => {
     await registerPage.register("新用户", "new@yuanchat.com", OTP, "Abc1234!");
+    await unlockVault(page);
     await page.waitForURL("**/chat", { timeout: 10000 });
     expect(page.url()).toContain("/chat");
   });
@@ -99,6 +100,7 @@ test.describe("Register Flow", () => {
     await registerPage.passwordInput.fill("Abc1234!");
     await registerPage.codeInput.fill(OTP);
     await registerPage.codeInput.press("Enter");
+    await unlockVault(page);
     await page.waitForURL("**/chat", { timeout: 10000 });
     expect(page.url()).toContain("/chat");
   });

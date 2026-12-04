@@ -17,7 +17,7 @@ import (
 var ErrAdminSelfBan = errors.New("cannot ban yourself")
 
 // AdminService 管理后台业务：用户封禁、会话解散、消息删除、审计查询。
-// 所有写操作自动写入 admin_action_logs（审计失败仅告警不阻断主操作）。
+// 写操作记录到 admin_action_logs，个人状态处置与审计在同一事务提交。
 type AdminService struct {
 	repo     *repository.AdminRepository
 	convRepo *repository.ConversationRepository
@@ -28,16 +28,23 @@ type AdminService struct {
 	// releaseRepo OTA 版本仓储（SetReleaseRepo 注入，可为 nil）：版本分发页用
 	releaseRepo *repository.ReleaseRepository
 	logger      *zap.Logger
+	// revokeSessions 放在共享服务层，直接封禁与举报封禁都必须关闭旧版本连接。
+	revokeSessions func(uuid.UUID, int) int
 }
 
+// NewAdminService 装配管理操作与必需的会话吊销回调。
 func NewAdminService(
 	repo *repository.AdminRepository,
 	convRepo *repository.ConversationRepository,
 	userRepo *repository.UserRepository,
 	ugcRepo *repository.FlaggedUGCRepository,
 	logger *zap.Logger,
+	revokeSessions func(uuid.UUID, int) int,
 ) *AdminService {
-	return &AdminService{repo: repo, convRepo: convRepo, userRepo: userRepo, ugcRepo: ugcRepo, logger: logger}
+	if revokeSessions == nil {
+		panic("NewAdminService requires session revocation")
+	}
+	return &AdminService{repo: repo, convRepo: convRepo, userRepo: userRepo, ugcRepo: ugcRepo, logger: logger, revokeSessions: revokeSessions}
 }
 
 // audit 写审计日志；失败不阻断主流程（主操作已提交，回滚代价更大）。
@@ -64,25 +71,26 @@ func (s *AdminService) SearchUsers(ctx context.Context, q string, page, size int
 	return s.repo.SearchUsers(ctx, q, (page-1)*size, size)
 }
 
-// BanUser 封禁用户（status=2）。被封用户无法登录，已登录的由 handler 层踢下线。
-func (s *AdminService) BanUser(ctx context.Context, actorID, targetID uuid.UUID) error {
+// BanUser 封禁并吊销旧令牌及连接，返回实际关闭连接数；举报入口复用此路径。
+func (s *AdminService) BanUser(ctx context.Context, actorID, targetID uuid.UUID) (int, error) {
 	if actorID == targetID {
-		return ErrAdminSelfBan
+		return 0, ErrAdminSelfBan
 	}
-	ok, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusDisabled)
+	ok, version, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusDisabled)
 	if err != nil {
-		return fmt.Errorf("ban user: %w", err)
+		return 0, fmt.Errorf("ban user: %w", err)
 	}
 	if !ok {
-		return ErrUserNotFound
+		return 0, ErrUserNotFound
 	}
+	closed := s.revokeSessions(targetID, version)
 	s.audit(ctx, actorID, model.AdminActionBanUser, "user", targetID.String(), nil)
-	return nil
+	return closed, nil
 }
 
 // UnbanUser 解封用户（status=1）。
 func (s *AdminService) UnbanUser(ctx context.Context, actorID, targetID uuid.UUID) error {
-	ok, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusNormal)
+	ok, _, err := s.repo.SetUserStatus(ctx, targetID, model.UserStatusNormal)
 	if err != nil {
 		return fmt.Errorf("unban user: %w", err)
 	}
@@ -209,7 +217,7 @@ func (s *AdminService) ListReports(ctx context.Context, status int16, page, size
 // HandleReport 处理举报：keep=保留（status=1），delete=处置目标（status=2）。
 // 目标为消息且选择删除时软删该消息；目标为表情包且选择删除时下架
 // （taken_down=true：商城不再展示，已添加者保留）；目标为用户且选择删除时
-// 复用 BanUser 封禁（调用方负责踢下线）。处置动作写审计。
+// 复用 BanUser 封禁并关闭旧连接。处置动作写审计。
 func (s *AdminService) HandleReport(ctx context.Context, actorID, reportID uuid.UUID, deleteTarget bool) error {
 	report, err := s.repo.FindReport(ctx, reportID)
 	if err != nil {
@@ -233,7 +241,7 @@ func (s *AdminService) HandleReport(ctx context.Context, actorID, reportID uuid.
 		case model.ReportTargetUser:
 			// 封禁复用 BanUser：自封禁 / 目标不存在等错误原样上抛给 handler 映射；
 			// BanUser 内部已写审计，此处不再重复记一条
-			if err := s.BanUser(ctx, actorID, report.TargetID); err != nil {
+			if _, err := s.BanUser(ctx, actorID, report.TargetID); err != nil {
 				return fmt.Errorf("ban reported user: %w", err)
 			}
 		}
@@ -385,6 +393,9 @@ func (s *AdminService) DismissFlaggedUGC(ctx context.Context, actorID, recordID 
 	if rec == nil {
 		return ErrFlaggedUGCNotFound
 	}
+	if rec.UGCType == model.UGCTypeStatus {
+		return s.ugcRepo.ResolveStatus(ctx, rec, actorID, false)
+	}
 	ok, err := s.ugcRepo.MarkHandled(ctx, recordID, time.Now())
 	if err != nil {
 		return fmt.Errorf("mark flagged ugc handled: %w", err)
@@ -401,6 +412,7 @@ func (s *AdminService) DismissFlaggedUGC(ctx context.Context, actorID, recordID 
 // ResetFlaggedUGC 强制重置命中的 UGC 内容并关闭记录：
 //   - nickname → 重置为默认昵称「用户{短号}」
 //   - bio → 清空
+//   - status → 仅清除仍与记录匹配的个人状态文本
 //   - group_name → 置空（前端回退默认群名）
 //   - announcement → 清空公告
 //   - moment_post / moment_comment → 删除那一条（朋友圈没有「默认值」可退回，
@@ -417,6 +429,8 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 	}
 
 	switch rec.UGCType {
+	case model.UGCTypeStatus:
+		return s.ugcRepo.ResolveStatus(ctx, rec, actorID, true)
 	case model.UGCTypeNickname:
 		if rec.UserID == nil {
 			return ErrFlaggedUGCNotFound
@@ -429,7 +443,7 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 			return ErrFlaggedUGCNotFound
 		}
 		user.Nickname = fmt.Sprintf("用户%d", user.ShortID)
-		if err := s.userRepo.Update(ctx, user); err != nil {
+		if err := s.userRepo.Update(ctx, user, []string{"nickname"}); err != nil {
 			return fmt.Errorf("reset nickname: %w", err)
 		}
 		s.audit(ctx, actorID, model.AdminActionResetNickname, "user", user.ID.String(),
@@ -497,16 +511,18 @@ func (s *AdminService) ResetFlaggedUGC(ctx context.Context, actorID, recordID uu
 
 // MessageMedia 管理端媒体预览定位结果。
 type MessageMedia struct {
-	// MessageType 消息类型（image/file/voice/sticker 才有媒体对象）
+	// MessageType 消息类型（图片、文件、语音、视频及贴纸）。
 	MessageType int16 `json:"message_type"`
 	// ObjectKey 消息引用的对象存储键，handler 据此签发短期预签名 GET
 	ObjectKey string `json:"object_key"`
-	// FileName 文件消息的原始文件名（其余类型为空）
+	// ThumbKey 视频封面取自同一条消息，只用于签名。
+	ThumbKey string `json:"-"`
+	// FileName 文件或视频的原始文件名。
 	FileName string `json:"file_name,omitempty"`
 	// Width / Height 图片或贴纸的像素尺寸（缺失为 0）
 	Width  int `json:"width,omitempty"`
 	Height int `json:"height,omitempty"`
-	// Duration 语音时长（秒）
+	// Duration 语音或视频时长（秒）。
 	Duration int `json:"duration,omitempty"`
 }
 
@@ -518,7 +534,7 @@ func (s *AdminService) MessageMedia(ctx context.Context, messageID uuid.UUID) (*
 	if err != nil {
 		return nil, fmt.Errorf("find message: %w", err)
 	}
-	if msg == nil {
+	if msg == nil || msg.Status == model.MessageStatusRevoked || msg.Status == model.MessageStatusDeleted {
 		return nil, ErrMessageNotFound
 	}
 	media, err := ExtractMessageMedia(msg.MessageType, msg.Content)
@@ -534,22 +550,29 @@ func (s *AdminService) MessageMedia(ctx context.Context, messageID uuid.UUID) (*
 // JSON 解析失败同样归入该错误：管理端预览是读路径，坏数据不应变成 500。
 func ExtractMessageMedia(messageType int16, content string) (*MessageMedia, error) {
 	switch messageType {
-	case model.MessageTypeImage, model.MessageTypeFile, model.MessageTypeVoice, model.MessageTypeSticker:
+	case model.MessageTypeImage, model.MessageTypeFile, model.MessageTypeVoice, model.MessageTypeVideo, model.MessageTypeSticker:
 	default:
 		return nil, ErrMessageMediaNotSupported
 	}
 	var parsed struct {
-		Key      string `json:"key"`
-		Name     string `json:"name"`
-		Width    int    `json:"width"`
-		Height   int    `json:"height"`
-		Duration int    `json:"duration"`
+		Key      string          `json:"key"`
+		Name     string          `json:"name"`
+		Width    int             `json:"width"`
+		Height   int             `json:"height"`
+		Duration int             `json:"duration"`
+		Thumb    json.RawMessage `json:"thumb_key"`
 	}
 	if err := json.Unmarshal([]byte(content), &parsed); err != nil || parsed.Key == "" {
 		return nil, ErrMessageMediaNotSupported
 	}
+	// 封面损坏或缺失时，主视频仍可播放。
+	var thumbKey string
+	if messageType == model.MessageTypeVideo && len(parsed.Thumb) > 0 {
+		_ = json.Unmarshal(parsed.Thumb, &thumbKey)
+	}
 	return &MessageMedia{
 		ObjectKey: parsed.Key,
+		ThumbKey:  thumbKey,
 		FileName:  parsed.Name,
 		Width:     parsed.Width,
 		Height:    parsed.Height,

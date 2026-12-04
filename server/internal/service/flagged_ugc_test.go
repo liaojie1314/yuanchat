@@ -502,6 +502,30 @@ func TestMessageMediaExtraction(t *testing.T) {
 	}
 }
 
+// TestMessageVideoMediaExtraction 同一条视频消息提供主媒体和可选封面。
+func TestMessageVideoMediaExtraction(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		thumb    string
+		thumbKey string
+	}{
+		{"valid", `,"thumb_key":"images/video.jpg"`, "images/video.jpg"},
+		{"missing", "", ""},
+		{"invalid", `,"thumb_key":17`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			content := `{"key":"files/video.webm","name":"video.webm","duration":8,"width":100,"height":80` + tt.thumb + `}`
+			media, err := ExtractMessageMedia(model.MessageTypeVideo, content)
+			if err != nil || media.ObjectKey != "files/video.webm" || media.Width != 100 || media.Duration != 8 {
+				t.Fatalf("video extract = %+v, err %v", media, err)
+			}
+			if media.ThumbKey != tt.thumbKey {
+				t.Fatalf("thumbnail key = %q, want %q", media.ThumbKey, tt.thumbKey)
+			}
+		})
+	}
+}
+
 // TestMessageMediaLoadsFromDB MessageMedia 走库链路：未删除消息返回键，
 // 已删除消息返回 ErrMessageNotFound。
 func TestMessageMediaLoadsFromDB(t *testing.T) {

@@ -35,6 +35,7 @@ func testUploadCfg() config.UploadConfig {
 		AllowedTypes: []string{
 			"image/jpeg", "image/png", "image/gif", "image/webp",
 			"application/pdf", "text/plain",
+			"audio/webm", "audio/mp4", "audio/ogg",
 			"video/mp4", "video/webm", "video/quicktime",
 		},
 	}
@@ -306,62 +307,71 @@ func removeObject(t *testing.T, key string) {
 	_ = client.RemoveObject(context.Background(), "yuanchat", key, minio.RemoveObjectOptions{})
 }
 
-// TestUploadURL_RealPresignRoundTrip 走真实 MinIO：签发上传 URL → PUT 直传 → download-url → GET 拉回校验。
+// TestUploadURL_RealPresignRoundTrip 走真实 MinIO：按图片或录音容器签票据，以同一MIME直传并读回字节。
 func TestUploadURL_RealPresignRoundTrip(t *testing.T) {
 	st := testStorageForHandler(t)
 	r := newFileEngine(st, &stubACL{allow: true})
+	for _, tc := range []struct{ filename, contentType string }{
+		{"cat.png", "image/png"},
+		{"voice.webm", "audio/webm"},
+		{"voice.m4a", "audio/mp4"},
+		{"voice.ogg", "audio/ogg"},
+	} {
+		t.Run(tc.contentType, func(t *testing.T) {
 
-	// 1. 普通图片：无 public_url，object_key 匹配下载正则，expires_in=900。
-	w, resp := doJSON(t, r, http.MethodPost, "/files/upload-url", gin.H{
-		"filename": "cat.png", "content_type": "image/png", "size": 4096,
-	})
-	if w.Code != http.StatusOK {
-		t.Fatalf("upload-url status = %d body=%s", w.Code, w.Body.String())
-	}
-	objectKey, _ := resp.Data["object_key"].(string)
-	uploadURL, _ := resp.Data["upload_url"].(string)
-	if !objectKeyPattern.MatchString(objectKey) {
-		t.Fatalf("object_key %q invalid", objectKey)
-	}
-	if _, ok := resp.Data["public_url"]; ok {
-		t.Fatalf("non-avatar response must not carry public_url: %v", resp.Data)
-	}
-	if got := int(resp.Data["expires_in"].(float64)); got != 900 {
-		t.Fatalf("expires_in = %d, want 900", got)
-	}
-	t.Cleanup(func() { removeObject(t, objectKey) })
+			// 1. 私有媒体：无 public_url，object_key 匹配下载正则，expires_in=900。
+			w, resp := doJSON(t, r, http.MethodPost, "/files/upload-url", gin.H{
+				"filename": tc.filename, "content_type": tc.contentType, "size": 4096,
+			})
+			if w.Code != http.StatusOK {
+				t.Fatalf("upload-url status = %d body=%s", w.Code, w.Body.String())
+			}
+			objectKey, _ := resp.Data["object_key"].(string)
+			uploadURL, _ := resp.Data["upload_url"].(string)
+			if !objectKeyPattern.MatchString(objectKey) {
+				t.Fatalf("object_key %q invalid", objectKey)
+			}
+			if _, ok := resp.Data["public_url"]; ok {
+				t.Fatalf("non-avatar response must not carry public_url: %v", resp.Data)
+			}
+			if got := int(resp.Data["expires_in"].(float64)); got != 900 {
+				t.Fatalf("expires_in = %d, want 900", got)
+			}
+			t.Cleanup(func() { removeObject(t, objectKey) })
 
-	// 2. 真实 PUT 上传，证明签名 URL 可用。
-	payload := []byte("fake-png-bytes")
-	putReq, _ := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(payload))
-	putReq.Header.Set("Content-Type", "image/png")
-	putReq.ContentLength = int64(len(payload))
-	putResp, err := http.DefaultClient.Do(putReq)
-	if err != nil {
-		t.Fatalf("put upload: %v", err)
-	}
-	putResp.Body.Close()
-	if putResp.StatusCode != http.StatusOK {
-		t.Fatalf("put status = %d, want 200", putResp.StatusCode)
-	}
+			// 2. 真实PUT使用票据请求的同一MIME；这里只验证传输，不声称音频解码通过。
+			payload := []byte("recording-container-roundtrip-bytes")
+			putReq, _ := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(payload))
+			putReq.Header.Set("Content-Type", tc.contentType)
+			putReq.ContentLength = int64(len(payload))
+			putResp, err := http.DefaultClient.Do(putReq)
+			if err != nil {
+				t.Fatalf("put upload: %v", err)
+			}
+			putResp.Body.Close()
+			if putResp.StatusCode != http.StatusOK {
+				t.Fatalf("put status = %d, want 200", putResp.StatusCode)
+			}
 
-	// 3. download-url 校验并签发 GET，实际拉回内容需一致，expires_in=7200（TTL 2h）。
-	wg, dresp := doJSON(t, r, http.MethodGet, "/files/download-url?key="+objectKey, nil)
-	if wg.Code != http.StatusOK {
-		t.Fatalf("download-url status = %d body=%s", wg.Code, wg.Body.String())
-	}
-	if got := int(dresp.Data["expires_in"].(float64)); got != 7200 {
-		t.Fatalf("download expires_in = %d, want 7200", got)
-	}
-	getURL, _ := dresp.Data["url"].(string)
-	getResp, err := http.Get(getURL)
-	if err != nil {
-		t.Fatalf("get object: %v", err)
-	}
-	defer getResp.Body.Close()
-	got, _ := io.ReadAll(getResp.Body)
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("round-trip mismatch: got %q want %q", got, payload)
+			// 3. download-url 校验并签发 GET，实际拉回内容需一致，expires_in=7200（TTL 2h）。
+			wg, dresp := doJSON(t, r, http.MethodGet, "/files/download-url?key="+objectKey, nil)
+			if wg.Code != http.StatusOK {
+				t.Fatalf("download-url status = %d body=%s", wg.Code, wg.Body.String())
+			}
+			if got := int(dresp.Data["expires_in"].(float64)); got != 7200 {
+				t.Fatalf("download expires_in = %d, want 7200", got)
+			}
+			getURL, _ := dresp.Data["url"].(string)
+			getResp, err := http.Get(getURL)
+			if err != nil {
+				t.Fatalf("get object: %v", err)
+			}
+			defer getResp.Body.Close()
+			got, _ := io.ReadAll(getResp.Body)
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("round-trip mismatch: got %q want %q", got, payload)
+			}
+		})
 	}
 }
 

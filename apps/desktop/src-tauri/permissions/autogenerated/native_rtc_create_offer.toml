@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-rtc-create-offer"
+description = "Enables the native_rtc_create_offer command without any pre-configured scope."
+commands.allow = ["native_rtc_create_offer"]
+
+[[permission]]
+identifier = "deny-native-rtc-create-offer"
+description = "Denies the native_rtc_create_offer command without any pre-configured scope."
+commands.deny = ["native_rtc_create_offer"]

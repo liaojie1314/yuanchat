@@ -16,7 +16,7 @@
  * 3. **信令先入队后订阅**：`call.signal` 帧必然早于 `PeerMesh` 就绪（要等
  *    `getUserMedia` + `fetchIceServers`），故走 `callSignalSink`，订阅时冲刷积压。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Mic, MicOff, Minimize2, Phone, PhoneOff, RefreshCw, Video, VideoOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -159,7 +159,8 @@ function SelfTile({
   );
 }
 
-export function CallView() {
+/** 通话视图，宿主可为活动视频通话提供原生设备选择控件。 */
+export function CallView({ cameraControl }: { cameraControl?: ReactNode }) {
   const { t } = useTranslation();
   const bp = useBreakpoint();
   const phase = useCallStore((s) => s.phase);
@@ -612,6 +613,7 @@ export function CallView() {
                 <RefreshCw size={20} />
               </button>
             )}
+            {isVideo && phase === "active" && cameraControl}
             {phase === "active" && (
               <button
                 onClick={() => setMinimized(true)}

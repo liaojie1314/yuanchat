@@ -13,6 +13,14 @@ import "@yuanchat/design-system/i18n";
 import "@yuanchat/design-system/global.css";
 import { useThemeStore, initSentry } from "@yuanchat/shared";
 import App from "./App";
+import { installVaultLifecycle } from "@yuanchat/shared/store/localStoreLifecycle";
+import { setLegacyCacheSource } from "@yuanchat/shared/vault/legacySources";
+import { installVaultClientHandshake, legacyApiCache } from "./vault/legacyCache";
+
+// 页面的旧写者版本回答必须贯穿整个生命周期，不能只在迁移弹窗期间短暂安装。
+setLegacyCacheSource(legacyApiCache);
+installVaultClientHandshake();
+installVaultLifecycle();
 
 // 初始化主题：将当前皮肤的 M3 颜色写入 CSS 变量
 // 必须在 React 渲染前执行，避免首屏颜色闪烁

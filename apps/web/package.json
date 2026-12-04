@@ -12,9 +12,9 @@
     "build:test": "tsc -b && vite build --mode test",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "playwright test --config e2e/playwright.config.ts",
-    "test:e2e:ui": "playwright test --config e2e/playwright.config.ts --ui",
-    "test:e2e:debug": "playwright test --config e2e/playwright.config.ts --debug",
+    "test:e2e": "pnpm build && playwright test --config e2e/playwright.config.ts",
+    "test:e2e:ui": "pnpm test:e2e --ui",
+    "test:e2e:debug": "pnpm test:e2e --debug",
     "check:offline": "node e2e/manual/check-offline-store.mjs",
     "clean": "rm -rf dist"
   },
@@ -32,6 +32,7 @@
   "devDependencies": {
     "@playwright/test": "^1.61.0",
     "@sentry/vite-plugin": "^5.4.0",
+    "@types/node": "22.19.21",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",

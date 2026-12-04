@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, beforeAll, afterAll } from "vitest";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { useAuthStore } from "../store/authStore";
+import { apiGet } from "../api/client";
 
 // MSW Server — 在 Node 环境下拦截 fetch 请求
 const server = setupServer(
@@ -114,8 +115,10 @@ describe("authStore", () => {
     server.resetHandlers();
     useAuthStore.setState({
       user: null,
+      sessionId: null,
       accessToken: null,
       refreshToken: null,
+      expiresAt: null,
       isAuthenticated: false,
     });
   });
@@ -125,6 +128,33 @@ describe("authStore", () => {
     expect(state.isAuthenticated).toBe(false);
     expect(state.user).toBeNull();
     expect(state.accessToken).toBeNull();
+  });
+
+  it("实际登录入口换会话后，旧 REST 成功响应不能交给新登录", async () => {
+    let releaseResponse!: () => void;
+    let markStarted!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    server.use(
+      http.get("http://localhost:8085/api/v1/users/me", async () => {
+        markStarted();
+        await waiting;
+        return HttpResponse.json({ code: 0, message: "ok", data: { nickname: "old-user" } });
+      }),
+    );
+    await useAuthStore.getState().loginWithPassword("old-user", "password123");
+    const pending = apiGet("/api/v1/users/me");
+    await started;
+    // MSW 登录响应复用同一 token，保护必须依赖每次登录产生的独立身份。
+    await useAuthStore.getState().loginWithPassword("new-user", "password123");
+    releaseResponse();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(useAuthStore.getState().user?.nickname).toBe("new-user");
   });
 
   describe("logout", () => {

@@ -222,13 +222,14 @@ func (h *ContactHandler) Accept(c *gin.Context) {
 
 		// 2. 打招呼消息走标准 message.receive（双方会话列表自动出现新会话）
 		if frame, err := ws.Encode(ws.TypeMessageReceive, ws.ReceivePayload{
-			MessageID:      result.Greeting.ID,
-			ConversationID: result.ConversationID,
-			SenderID:       result.Accepter.ID,
-			SenderNickname: result.Accepter.Nickname,
-			Content:        ws.ContentPayload{Type: "text", Text: greetingTextOf(result.Greeting)},
-			Seq:            result.Greeting.Seq,
-			Timestamp:      result.Greeting.CreatedAt.UnixMilli(),
+			MessageID:       result.Greeting.ID,
+			ConversationID:  result.ConversationID,
+			SenderID:        result.Accepter.ID,
+			SenderNickname:  result.Accepter.Nickname,
+			SenderAvatarURL: result.Accepter.AvatarURL,
+			Content:         ws.ContentPayload{Type: "text", Text: greetingTextOf(result.Greeting)},
+			Seq:             result.Greeting.Seq,
+			Timestamp:       result.Greeting.CreatedAt.UnixMilli(),
 		}); err == nil {
 			h.dispatcher.SendToUsers(result.MemberIDs, frame)
 		}

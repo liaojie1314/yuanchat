@@ -1,25 +1,11 @@
-/**
- * E2EE 会话管理器 — 协议层与消息链路之间的门面
- *
- * @description
- * 对上只暴露四件事：初始化、加密、解密、状态查询；
- * 内部处理密钥生成/上传、prekey 补充、会话建立与持久化。
- *
- * 设计取舍：
- * - **仅单聊**：群聊 E2EE 需要 Sender Key（Megolm 类）方案，v1.1 再做。
- *   群会话调用方不应走本模块。
- * - **灰度开关**：默认关闭，用户在设置里主动开启（isEnabled）。
- *   关闭时消息链路完全走原明文路径，零影响。
- * - **对方未启用则降级**：取 bundle 得 404 时返回 null，调用方发明文。
- *   这是可用性与安全的折中，UI 需明确标示会话是否加密。
- * - **每次收发后落盘会话**：棘轮状态不落盘则刷新页面即无法解密后续消息。
- */
+/** E2EE门面：工作副本计算，身份/棘轮/草稿/消息/预览统一持久化后才发布结果。 */
 import {
   fetchPreKeyBundle,
   fetchPreKeyCount,
   uploadKeys,
   type RemotePreKeyBundle,
 } from "../api/e2ee";
+import { mapMessage, parseEncryptedContent } from "../api/chat";
 import { fromBase64, toBase64, utf8ToBytes, bytesToUtf8 } from "./primitives";
 import {
   buildPublicBundle,
@@ -36,7 +22,6 @@ import {
   initSessionAsReceiver,
   initSessionAsSender,
   safetyNumber,
-  type RatchetMessage,
   type SessionState,
 } from "./doubleRatchet";
 import {
@@ -50,13 +35,27 @@ import {
   deleteSession,
   type LocalKeyMaterial,
 } from "./keyStore";
+import { getOutbox, listOutbox, prepareOutboxWrite } from "../localdb/outbox";
+import { getMessage, getRetentionFloor, prepareMessageWrite } from "../localdb/messages";
+import { mergeHistoryMessage } from "../vault/history";
+import { getConversation, prepareConversationPreview } from "../localdb/conversations";
+import { readProtectedRow } from "../localdb/db";
+import { VaultError, type PreparedWrite, type VaultContext } from "../vault/types";
+import { commitVaultBatch, withVaultWrite } from "../vault/writer";
+import { assertVaultCurrent } from "../vault/runtime";
+import type { ChatMessage } from "../store/messageStore";
+import type { ClientFrames, ServerFrames } from "../ws/chatSocket";
 
-/** 一次性预密钥批量生成数量 */
 const OTK_BATCH = 100;
-/** 剩余量低于此值时补充（避免池空后所有新会话降级为 3DH） */
 const OTK_LOW_WATER = 20;
-
-/** 线上传输的 e2ee 消息内容（与服务端 ContentPayload 的 e2ee 字段对应） */
+/** 精确发送意图；不在加密接口内发送网络帧。 */
+export interface SendIntent {
+  context: VaultContext;
+  draft: ChatMessage;
+  peerId?: string;
+  payload: ClientFrames["message.send"];
+}
+/** 既有线上密文格式，来源/可用性标记只保留在本机投影。 */
 export interface E2EEContent {
   type: "e2ee";
   ratchet_key: string;
@@ -64,77 +63,10 @@ export interface E2EEContent {
   pn: number;
   nonce: string;
   ciphertext: string;
-  /** 首条消息才带：接收方据此完成 X3DH */
   identity_key?: string;
   ephemeral_key?: string;
   otk_id?: number;
 }
-
-/** 确保本机密钥材料就绪（不存在则生成），并上传公钥 */
-export async function initE2EE(userId: string): Promise<LocalKeyMaterial> {
-  let material = loadKeyMaterial(userId);
-
-  if (!material) {
-    const identity = generateIdentityKeyPair();
-    const signedPreKey = generateSignedPreKey(identity, 1);
-    const oneTimePreKeys = generateOneTimePreKeys(1, OTK_BATCH);
-    material = {
-      identity,
-      signedPreKey,
-      oneTimePreKeys,
-      nextOneTimeKeyId: OTK_BATCH + 1,
-    };
-    saveKeyMaterial(userId, material);
-
-    const pub = buildPublicBundle(identity, signedPreKey);
-    await uploadKeys({
-      identity_dh_public_key: toBase64(pub.identityDHPublicKey),
-      identity_sign_public_key: toBase64(pub.identitySignPublicKey),
-      signed_prekey_id: pub.signedPreKeyId,
-      signed_prekey_public: toBase64(pub.signedPreKeyPublic),
-      signed_prekey_signature: toBase64(pub.signedPreKeySignature),
-      one_time_prekeys: oneTimePreKeys.map((k) => ({
-        key_id: k.id,
-        public_key: toBase64(k.keyPair.publicKey),
-      })),
-    });
-  }
-
-  return material;
-}
-
-/**
- * 补充一次性预密钥（剩余量低于水位时）。
- * 池空不会导致失败，只是新会话退化为 3DH，少一层前向保密。
- */
-export async function replenishOneTimeKeys(userId: string): Promise<number> {
-  const material = loadKeyMaterial(userId);
-  if (!material) return 0;
-
-  const { remaining } = await fetchPreKeyCount();
-  if (remaining >= OTK_LOW_WATER) return remaining;
-
-  const fresh = generateOneTimePreKeys(material.nextOneTimeKeyId, OTK_BATCH);
-  material.oneTimePreKeys.push(...fresh);
-  material.nextOneTimeKeyId += OTK_BATCH;
-  saveKeyMaterial(userId, material);
-
-  const pub = buildPublicBundle(material.identity, material.signedPreKey);
-  const res = await uploadKeys({
-    identity_dh_public_key: toBase64(pub.identityDHPublicKey),
-    identity_sign_public_key: toBase64(pub.identitySignPublicKey),
-    signed_prekey_id: pub.signedPreKeyId,
-    signed_prekey_public: toBase64(pub.signedPreKeyPublic),
-    signed_prekey_signature: toBase64(pub.signedPreKeySignature),
-    one_time_prekeys: fresh.map((k) => ({
-      key_id: k.id,
-      public_key: toBase64(k.keyPair.publicKey),
-    })),
-  });
-  return res.one_time_prekeys_remaining;
-}
-
-/** 远端 bundle（snake_case base64）→ 协议层结构 */
 function toProtocolBundle(remote: RemotePreKeyBundle): PublicPreKeyBundle {
   return {
     identityDHPublicKey: fromBase64(remote.identity_dh_public_key),
@@ -148,166 +80,418 @@ function toProtocolBundle(remote: RemotePreKeyBundle): PublicPreKeyBundle {
       : undefined,
   };
 }
-
-/** 首条消息需要附带的 X3DH 头（会话建立后不再发送） */
-interface PendingX3DHHeader {
-  identity_key: string;
-  ephemeral_key: string;
-  otk_id?: number;
-}
-
-/**
- * 待发首条消息的 X3DH 头缓存。
- *
- * 会话建立与首条消息发送是两步；头信息只对首条有效，
- * 发出后即清除（后续消息靠棘轮公钥推进，不需要重复 X3DH）。
- */
-const pendingHeaders = new Map<string, PendingX3DHHeader>();
-
-const headerCacheKey = (userId: string, peerId: string) => `${userId}|${peerId}`;
-
-/**
- * 加密一条发给对端的文本。
- *
- * @returns null 表示无法加密（未启用 / 对方未启用），调用方发明文
- */
-export async function encryptFor(
-  userId: string,
-  peerId: string,
-  text: string,
-): Promise<E2EEContent | null> {
-  if (!isE2EEEnabled(userId)) return null;
-
-  const material = loadKeyMaterial(userId);
-  if (!material) return null;
-
-  let session = loadSession(userId, peerId);
-
-  // 首次给该对端发消息：取 bundle 做 X3DH
-  if (!session) {
-    const remote = await fetchPreKeyBundle(peerId);
-    if (!remote) return null; // 对方未启用 E2EE → 降级明文
-
-    const bundle = toProtocolBundle(remote);
-    // initiateX3DH 内部验签，失败抛 InvalidBundleError（不静默降级：
-    // 验签失败意味着可能有中间人，宁可发不出也不能降级明文）
-    const x3dh = initiateX3DH(material.identity, bundle);
-    session = initSessionAsSender(x3dh.sharedKey, bundle.signedPreKeyPublic);
-
-    pendingHeaders.set(headerCacheKey(userId, peerId), {
-      identity_key: toBase64(material.identity.dhKeyPair.publicKey),
-      ephemeral_key: toBase64(x3dh.ephemeralPublicKey),
-      otk_id: x3dh.usedOneTimePreKeyId,
-    });
-  }
-
-  const msg = encryptMessage(session, utf8ToBytes(text));
-  saveSession(userId, peerId, session);
-
-  const cacheKey = headerCacheKey(userId, peerId);
-  const header = pendingHeaders.get(cacheKey);
-  pendingHeaders.delete(cacheKey);
-
+function publicRequest(material: LocalKeyMaterial, ids: readonly number[]) {
+  const pub = buildPublicBundle(material.identity, material.signedPreKey);
   return {
-    type: "e2ee",
-    ratchet_key: msg.ratchetKey,
-    n: msg.n,
-    pn: msg.pn,
-    nonce: msg.nonce,
-    ciphertext: msg.ciphertext,
-    ...(header ?? {}),
+    identity_dh_public_key: toBase64(pub.identityDHPublicKey),
+    identity_sign_public_key: toBase64(pub.identitySignPublicKey),
+    signed_prekey_id: pub.signedPreKeyId,
+    signed_prekey_public: toBase64(pub.signedPreKeyPublic),
+    signed_prekey_signature: toBase64(pub.signedPreKeySignature),
+    ...(ids.length
+      ? {
+          one_time_prekeys: material.oneTimePreKeys
+            .filter((key) => ids.includes(key.id))
+            .map((key) => ({ key_id: key.id, public_key: toBase64(key.keyPair.publicKey) })),
+        }
+      : {}),
   };
 }
-
-/** 解密结果：明文，或失败原因（UI 需区分「等待密钥」与「彻底失败」） */
-export type DecryptOutcome =
-  | { ok: true; text: string }
-  | { ok: false; reason: "no-session" | "failed" };
-
-/**
- * 解密收到的密文。
- *
- * 首条消息（带 identity_key/ephemeral_key）会就地完成 X3DH 建会话。
- */
-export function decryptFrom(userId: string, peerId: string, content: E2EEContent): DecryptOutcome {
-  const material = loadKeyMaterial(userId);
-  if (!material) return { ok: false, reason: "no-session" };
-
-  let session = loadSession(userId, peerId);
-
-  // 对方发来首条消息：用其 identity + ephemeral 完成 X3DH
-  if (!session) {
-    if (!content.identity_key || !content.ephemeral_key) {
-      // 没有会话又没有 X3DH 头 → 无从建立（可能是本地密钥被清过）
-      return { ok: false, reason: "no-session" };
+const PUBLICATION_MS = 15_000;
+function publicationPending(material: LocalKeyMaterial): boolean {
+  const expiresAt = material.publication?.expiresAt;
+  if (expiresAt === undefined) return false;
+  if (expiresAt > Date.now() + PUBLICATION_MS) throw new VaultError("corrupt");
+  return expiresAt > Date.now();
+}
+/** 网络返回后只清本批标记，重读材料保留请求期间已经消费的 OTK。 */
+async function finishPublication(
+  ctx: VaultContext,
+  ids: readonly number[],
+  expiresAt: number,
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const material = await loadKeyMaterial(ctx);
+    if (!material) throw new VaultError("corrupt");
+    const publication = material.publication;
+    if (publication?.expiresAt !== expiresAt || !publication.ids.every((id) => ids.includes(id)))
+      return;
+    delete material.publication;
+    await commitVaultBatch(lease, [await saveKeyMaterial(lease, material)]);
+  });
+}
+/** 身份只在确实缺失时生成；含OTK请求发前标attempted，重启不重复发布同编号。 */
+export async function initE2EE(ctx: VaultContext): Promise<LocalKeyMaterial> {
+  const prepared = await withVaultWrite(ctx, async (lease) => {
+    let material = await loadKeyMaterial(ctx);
+    let ids: number[] = [];
+    const expiresAt = Date.now() + PUBLICATION_MS;
+    if (!material) {
+      const identity = generateIdentityKeyPair();
+      const oneTimePreKeys = generateOneTimePreKeys(1, OTK_BATCH);
+      ids = oneTimePreKeys.map((key) => key.id);
+      material = {
+        identity,
+        signedPreKey: generateSignedPreKey(identity, 1),
+        oneTimePreKeys,
+        nextOneTimeKeyId: OTK_BATCH + 1,
+        publication: { ids, attempted: true, expiresAt },
+      };
+      await commitVaultBatch(lease, [await saveKeyMaterial(lease, material)]);
     }
-    const usedOtk =
-      content.otk_id !== undefined ? consumeOneTimePreKey(userId, content.otk_id) : undefined;
-    const shared = respondX3DH(
-      material.identity,
-      material.signedPreKey,
-      fromBase64(content.identity_key),
-      fromBase64(content.ephemeral_key),
-      usedOtk,
-    );
-    session = initSessionAsReceiver(shared, material.signedPreKey.keyPair);
+    return { request: publicRequest(material, ids), ids, expiresAt };
+  });
+  assertVaultCurrent(ctx);
+  // 失败仍保留 attempted 与私钥；再次初始化仅重试幂等身份公钥。
+  const result = await uploadKeys(prepared.request);
+  assertVaultCurrent(ctx);
+  if (
+    !result ||
+    result.uploaded !== true ||
+    !Number.isSafeInteger(result.one_time_prekeys_remaining) ||
+    result.one_time_prekeys_remaining < 0
+  )
+    throw new VaultError("unavailable");
+  if (prepared.ids.length) await finishPublication(ctx, prepared.ids, prepared.expiresAt);
+  const material = await loadKeyMaterial(ctx);
+  if (!material) throw new VaultError("corrupt");
+  return material;
+}
+/** 单个有界发布意图协调补充，过期/响应丢失只发布新编号，旧私钥保留。 */
+export async function replenishOneTimeKeys(ctx: VaultContext): Promise<number> {
+  const initial = await loadKeyMaterial(ctx);
+  if (!initial) return 0;
+  if (publicationPending(initial)) throw new VaultError("busy");
+  const count = await fetchPreKeyCount();
+  assertVaultCurrent(ctx);
+  const remaining = count?.remaining;
+  if (!Number.isSafeInteger(remaining) || remaining < 0) throw new VaultError("unavailable");
+  if (remaining >= OTK_LOW_WATER) return remaining;
+  const prepared = await withVaultWrite(ctx, async (lease) => {
+    const material = await loadKeyMaterial(ctx);
+    if (!material) throw new VaultError("corrupt");
+    if (publicationPending(material)) throw new VaultError("busy");
+    if (!Number.isSafeInteger(material.nextOneTimeKeyId + OTK_BATCH))
+      throw new VaultError("corrupt");
+    const fresh = generateOneTimePreKeys(material.nextOneTimeKeyId, OTK_BATCH);
+    material.oneTimePreKeys.push(...fresh);
+    material.nextOneTimeKeyId += OTK_BATCH;
+    const ids = fresh.map((key) => key.id);
+    const expiresAt = Date.now() + PUBLICATION_MS;
+    material.publication = { ids, attempted: true, expiresAt };
+    await commitVaultBatch(lease, [await saveKeyMaterial(lease, material)]);
+    return { request: publicRequest(material, ids), ids, expiresAt };
+  });
+  assertVaultCurrent(ctx);
+  const result = await uploadKeys(prepared.request);
+  assertVaultCurrent(ctx);
+  if (
+    !result ||
+    result.uploaded !== true ||
+    !Number.isSafeInteger(result.one_time_prekeys_remaining) ||
+    result.one_time_prekeys_remaining < 0
+  )
+    throw new VaultError("unavailable");
+  await finishPublication(ctx, prepared.ids, prepared.expiresAt);
+  return result.one_time_prekeys_remaining;
+}
+function durableDraft(
+  draft: ChatMessage,
+  ctx: VaultContext,
+  transport: "plain" | "e2ee",
+): ChatMessage {
+  const result = { ...draft, senderId: ctx.userId, transport, availability: "decrypted" as const };
+  for (const field of ["image", "file", "voice", "video"] as const) {
+    const media = result[field];
+    if (!media) continue;
+    const stored = { ...media };
+    delete stored.localUrl;
+    Object.assign(result, { [field]: stored });
   }
-
-  const msg: RatchetMessage = {
-    ratchetKey: content.ratchet_key,
-    n: content.n,
-    pn: content.pn,
-    nonce: content.nonce,
-    ciphertext: content.ciphertext,
+  return result;
+}
+/** 精确payload与草稿、棘轮和预览提交后返回；重复意图不重新加密。 */
+export async function encryptFor(intent: SendIntent): Promise<ClientFrames["message.send"]> {
+  const { context: ctx, draft, peerId } = intent;
+  if (
+    draft.clientMsgId !== intent.payload.client_msg_id ||
+    draft.conversationId !== intent.payload.conversation_id
+  )
+    throw new VaultError("conflict");
+  const prepare = (remote?: RemotePreKeyBundle | null) =>
+    withVaultWrite(ctx, async (lease) => {
+      const acknowledged = await readProtectedRow<{ messageId: string; conversationId: string }>(
+        ctx,
+        "meta",
+        `acknowledged:${intent.payload.client_msg_id}`,
+      );
+      if (acknowledged) {
+        if (!acknowledged.value.messageId || typeof acknowledged.value.messageId !== "string")
+          throw new VaultError("corrupt");
+        if (acknowledged.value.conversationId !== draft.conversationId)
+          throw new VaultError("conflict");
+        // 已确认意图只走调用方取消路径，不再推进棘轮或重建待发队列。
+        return intent.payload;
+      }
+      const previous = await getOutbox(ctx, intent.payload.client_msg_id);
+      if (previous && previous.conversationId !== draft.conversationId)
+        throw new VaultError("conflict");
+      if (previous?.payload !== null && previous?.payload !== undefined)
+        return previous.payload as ClientFrames["message.send"];
+      const payload = JSON.parse(JSON.stringify(intent.payload)) as ClientFrames["message.send"];
+      const writes: PreparedWrite[] = [];
+      if (peerId && payload.content.type === "text" && (await isE2EEEnabled(ctx))) {
+        const material = await loadKeyMaterial(ctx);
+        if (!material) throw new VaultError("corrupt");
+        let session = await loadSession(ctx, peerId);
+        let header: Pick<E2EEContent, "identity_key" | "ephemeral_key" | "otk_id"> | undefined;
+        if (!session) {
+          if (remote === undefined) return null;
+          if (remote) {
+            const bundle = toProtocolBundle(remote);
+            const x3dh = initiateX3DH(material.identity, bundle);
+            session = initSessionAsSender(x3dh.sharedKey, bundle.signedPreKeyPublic);
+            header = {
+              identity_key: toBase64(material.identity.dhKeyPair.publicKey),
+              ephemeral_key: toBase64(x3dh.ephemeralPublicKey),
+              ...(x3dh.usedOneTimePreKeyId === undefined
+                ? {}
+                : { otk_id: x3dh.usedOneTimePreKeyId }),
+            };
+          }
+        }
+        if (session) {
+          const encrypted = encryptMessage(session, utf8ToBytes(payload.content.text));
+          payload.content = {
+            type: "e2ee",
+            ratchet_key: encrypted.ratchetKey,
+            n: encrypted.n,
+            pn: encrypted.pn,
+            nonce: encrypted.nonce,
+            ciphertext: encrypted.ciphertext,
+            ...header,
+          };
+          writes.push(await saveSession(lease, peerId, session));
+        }
+      }
+      const storedDraft = durableDraft(
+        { ...(previous?.draft as ChatMessage | undefined), ...draft },
+        ctx,
+        payload.content.type === "e2ee" ? "e2ee" : "plain",
+      );
+      writes.push(
+        await prepareOutboxWrite(lease, {
+          ...previous,
+          clientMsgId: payload.client_msg_id,
+          conversationId: payload.conversation_id,
+          payload,
+          draft: storedDraft,
+          createdAt: previous?.createdAt ?? draft.createdAtMs ?? Date.now(),
+          status: "pending",
+          attempts: previous?.attempts ?? 0,
+          ...(previous?.vaultFile ? { vaultFile: previous.vaultFile } : {}),
+        }),
+      );
+      const preview = await prepareConversationPreview(lease, [storedDraft]);
+      if (preview) writes.push(preview);
+      await commitVaultBatch(lease, writes);
+      return payload;
+    });
+  const ready = await prepare();
+  if (ready) return ready;
+  const remote = await fetchPreKeyBundle(peerId!);
+  assertVaultCurrent(ctx);
+  return (await prepare(remote))!;
+}
+function projection(ctx: VaultContext, frame: ServerFrames["message.receive"]): ChatMessage {
+  const types: Record<string, number> = {
+    text: 1,
+    image: 2,
+    file: 3,
+    voice: 4,
+    video: 5,
+    system: 6,
+    e2ee: 7,
+    sticker: 8,
   };
-
-  try {
-    const plaintext = decryptMessage(session, msg);
-    saveSession(userId, peerId, session);
-    return { ok: true, text: bytesToUtf8(plaintext) };
-  } catch {
-    // 失败不落盘（避免把坏状态固化）；重放/篡改/密钥不符都走这里
-    return { ok: false, reason: "failed" };
-  }
+  return {
+    ...mapMessage(
+      {
+        id: frame.message_id,
+        conversation_id: frame.conversation_id,
+        sender_id: frame.sender_id,
+        sender_nickname: frame.sender_nickname,
+        sender_avatar_url: frame.sender_avatar_url,
+        seq: frame.seq,
+        message_type: types[frame.content.type] ?? 1,
+        content: JSON.stringify(frame.content),
+        status: 0,
+        created_at: new Date(frame.timestamp).toISOString(),
+        client_msg_id: frame.client_msg_id,
+        reply_to_id: frame.reply_to_id,
+        mentions: frame.mentions,
+      },
+      ctx.userId,
+    ),
+    clientMsgId: frame.client_msg_id,
+  };
 }
-
-/** 当前账号是否已开启 E2EE */
-export function isEnabled(userId: string): boolean {
-  return isE2EEEnabled(userId);
+/** 去重在不可逆解密之前；认证成功后一次提交OTK/session/正文/预览和连续水位。 */
+export async function decryptFrom(
+  ctx: VaultContext,
+  frame: ServerFrames["message.receive"],
+): Promise<ChatMessage> {
+  return withVaultWrite(ctx, async (lease) => {
+    const known = await getMessage(ctx, frame.message_id);
+    if (known) {
+      const message = known.dto as ChatMessage;
+      if (
+        message.senderId !== frame.sender_id ||
+        known.conversationId !== frame.conversation_id ||
+        known.seq !== frame.seq
+      )
+        throw new VaultError("corrupt");
+    }
+    let message = projection(ctx, frame);
+    const conversation = await getConversation(ctx, frame.conversation_id);
+    const revoked = await readProtectedRow(
+      ctx,
+      "meta",
+      `revoked-conversation:${frame.conversation_id}`,
+    );
+    const recalled = await readProtectedRow(ctx, "meta", `recalled:${frame.message_id}`);
+    const floor = await readProtectedRow<number>(ctx, "meta", `cleared:${frame.conversation_id}`);
+    if (floor && (!Number.isSafeInteger(floor.value) || floor.value < 0))
+      throw new VaultError("corrupt");
+    if (
+      revoked ||
+      recalled ||
+      frame.seq <= Math.max(conversation?.clearedBeforeSeq ?? 0, floor?.value ?? 0) ||
+      frame.seq <= (await getRetentionFloor(ctx, frame.conversation_id))
+    )
+      return {
+        ...message,
+        text: undefined,
+        encryptedContent: undefined,
+        recalled: true,
+        availability: "unavailable",
+      };
+    const writes: PreparedWrite[] = [];
+    const reusable =
+      known &&
+      ((known.dto as ChatMessage).availability === "decrypted" ||
+        (known.dto as ChatMessage).recalled ||
+        ((known.dto as ChatMessage).transport === "legacy-unknown" &&
+          (known.dto as ChatMessage).text !== undefined));
+    if (reusable) message = mergeHistoryMessage(known.dto as ChatMessage, message, 0)!;
+    if (frame.content.type === "e2ee" && !reusable) {
+      const own =
+        frame.sender_id === ctx.userId && frame.client_msg_id
+          ? await getOutbox(ctx, frame.client_msg_id)
+          : null;
+      if (own && own.conversationId === frame.conversation_id && own.draft)
+        message = { ...message, text: (own.draft as ChatMessage).text, availability: "decrypted" };
+      else if (frame.sender_id !== ctx.userId) {
+        const material = await loadKeyMaterial(ctx);
+        let session = await loadSession(ctx, frame.sender_id);
+        const content = parseEncryptedContent(JSON.stringify(frame.content));
+        if (material && content) {
+          let changedMaterial = false;
+          try {
+            if (!session) {
+              if (!content.identity_key || !content.ephemeral_key)
+                throw new Error("missing header");
+              const otk =
+                content.otk_id === undefined
+                  ? undefined
+                  : consumeOneTimePreKey(material, content.otk_id);
+              if (content.otk_id !== undefined && !otk) throw new Error("missing otk");
+              const shared = respondX3DH(
+                material.identity,
+                material.signedPreKey,
+                fromBase64(content.identity_key),
+                fromBase64(content.ephemeral_key),
+                otk,
+              );
+              session = initSessionAsReceiver(shared, material.signedPreKey.keyPair);
+              changedMaterial = otk !== undefined;
+            }
+            const plain = decryptMessage(session, {
+              ratchetKey: content.ratchet_key,
+              n: content.n,
+              pn: content.pn,
+              nonce: content.nonce,
+              ciphertext: content.ciphertext,
+            });
+            message = { ...message, text: bytesToUtf8(plain), availability: "decrypted" };
+            if (changedMaterial) writes.push(await saveKeyMaterial(lease, material));
+            writes.push(await saveSession(lease, frame.sender_id, session));
+          } catch (error) {
+            if (error instanceof VaultError) throw error;
+            // 仅协议认证失败保留不可用原帧；工作副本不提交，也不前进连续水位。
+            message = { ...message, text: undefined, availability: "unavailable" };
+          }
+        }
+      }
+    }
+    const mediaKeys = [
+      message.image?.key,
+      message.file?.key,
+      message.voice?.key,
+      message.video?.key,
+      message.video?.thumbKey,
+    ].filter((key): key is string => typeof key === "string" && key.length > 0);
+    writes.push(
+      await prepareMessageWrite(lease, {
+        id: message.id,
+        conversationId: message.conversationId,
+        seq: frame.seq,
+        dto: message,
+        mediaKeys,
+      }),
+    );
+    const preview = await prepareConversationPreview(lease, [message]);
+    if (preview) writes.push(preview);
+    await commitVaultBatch(lease, writes);
+    return message;
+  });
 }
-
-/** 开启 E2EE：确保密钥就绪并上传公钥 */
-export async function enableE2EE(userId: string): Promise<void> {
-  await initE2EE(userId);
-  setE2EEEnabled(userId, true);
+/** 状态查询只有解锁ctx可调用，locked不映射false。 */
+export function isEnabled(ctx: VaultContext): Promise<boolean> {
+  return isE2EEEnabled(ctx);
 }
-
-/**
- * 关闭 E2EE。
- * 保留本地密钥与会话——否则已收的加密历史将永久无法解密。
- */
-export function disableE2EE(userId: string): void {
-  setE2EEEnabled(userId, false);
+/** 开启先确保身份发布，再保存传输开关。 */
+export async function enableE2EE(ctx: VaultContext): Promise<void> {
+  await initE2EE(ctx);
+  await setE2EEEnabled(ctx, true);
 }
-
-/** 与某对端是否已建立加密会话（UI 锁图标依据） */
-export function hasSession(userId: string, peerId: string): boolean {
-  return loadSession(userId, peerId) !== null;
+/** 关闭只改开关，身份与本机历史保留。 */
+export function disableE2EE(ctx: VaultContext): Promise<void> {
+  return setE2EEEnabled(ctx, false);
 }
-
-/** 重置与某对端的会话（对方换设备导致无法解密时手动重建） */
-export function resetSession(userId: string, peerId: string): void {
-  deleteSession(userId, peerId);
-  pendingHeaders.delete(headerCacheKey(userId, peerId));
+/** 认证解析session后才作为已建会话显示。 */
+export async function hasSession(ctx: VaultContext, peerId: string): Promise<boolean> {
+  return (await loadSession(ctx, peerId)) !== null;
 }
-
-/**
- * 计算与对端的安全指纹（60 位数字，两端应一致）。
- *
- * @returns null 表示尚未取到对端身份公钥
- */
-export async function computeSafetyNumber(userId: string, peerId: string): Promise<string | null> {
-  const material = loadKeyMaterial(userId);
+/** 有待发密文拒绝重置，避免同一clientId在新棘轮重新加密。 */
+export async function resetSession(ctx: VaultContext, peerId: string): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    if (
+      (await listOutbox(ctx)).some(
+        (row) => (row.payload as ClientFrames["message.send"] | null)?.content.type === "e2ee",
+      )
+    )
+      throw new VaultError("conflict");
+    if (await loadSession(ctx, peerId))
+      await commitVaultBatch(lease, [await deleteSession(lease, peerId)]);
+  });
+}
+/** 不持久化远端秘密，只用已认证本机身份计算安全指纹。 */
+export async function computeSafetyNumber(
+  ctx: VaultContext,
+  peerId: string,
+): Promise<string | null> {
+  const material = await loadKeyMaterial(ctx);
   if (!material) return null;
   const remote = await fetchPreKeyBundle(peerId);
   if (!remote) return null;
@@ -316,11 +500,9 @@ export async function computeSafetyNumber(userId: string, peerId: string): Promi
     fromBase64(remote.identity_dh_public_key),
   );
 }
-
-/** 导出本机身份公钥（备份/展示用） */
-export function myIdentityPublicKey(userId: string): string | null {
-  const material = loadKeyMaterial(userId);
+/** 解锁后读取本机身份公钥。 */
+export async function myIdentityPublicKey(ctx: VaultContext): Promise<string | null> {
+  const material = await loadKeyMaterial(ctx);
   return material ? toBase64(material.identity.dhKeyPair.publicKey) : null;
 }
-
 export type { SessionState };

@@ -156,7 +156,7 @@ function IconBox({ icon: Icon }: { icon: LucideIcon }) {
  *
  * 零 CLS 是硬要求：容器**永远**占 40×40，内部先渲染 animate-pulse 骨架，
  * 媒体 onLoad / onLoadedData 之后才渲染真实内容，异步解码不会把行高撑一下。
- * 视频走 { cache: false }：视频本体不进本地媒体缓存（体积不可控）。
+ * 搜索缩略图仅走鉴权 REST，独立搜索窗口不读取聊天保险库或媒体缓存。
  * 签名/加载失败降级为图标 —— 缩略图是增强，失败不能拖垮整行。
  */
 function ThumbBox({ result, isVideo }: { result: MessageSearchResult; isVideo: boolean }) {
@@ -170,12 +170,12 @@ function ThumbBox({ result, isVideo }: { result: MessageSearchResult; isVideo: b
     setUrl(null);
     setLoaded(false);
     setFailed(false);
-    resolveObjectUrl(key, isVideo ? { cache: false } : undefined)
+    resolveObjectUrl(key, { cache: false })
       .then((u) => {
         if (alive) setUrl(u);
       })
       .catch(() => {
-        // 缩略图取 URL 失败：保留骨架，交给 onError/降级路径，不上报（避免刷屏）
+        if (alive) setFailed(true);
       });
     return () => {
       alive = false;

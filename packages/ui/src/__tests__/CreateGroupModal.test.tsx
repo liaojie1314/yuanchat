@@ -9,11 +9,15 @@
  *
  * jsdom 默认 locale 为 en-US，t() 文案断言使用英文值（与 SettingsScreen.test 风格一致）。
  */
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { useContactStore, useConversationStore } from "@yuanchat/shared";
 import type { Conversation } from "@yuanchat/shared";
 import { CreateGroupModal } from "../contacts/CreateGroupModal";
+import { closeUiVault, readyUiVault, seedUiConversations } from "./vaultFixture";
+import { deferred } from "../../../shared/src/vault/__tests__/fixtures";
+import type { VaultContext } from "@yuanchat/shared";
+let ctx: VaultContext;
 
 const NEW_CONV: Conversation = {
   id: "g-new",
@@ -37,7 +41,8 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
 });
 
 describe("CreateGroupModal", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    ctx = await readyUiVault("group-self", "group-session");
     createGroupMock.mockClear();
     useContactStore.setState({
       friends: [
@@ -49,6 +54,38 @@ describe("CreateGroupModal", () => {
       loadFriends: vi.fn(async () => {}),
     });
     useConversationStore.setState({ conversations: [], activeId: null });
+  });
+  afterEach(() => {
+    cleanup();
+    closeUiVault();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("会话受保护提交未完成时不能激活新群或关闭创建弹窗", async () => {
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    const actual = useConversationStore.getState().addConversation;
+    vi.spyOn(useConversationStore.getState(), "addConversation").mockImplementation(
+      async (conv) => {
+        entered.resolve();
+        await resume.promise;
+        await actual(conv);
+      },
+    );
+    const onClose = vi.fn();
+    render(<CreateGroupModal open onClose={onClose} />);
+    fireEvent.click(screen.getByText("Alice"));
+    fireEvent.click(screen.getByText("Bob"));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await entered.promise;
+    expect(useConversationStore.getState().activeId).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      resume.resolve();
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(useConversationStore.getState().activeId).toBe("g-new");
   });
 
   it("勾选 2 位好友并创建 → 调用 createGroup、REST 响应入库且激活新会话", async () => {
@@ -68,9 +105,9 @@ describe("CreateGroupModal", () => {
     await waitFor(() => {
       const convs = useConversationStore.getState().conversations;
       expect(convs.some((c) => c.id === "g-new" && c.unreadCount === 0)).toBe(true);
+      expect(useConversationStore.getState().activeId).toBe("g-new");
+      expect(onClose).toHaveBeenCalledTimes(1);
     });
-    expect(useConversationStore.getState().activeId).toBe("g-new");
-    expect(onClose).toHaveBeenCalled();
   });
 
   it("会话已在列表（帧先到竞态）→ 不重复插入、且清零未读", async () => {
@@ -79,6 +116,7 @@ describe("CreateGroupModal", () => {
       conversations: [{ ...NEW_CONV, unreadCount: 1 }],
       activeId: null,
     });
+    await seedUiConversations(ctx, useConversationStore.getState().conversations);
     render(<CreateGroupModal open onClose={() => {}} />);
 
     fireEvent.click(screen.getByText("Alice"));

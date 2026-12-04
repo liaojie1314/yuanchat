@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-present-search-window"
+description = "Enables the present_search_window command without any pre-configured scope."
+commands.allow = ["present_search_window"]
+
+[[permission]]
+identifier = "deny-present-search-window"
+description = "Denies the present_search_window command without any pre-configured scope."
+commands.deny = ["present_search_window"]

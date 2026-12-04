@@ -1,7 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { useContactStore } from "@yuanchat/shared";
 import { ContactDetail } from "../contacts/ContactDetail";
+import { UserProfileView } from "../contacts/UserProfileView";
 import type { Friend, PublicProfile } from "@yuanchat/shared";
+import { closeUiVault, readyUiVault } from "./vaultFixture";
 
 // fetchPublicProfile 返回固定资料，断言信息卡渲染签名 / 性别
 const PROFILE: PublicProfile = {
@@ -22,9 +25,13 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
   return {
     ...mod,
     isMockEnabled: () => false,
-    fetchPublicProfile: () => fetchPublicProfile(),
   };
 });
+
+vi.mock("@yuanchat/shared/api/users", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  fetchPublicProfile: () => fetchPublicProfile(),
+}));
 
 const FRIEND: Friend = {
   id: "f1",
@@ -36,9 +43,73 @@ const FRIEND: Friend = {
 
 // jsdom 默认 locale 为 en-US，所有 t() 文案断言使用英文
 describe("ContactDetail", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await readyUiVault("contact-detail-self", "contact-detail-session");
+    useContactStore.setState({ profiles: {} });
     fetchPublicProfile.mockClear();
     fetchPublicProfile.mockResolvedValue(PROFILE);
+  });
+  afterEach(() => {
+    cleanup();
+    closeUiVault();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("打开的资料页随推送更新昵称，不依赖父层换 friend 快照", async () => {
+    render(<ContactDetail friend={FRIEND} onMessage={() => {}} />);
+    await screen.findByText("热爱开源");
+    await act(() =>
+      useContactStore
+        .getState()
+        .applyProfile({ id: FRIEND.id, nickname: "新好友名字", avatarUrl: null }),
+    );
+    expect(screen.getByRole("heading", { name: "新好友名字" })).toBeInTheDocument();
+    expect(fetchPublicProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["contact", "user"])("%s 资料页的新 HTTP 能替换先前的推送资料", async (view) => {
+    await useContactStore
+      .getState()
+      .applyProfile({ id: FRIEND.id, nickname: "旧推送", avatarUrl: "/old.png" });
+    fetchPublicProfile.mockResolvedValueOnce({ ...PROFILE, nickname: "HTTP新昵称" });
+    render(
+      view === "contact" ? (
+        <ContactDetail friend={FRIEND} onMessage={() => {}} />
+      ) : (
+        <UserProfileView userId={FRIEND.id} onBack={() => {}} />
+      ),
+    );
+    await screen.findByText("热爱开源");
+    expect(screen.getByRole("heading", { name: "HTTP新昵称" })).toBeInTheDocument();
+    expect(useContactStore.getState().profiles[FRIEND.id]).toMatchObject({
+      nickname: "HTTP新昵称",
+      avatarUrl: null,
+    });
+    expect(fetchPublicProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["contact", "user"])("%s 资料页请求中的新推送不会被迟到 HTTP 覆盖", async (view) => {
+    let resolve!: (profile: PublicProfile) => void;
+    fetchPublicProfile.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    render(
+      view === "contact" ? (
+        <ContactDetail friend={FRIEND} onMessage={() => {}} />
+      ) : (
+        <UserProfileView userId={FRIEND.id} onBack={() => {}} />
+      ),
+    );
+    await act(() =>
+      useContactStore.getState().applyProfile({ id: FRIEND.id, nickname: "新推送", avatarUrl: "" }),
+    );
+    await act(async () => resolve(PROFILE));
+    expect(screen.getByRole("heading", { name: "新推送" })).toBeInTheDocument();
+    expect(useContactStore.getState().profiles[FRIEND.id].avatarUrl).toBe("");
+    expect(fetchPublicProfile).toHaveBeenCalledTimes(1);
   });
 
   it("renders nickname and yuan id immediately", async () => {

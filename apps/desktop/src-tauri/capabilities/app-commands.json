@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "app-commands",
+  "description": "保留既有应用命令在原有窗口中的权限。",
+  "windows": ["main", "register", "login", "forgot-password", "call", "search"],
+  "permissions": [
+    "allow-open-external",
+    "allow-open-local-file",
+    "allow-install-apk",
+    "allow-get-download-directory",
+    "allow-choose-download-directory",
+    "allow-reset-download-directory"
+  ]
+}

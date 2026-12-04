@@ -11,19 +11,19 @@
  * - 信息卡：签名 / 性别 / 元聊号行
  * - 危险区卡片：加入黑名单 / 删除好友（error 色、二次确认）
  *
- * 挂载 / friend.id 变化时拉取 `fetchPublicProfile` 补全签名、性别等资料；
+ * 挂载 / friend.id 变化时拉取公开资料，补全签名、性别并刷新头像投影；
  * mock 模式跳过请求，失败时显示小字提示但不阻塞已有信息。
  */
 import { useEffect, useState } from "react";
 import { ArrowLeft, Ban, Check, Copy, MessageSquare, Phone, UserRoundX, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
-  fetchPublicProfile,
   isMockEnabled,
   showToast,
   useBlocklistStore,
   useContactStore,
   usePresenceStore,
+  useBreakpoint,
 } from "@yuanchat/shared";
 import type { Friend, PublicProfile } from "@yuanchat/shared";
 import { getAvatarColor } from "@yuanchat/shared/utils";
@@ -50,6 +50,7 @@ const GENDER_KEY: Record<1 | 2, string> = {
 
 export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactDetailProps) {
   const { t } = useTranslation();
+  const isMobile = useBreakpoint() === "mobile";
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [failed, setFailed] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -57,6 +58,8 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
   const deleteFriend = useContactStore((s) => s.deleteFriend);
   const block = useBlocklistStore((s) => s.block);
   const online = usePresenceStore((s) => s.onlineIds.includes(friend.id));
+  const updated = useContactStore((s) => s.profiles[friend.id]);
+  const currentFriend = updated ? { ...friend, ...updated } : friend;
   // 通话按会话定址：好友尚无单聊会话（同意申请前的历史数据）时按钮置灰
   const convId = friend.conversationId ? friend.conversationId : "";
 
@@ -66,7 +69,9 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
     let alive = true;
     setProfile(null);
     setFailed(false);
-    void fetchPublicProfile(friend.id)
+    void useContactStore
+      .getState()
+      .loadProfile(friend.id)
       .then((p) => {
         if (alive) setProfile(p);
       })
@@ -80,7 +85,10 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
 
   const gender = profile?.gender;
   const genderKey = gender === 1 || gender === 2 ? GENDER_KEY[gender] : null;
-  const bannerColor = getAvatarColor(friend.nickname);
+  const bannerColor = getAvatarColor(currentFriend.nickname);
+  const bannerBackground = `linear-gradient(135deg, ${bannerColor}cc 0%, ${bannerColor}4d 100%)`;
+  const safeTop = "var(--safe-area-top, env(safe-area-inset-top, 0px))";
+  const bannerSize = isMobile ? `100% calc(8rem + ${safeTop})` : undefined;
 
   const handleDelete = async () => {
     setBusy(true);
@@ -109,122 +117,141 @@ export function ContactDetail({ friend, onMessage, onDeleted, onBack }: ContactD
   };
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto">
-      {/* 横幅区：昵称哈希色 135° 渐变，底部渐隐过渡到 surface */}
-      <div
-        className="relative h-32 shrink-0 md:h-36"
-        style={{
-          background: `linear-gradient(135deg, ${bannerColor}cc 0%, ${bannerColor}4d 100%)`,
-          maskImage: "linear-gradient(to bottom, black calc(100% - 20px), transparent)",
-          WebkitMaskImage: "linear-gradient(to bottom, black calc(100% - 20px), transparent)",
-        }}
-      >
-        {onBack && (
-          <button
-            className="absolute top-3 left-2 inline-flex h-10 w-10 items-center justify-center rounded-full text-white/90 transition-colors hover:bg-black/10"
-            onClick={onBack}
-            aria-label={t("chat.back")}
-          >
-            <ArrowLeft size={20} />
-          </button>
-        )}
-      </div>
-
-      {/* 头像出血：骑跨横幅下缘，surface 描边 + 在线状态点 */}
-      <div className="z-10 -mt-11 flex shrink-0 justify-center">
-        <span className="border-surface inline-flex rounded-full border-4">
-          <Avatar
-            name={friend.nickname}
-            src={friend.avatarUrl}
-            size="xl"
-            presence={online ? "online" : "offline"}
-          />
-        </span>
-      </div>
-
-      <div className="flex flex-1 flex-col items-center px-6 pt-3 pb-6">
-        <h2 className="text-headline-sm text-on-surface font-semibold">{friend.nickname}</h2>
-        <p className="text-label-md text-on-surface-variant mt-1">
-          {online ? (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              {t("common.online")}
-            </span>
-          ) : (
-            t("common.offline")
+    <div
+      className="mobile-safe-area-page relative flex flex-col overflow-hidden"
+      // 只延展背景，滚动内容仍从安全区下沿开始裁剪。
+      style={
+        isMobile
+          ? {
+              backgroundImage: bannerBackground,
+              backgroundSize: bannerSize,
+              backgroundRepeat: "no-repeat",
+              paddingTop: safeTop,
+            }
+          : undefined
+      }
+    >
+      <div className="bg-surface flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {/* 横幅区：昵称哈希色 135° 渐变，底部渐隐过渡到 surface */}
+        <div
+          className="relative h-32 shrink-0 md:h-36"
+          style={{
+            backgroundImage: bannerBackground,
+            backgroundSize: bannerSize,
+            backgroundPosition: isMobile ? `0 calc(0px - ${safeTop})` : undefined,
+            maskImage: "linear-gradient(to bottom, black calc(100% - 20px), transparent)",
+            WebkitMaskImage: "linear-gradient(to bottom, black calc(100% - 20px), transparent)",
+          }}
+        >
+          {onBack && (
+            <button
+              className="absolute top-3 left-2 inline-flex h-10 w-10 items-center justify-center rounded-full text-white/90 transition-colors hover:bg-black/10"
+              onClick={onBack}
+              aria-label={t("chat.back")}
+            >
+              <ArrowLeft size={20} />
+            </button>
           )}
-        </p>
-        {profile?.bio && (
-          <p className="text-body-md text-on-surface-variant mt-2 line-clamp-2 max-w-96 text-center">
-            {profile.bio}
-          </p>
-        )}
-        {failed && (
-          <p className="text-label-sm text-on-surface-variant mt-1">
-            {t("contacts.loadDetailFailed")}
-          </p>
-        )}
+        </div>
 
-        {/* 快速操作区：发消息 / 语音 / 视频 */}
-        <div className="mt-5 flex w-full max-w-96 gap-2">
-          {friend.conversationId && (
-            <QuickAction
-              icon={<MessageSquare size={22} />}
-              label={t("contacts.sendMessage")}
-              primary
-              onClick={() => onMessage(friend.conversationId!)}
+        {/* 头像出血：骑跨横幅下缘，surface 描边 + 在线状态点 */}
+        <div className="z-10 -mt-11 flex shrink-0 justify-center">
+          <span className="border-surface inline-flex rounded-full border-4">
+            <Avatar
+              name={currentFriend.nickname}
+              src={currentFriend.avatarUrl}
+              size="xl"
+              presence={online ? "online" : "offline"}
             />
+          </span>
+        </div>
+
+        <div className="flex flex-1 flex-col items-center px-6 pt-3 pb-6">
+          <h2 className="text-headline-sm text-on-surface font-semibold">
+            {currentFriend.nickname}
+          </h2>
+          <p className="text-label-md text-on-surface-variant mt-1">
+            {online ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                {t("common.online")}
+              </span>
+            ) : (
+              t("common.offline")
+            )}
+          </p>
+          {profile?.bio && (
+            <p className="text-body-md text-on-surface-variant mt-2 line-clamp-2 max-w-96 text-center">
+              {profile.bio}
+            </p>
           )}
-          <QuickAction
-            icon={<Phone size={22} />}
-            label={t("chat.voiceCall")}
-            onClick={() => void startCall(convId, "audio", [])}
-            disabled={!convId}
-          />
-          <QuickAction
-            icon={<Video size={22} />}
-            label={t("chat.videoCall")}
-            onClick={() => void startCall(convId, "video", [])}
-            disabled={!convId}
-          />
+          {failed && (
+            <p className="text-label-sm text-on-surface-variant mt-1">
+              {t("contacts.loadDetailFailed")}
+            </p>
+          )}
+
+          {/* 快速操作区：发消息 / 语音 / 视频 */}
+          <div className="mt-5 flex w-full max-w-96 gap-2">
+            {friend.conversationId && (
+              <QuickAction
+                icon={<MessageSquare size={22} />}
+                label={t("contacts.sendMessage")}
+                primary
+                onClick={() => onMessage(friend.conversationId!)}
+              />
+            )}
+            <QuickAction
+              icon={<Phone size={22} />}
+              label={t("chat.voiceCall")}
+              onClick={() => void startCall(convId, "audio", [])}
+              disabled={!convId}
+            />
+            <QuickAction
+              icon={<Video size={22} />}
+              label={t("chat.videoCall")}
+              onClick={() => void startCall(convId, "video", [])}
+              disabled={!convId}
+            />
+          </div>
+
+          {/* 信息卡：性别 / 元聊号（签名已在头部展示） */}
+          <div className="bg-surface-container mt-4 w-full max-w-96 rounded-lg">
+            {genderKey && <InfoRow label={t("profile.gender")} value={t(genderKey)} />}
+            <InfoRow label={t("contacts.yuanId")} value={String(friend.shortId)} copyable />
+          </div>
+
+          {/* 危险区卡片：拉黑 / 删除好友 */}
+          <div className="bg-surface-container mt-4 w-full max-w-96 overflow-hidden rounded-lg">
+            <button
+              className="text-error hover:bg-error/10 border-outline-variant text-body-md flex h-12 w-full items-center justify-center gap-2 border-b font-medium transition-colors disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void handleBlock()}
+            >
+              <Ban size={16} />
+              {t("contacts.blockUser")}
+            </button>
+            <button
+              className="text-error hover:bg-error/10 text-body-md flex h-12 w-full items-center justify-center gap-2 font-medium transition-colors disabled:opacity-50"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <UserRoundX size={16} />
+              {t("contacts.deleteFriend")}
+            </button>
+          </div>
         </div>
 
-        {/* 信息卡：性别 / 元聊号（签名已在头部展示） */}
-        <div className="bg-surface-container mt-4 w-full max-w-96 rounded-lg">
-          {genderKey && <InfoRow label={t("profile.gender")} value={t(genderKey)} />}
-          <InfoRow label={t("contacts.yuanId")} value={String(friend.shortId)} copyable />
-        </div>
-
-        {/* 危险区卡片：拉黑 / 删除好友 */}
-        <div className="bg-surface-container mt-4 w-full max-w-96 overflow-hidden rounded-lg">
-          <button
-            className="text-error hover:bg-error/10 border-outline-variant text-body-md flex h-12 w-full items-center justify-center gap-2 border-b font-medium transition-colors disabled:opacity-50"
-            disabled={busy}
-            onClick={() => void handleBlock()}
-          >
-            <Ban size={16} />
-            {t("contacts.blockUser")}
-          </button>
-          <button
-            className="text-error hover:bg-error/10 text-body-md flex h-12 w-full items-center justify-center gap-2 font-medium transition-colors disabled:opacity-50"
-            disabled={busy}
-            onClick={() => setConfirmDelete(true)}
-          >
-            <UserRoundX size={16} />
-            {t("contacts.deleteFriend")}
-          </button>
-        </div>
+        <ConfirmDialog
+          open={confirmDelete}
+          title={t("contacts.confirmDeleteTitle")}
+          message={t("contacts.confirmDeleteMessage", { name: friend.nickname })}
+          confirmLabel={t("contacts.deleteFriend")}
+          danger
+          onConfirm={() => void handleDelete()}
+          onCancel={() => setConfirmDelete(false)}
+        />
       </div>
-
-      <ConfirmDialog
-        open={confirmDelete}
-        title={t("contacts.confirmDeleteTitle")}
-        message={t("contacts.confirmDeleteMessage", { name: friend.nickname })}
-        confirmLabel={t("contacts.deleteFriend")}
-        danger
-        onConfirm={() => void handleDelete()}
-        onCancel={() => setConfirmDelete(false)}
-      />
     </div>
   );
 }

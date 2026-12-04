@@ -11,10 +11,10 @@
  * 签名字段只接收 release 流水线产出的 `.sig` 文本内容；**签名私钥不入库、
  * 不进管理端进程**，这个页面只做登记。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, captureException } from "@yuanchat/shared";
+import { useCallback, useRef, useState } from "react";
+import { ANDROID_RELEASE_ARCHES, ApiError, captureException } from "@yuanchat/shared";
 import { useTranslation } from "react-i18next";
-import { ConfirmDialog } from "@yuanchat/ui";
+import { ConfirmDialog, Select } from "@yuanchat/ui";
 import { cn } from "@yuanchat/shared/utils";
 import {
   listReleases,
@@ -26,7 +26,7 @@ import {
   type CreateReleaseBody,
 } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { DataTable, Pager } from "../components/Table";
 
 /** 状态徽标：published 用主色、rolled_back 用错误色、draft 中性。 */
 function StatusBadge({ status, label }: { status: string; label: string }) {
@@ -65,11 +65,20 @@ const EMPTY_FORM: CreateReleaseBody = {
   sha256: "",
   min_version: "",
   mandatory: false,
-  rollout: 100,
 };
 
-const PLATFORMS = ["linux", "windows", "darwin", "android"] as const;
+const PLATFORM_OPTIONS = ["linux", "windows", "darwin", "android"].map((value) => ({
+  value,
+  label: value,
+}));
 const ARCHES = ["x86_64", "aarch64", "universal", "i686", "armv7"] as const;
+
+/** 新建与行内编辑使用同一整数格式，避免空字符串被视为零。 */
+function parseRollout(raw: string): number | null {
+  if (!/^[0-9]{1,3}$/.test(raw)) return null;
+  const value = Number(raw);
+  return value <= 100 ? value : null;
+}
 
 /** 管理已登记的安装包；写操作收到成功响应才刷新，并显式展示失败。 */
 export function ReleasesPage() {
@@ -83,13 +92,12 @@ export function ReleasesPage() {
     (_q: string, p: number) => listReleases({ platform, status }, p),
     [platform, status],
   );
-  const { page, setPage, list, total, totalPages, loading, refresh } = usePagedQuery<AdminRelease>(
-    fetcher,
-    20,
-    `${platform}|${status}`,
-  );
+  const query = usePagedQuery<AdminRelease>(fetcher, 20, `${platform}|${status}`);
+  const { page, setPage, list, total, totalPages, loading, refresh, updateList } = query;
 
   const [form, setForm] = useState<CreateReleaseBody>(EMPTY_FORM);
+  const android = form.platform === "android";
+  const [rolloutRaw, setRolloutRaw] = useState("100");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState<{
@@ -98,27 +106,39 @@ export function ReleasesPage() {
   } | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [savedRefreshFailed, setSavedRefreshFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
-  const [rolloutDrafts, setRolloutDrafts] = useState<Record<string, string>>({});
-  useEffect(() => {
-    setRolloutDrafts({});
-  }, [list]);
+  const [rolloutDraft, setRolloutDraft] = useState<{ id: string; raw: string } | null>(null);
 
-  // 同步闩锁阻止同一轮事件中连点提交；失败不会刷新或覆盖服务端状态。
+  const cancelRollout = () => {
+    setRolloutDraft(null);
+    setActionError(null);
+  };
+  const changePage = (next: number) => {
+    cancelRollout();
+    setSavedRefreshFailed(false);
+    setPage(next);
+  };
+
+  // 同步闩锁阻止连点提交；只在写入得到确认后刷新。
   const runWrite = async (
     call: () => Promise<unknown>,
-    onSuccess: () => void,
+    onSuccess?: () => void,
     onError: (err: unknown) => void = () => setActionError(t("admin.releases.actionFailed")),
   ) => {
     if (writing.current) return;
     writing.current = true;
     setSaving(true);
     setActionError(null);
+    setSavedRefreshFailed(false);
     try {
       await call();
-      onSuccess();
+      onSuccess?.();
+      const outcome = await refresh();
+      if (outcome === "failed") setSavedRefreshFailed(true);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       captureException(err, { context: "adminRelease.write" });
       onError(err);
     } finally {
@@ -157,18 +177,21 @@ export function ReleasesPage() {
     if (!pending || writing.current) return;
     const { rel, action } = pending;
     setPending(null);
-    void runWrite(
-      () => (action === "publish" ? publishRelease(rel.id) : rollbackRelease(rel.id)),
-      refresh,
-    );
+    void runWrite(() => (action === "publish" ? publishRelease(rel.id) : rollbackRelease(rel.id)));
   };
 
   const submitForm = () => {
     setFormError(null);
+    const rollout = parseRollout(rolloutRaw);
+    if (rollout === null) {
+      setFormError(t("admin.releases.rolloutInvalid"));
+      return;
+    }
     void runWrite(
       () =>
         createRelease({
           ...form,
+          rollout,
           signature: form.signature || undefined,
           sha256: form.sha256 || undefined,
           min_version: form.min_version || undefined,
@@ -176,8 +199,8 @@ export function ReleasesPage() {
         }),
       () => {
         setForm(EMPTY_FORM);
+        setRolloutRaw("100");
         setFormOpen(false);
-        refresh();
       },
       (err) => {
         setFormError(
@@ -193,27 +216,23 @@ export function ReleasesPage() {
     );
   };
 
-  /** 行内灰度只接受0至100的非空整数；失败清掉草稿，恢复服务端原值。 */
+  /** 仅在服务器确认写入后更新快照，读请求失败时仍保留确认的值。 */
   const commitRollout = (rel: AdminRelease, raw: string) => {
-    const reset = () =>
-      setRolloutDrafts((drafts) => {
-        const next = { ...drafts };
-        delete next[rel.id];
-        return next;
-      });
-    const next = Number(raw);
-    if (!raw.trim() || !Number.isInteger(next) || next < 0 || next > 100) {
-      reset();
+    if (writing.current) return;
+    const rollout = parseRollout(raw);
+    if (rollout === null) {
       setActionError(t("admin.releases.rolloutInvalid"));
       return;
     }
-    if (next === rel.rollout || writing.current) return;
+    if (rollout === rel.rollout) {
+      cancelRollout();
+      return;
+    }
     void runWrite(
-      () => updateRelease(rel.id, { rollout: next }),
-      refresh,
+      () => updateRelease(rel.id, { rollout }),
       () => {
-        reset();
-        setActionError(t("admin.releases.actionFailed"));
+        updateList((rows) => rows.map((row) => (row.id === rel.id ? { ...row, rollout } : row)));
+        cancelRollout();
       },
     );
   };
@@ -223,37 +242,33 @@ export function ReleasesPage() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-title-lg font-semibold text-on-surface">{t("admin.releases.title")}</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label={t("admin.releases.platform")}
+          <Select
+            label={t("admin.releases.platform")}
+            disabled={saving}
             value={platform}
-            onChange={(e) => {
-              setPlatform(e.target.value);
-              setPage(1);
+            options={[{ value: "", label: t("admin.releases.allPlatforms") }, ...PLATFORM_OPTIONS]}
+            onChange={(value) => {
+              setPlatform(value);
+              changePage(1);
             }}
-            className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-          >
-            <option value="">{t("admin.releases.allPlatforms")}</option>
-            {PLATFORMS.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t("admin.releases.status")}
+          />
+          <Select
+            label={t("admin.releases.status")}
+            disabled={saving}
             value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
-              setPage(1);
+            options={[
+              { value: "", label: t("admin.releases.allStatuses") },
+              { value: "draft", label: t("admin.releases.statusDraft") },
+              { value: "published", label: t("admin.releases.statusPublished") },
+              { value: "rolled_back", label: t("admin.releases.statusRolledBack") },
+            ]}
+            onChange={(value) => {
+              setStatus(value);
+              changePage(1);
             }}
-            className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-          >
-            <option value="">{t("admin.releases.allStatuses")}</option>
-            <option value="draft">{t("admin.releases.statusDraft")}</option>
-            <option value="published">{t("admin.releases.statusPublished")}</option>
-            <option value="rolled_back">{t("admin.releases.statusRolledBack")}</option>
-          </select>
+          />
           <button
+            disabled={saving}
             onClick={() => setFormOpen((v) => !v)}
             className="h-9 rounded-lg bg-primary px-3 text-label-lg text-primary-on hover:opacity-90"
           >
@@ -271,45 +286,49 @@ export function ReleasesPage() {
           className="mb-4 rounded-lg border border-outline-variant bg-surface-container-low p-4"
         >
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.platform")}
-              <select
+              <Select
+                label={t("admin.releases.platform")}
                 value={form.platform}
-                onChange={(e) => setForm({ ...form, platform: e.target.value })}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                {PLATFORMS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+                options={PLATFORM_OPTIONS}
+                onChange={(platform) => {
+                  const arch =
+                    platform === "android"
+                      ? "aarch64"
+                      : ANDROID_RELEASE_ARCHES.includes(form.arch)
+                        ? EMPTY_FORM.arch
+                        : form.arch;
+                  setForm({ ...form, platform, arch, size: undefined });
+                }}
+              />
+            </div>
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.arch")}
-              <select
+              <Select
+                label={t("admin.releases.arch")}
                 value={form.arch}
-                onChange={(e) => setForm({ ...form, arch: e.target.value })}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                {ARCHES.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+                options={(android ? [...ARCHES, ...ANDROID_RELEASE_ARCHES] : ARCHES).map(
+                  (value) => ({
+                    value,
+                    label: value,
+                  }),
+                )}
+                onChange={(arch) => setForm({ ...form, arch })}
+              />
+            </div>
+            <div className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.channel")}
-              <select
-                value={form.channel ?? ""}
-                onChange={(e) => setForm({ ...form, channel: e.target.value })}
-                className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              >
-                <option value="stable">stable</option>
-                <option value="beta">beta</option>
-              </select>
-            </label>
+              <Select
+                label={t("admin.releases.channel")}
+                value={form.channel ?? "stable"}
+                options={[
+                  { value: "stable", label: "stable" },
+                  { value: "beta", label: "beta" },
+                ]}
+                onChange={(channel) => setForm({ ...form, channel })}
+              />
+            </div>
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.version")}
               <input
@@ -345,11 +364,29 @@ export function ReleasesPage() {
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.sha256")}
               <input
+                required={android}
+                pattern={android ? "[0-9a-fA-F]{64}" : undefined}
                 value={form.sha256 ?? ""}
                 onChange={(e) => setForm({ ...form, sha256: e.target.value })}
                 className="h-9 rounded-lg border border-outline-variant bg-surface px-2 font-mono text-body-sm text-on-surface"
               />
             </label>
+            {android && (
+              <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+                {t("admin.releases.apkBytes")}
+                <input
+                  type="number"
+                  min={1}
+                  max={Number.MAX_SAFE_INTEGER}
+                  required
+                  value={form.size ?? ""}
+                  onChange={(e) =>
+                    setForm({ ...form, size: e.target.value ? e.target.valueAsNumber : undefined })
+                  }
+                  className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
+                />
+              </label>
+            )}
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.minVersion")}
               <input
@@ -362,11 +399,9 @@ export function ReleasesPage() {
             <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
               {t("admin.releases.rollout")}
               <input
-                type="number"
-                min={0}
-                max={100}
-                value={form.rollout ?? 100}
-                onChange={(e) => setForm({ ...form, rollout: Number(e.target.value) })}
+                inputMode="numeric"
+                value={rolloutRaw}
+                onChange={(e) => setRolloutRaw(e.target.value)}
                 className="h-9 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
               />
             </label>
@@ -408,6 +443,7 @@ export function ReleasesPage() {
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
                 setFormOpen(false);
                 setFormError(null);
@@ -425,10 +461,11 @@ export function ReleasesPage() {
           {actionError}
         </p>
       )}
-      <DataTable headers={headers}>
-        {/* 翻页 / 筛选时旧行留在原位，只有首屏才上骨架 */}
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable
+        headers={headers}
+        query={query}
+        loadError={savedRefreshFailed ? t("admin.releases.savedRefreshFailed") : undefined}
+      >
         {list.map((rel) => (
           <tr
             key={rel.id}
@@ -455,20 +492,63 @@ export function ReleasesPage() {
                 )}
               />
             </td>
-            <td className="px-4 py-3">
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={rolloutDrafts[rel.id] ?? String(rel.rollout)}
-                disabled={saving}
-                onChange={(e) =>
-                  setRolloutDrafts((drafts) => ({ ...drafts, [rel.id]: e.target.value }))
-                }
-                aria-label={t("admin.releases.rollout")}
-                onBlur={(e) => commitRollout(rel, e.target.value)}
-                className="h-8 w-16 rounded-lg border border-outline-variant bg-surface px-2 text-body-md text-on-surface"
-              />
+            <td className="whitespace-nowrap px-4 py-3 text-body-md text-on-surface">
+              {rolloutDraft?.id === rel.id ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    autoFocus
+                    inputMode="numeric"
+                    value={rolloutDraft.raw}
+                    disabled={saving}
+                    onChange={(e) => setRolloutDraft({ id: rel.id, raw: e.target.value })}
+                    aria-label={t("admin.releases.rollout")}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitRollout(rel, rolloutDraft.raw);
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelRollout();
+                      }
+                    }}
+                    className="h-8 w-14 rounded-lg border border-outline-variant bg-surface px-2"
+                  />
+                  <span aria-hidden="true">%</span>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => commitRollout(rel, rolloutDraft.raw)}
+                    className="text-primary hover:underline"
+                  >
+                    {t("common.save")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={cancelRollout}
+                    className="hover:underline"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {rel.rollout}%
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setActionError(null);
+                      setRolloutDraft({ id: rel.id, raw: String(rel.rollout) });
+                    }}
+                    className="ml-2 text-primary hover:underline"
+                  >
+                    {t("common.edit")}
+                  </button>
+                </>
+              )}
             </td>
             {/* 强制更新用符号而非「是 / 否」文案：省四语两个 key，列窄也不换行 */}
             <td className="px-4 py-3 text-body-md text-on-surface-variant">
@@ -500,7 +580,13 @@ export function ReleasesPage() {
           </tr>
         ))}
       </DataTable>
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={changePage}
+        disabled={saving || (loading && total === null)}
+      />
 
       <ConfirmDialog
         open={pending !== null}

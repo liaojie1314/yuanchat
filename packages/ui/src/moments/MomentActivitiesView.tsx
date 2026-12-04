@@ -3,7 +3,7 @@
  *
  * @description
  * 每行：头像 + 昵称 + 「赞了你的动态」/ 评论预览 + 帖子缩略图（无图退文字摘要）+ 时间。
- * 挂载时拉列表并整批标记已读（红点消得跟手，失败不回滚，下次拉列表以服务端为准）。
+ * 打开时先读取列表，再整批标记已读。
  *
  * 点任一行回信息流：v1 不做定位到具体帖，信息流本就按时间倒序，互动都在近处。
  */
@@ -58,6 +58,7 @@ function ActivityRow({ activity, onOpen }: { activity: MomentActivity; onOpen: (
   );
 }
 
+/** 显示朋友圈互动消息并在读取后标记已读。 */
 export function MomentActivitiesView() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -73,17 +74,20 @@ export function MomentActivitiesView() {
   useEffect(() => {
     setState("loading");
     loadActivities()
-      .then(() => setState("done"))
+      .then(() => {
+        // 先落服务端快照，避免迟到的未读数重新点亮已经清除的红点。
+        void markRead();
+        setState("done");
+      })
       .catch((err: unknown) => {
         captureException(err, { context: "MomentActivitiesView.load" });
         setState("error");
       });
-    void markRead();
   }, [loadActivities, markRead, retryTick]);
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
+    <div className="mobile-safe-area-page flex flex-col">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
         <button
           type="button"
           onClick={() => navigate("/moments")}

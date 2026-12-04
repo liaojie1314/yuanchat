@@ -17,8 +17,8 @@ vi.hoisted(() => {
   // 因此不能引用文件里的常量，只能写字面量
   const cell: Record<string, string> = {
     "yuanchat-theme-v2": JSON.stringify({
-      state: { skinId: "yuan-light", mode: "light", fontScale: "normal", locale: "ko-KR" },
-      version: 0,
+      state: { skinId: "yuan-light", mode: "light", locale: "ko-KR" },
+      version: 1,
     }),
   };
   const fakeStorage = {

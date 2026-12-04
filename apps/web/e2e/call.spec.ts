@@ -17,7 +17,7 @@
  *   由 shared 包单测（callStore / peerMesh）+ 双端真机实测覆盖。
  */
 import { test, expect, type Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 // 假摄像头/麦克风：没有这组参数，headless Chromium 的 getUserMedia 恒失败
@@ -34,7 +34,7 @@ test.use({
 
 /** 打开指定会话（按会话列表里的名字点） */
 async function openConversation(page: Page, name: string | RegExp) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   await page.getByRole("button", { name }).first().click();
 }
 

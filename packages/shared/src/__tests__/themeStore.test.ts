@@ -47,7 +47,6 @@ beforeEach(() => {
   store.setState({
     skinId: "yuan-light",
     mode: "light",
-    fontScale: "normal",
   });
 });
 
@@ -56,7 +55,6 @@ describe("themeStore", () => {
     it("has default skin and light mode", () => {
       const state = useThemeStore.getState();
       expect(state.mode).toBe("light");
-      expect(state.fontScale).toBe("normal");
     });
   });
 
@@ -92,21 +90,6 @@ describe("themeStore", () => {
       const state = useThemeStore.getState();
       expect(state.mode).toBe("light");
       expect(darkClass).toBe(false);
-    });
-  });
-
-  describe("setFontScale", () => {
-    it("changes font scale", () => {
-      useThemeStore.getState().setFontScale("large");
-      expect(useThemeStore.getState().fontScale).toBe("large");
-    });
-
-    it("accepts all valid scales", () => {
-      const scales = ["small", "normal", "large", "xlarge"] as const;
-      for (const scale of scales) {
-        useThemeStore.getState().setFontScale(scale);
-        expect(useThemeStore.getState().fontScale).toBe(scale);
-      }
     });
   });
 
@@ -153,6 +136,7 @@ describe("themeStore", () => {
       expect(cssVars["--md-sys-color-primary-rgb"]).toMatch(/^\d+ \d+ \d+$/);
       expect(cssVars["--md-sys-color-background"]).toBeDefined();
       expect(cssVars["--md-sys-color-surface"]).toBeDefined();
+      expect(cssVars["--md-sys-color-scrim-rgb"]).toBe("0 0 0");
     });
 
     it("adds dark class in dark mode", () => {

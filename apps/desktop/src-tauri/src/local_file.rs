@@ -226,6 +226,37 @@ pub fn install_apk(app: tauri::AppHandle, path: String) -> Result<(), String> {
     )
 }
 
+/// 返回 Android 系统声明的有序 ABI 兼容列表。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn android_supported_abis(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    app.state::<tauri::plugin::PluginHandle<tauri::Wry>>()
+        .run_mobile_plugin_async("supportedAbis", ())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 把 Android 私有下载目录中的文件复制到用户通过系统选择的新文档。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn export_android_download(app: tauri::AppHandle, path: String) -> Result<bool, String> {
+    let directory = app
+        .path()
+        .download_dir()
+        .map_err(|e| e.to_string())?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let source = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if source.parent() != Some(directory.as_path()) || !source.is_file() {
+        return Err("source outside the app download directory".into());
+    }
+    // Picker 回调可等待用户操作，不能阻塞 runtime 线程。
+    app.state::<tauri::plugin::PluginHandle<tauri::Wry>>()
+        .run_mobile_plugin_async("exportDownload", serde_json::json!({ "path": source }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 安卓：经 PluginManager 把打开请求转给 Kotlin 侧的 LocalFilePlugin。
 ///
 /// 路径已在 [`ensure_app_owned`] 卡过目录，Kotlin 侧只做 FileProvider 换 URI

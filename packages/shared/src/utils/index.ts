@@ -4,7 +4,25 @@
  * @description 提供跨平台共享的纯函数工具，不依赖任何平台特定 API。
  */
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+import { typography } from "@yuanchat/design-system/tokens";
+
+/** 复用设计 token 的版式角色；缩写与设计系统已声明的 Tailwind 字号类一致。 */
+const typographySizes = Object.keys(typography).flatMap((role) =>
+  ["lg", "md", "sm"].map((size) => `${role}-${size}`),
+);
+
+/**
+ * 将 M3 字号登记到已有 font-size 冲突组，避免被当作 text 颜色类删掉。
+ * label-xs 是设计系统为消息次要信息追加的字号，和其余字号共享覆盖规则。
+ */
+const mergeClasses = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      "font-size": [{ text: [...typographySizes, "label-xs"] }],
+    },
+  },
+});
 
 /**
  * 合并 Tailwind CSS 类名，自动处理样式冲突
@@ -15,7 +33,7 @@ import { twMerge } from "tailwind-merge";
  *
  * 工作原理：
  * 1. `clsx` 接收任意数量的类名参数（字符串/对象/数组），过滤掉 falsy 值后合并
- * 2. `twMerge` 检查合并后的类名列表，当两个类名冲突时保留后出现的（如 `px-4 px-6` → `px-6`）
+ * 2. 配置过 M3 字号的合并器检查类名列表，当两个类名冲突时保留后出现的（如 `px-4 px-6` → `px-6`）
  *
  * @param inputs - 任意数量的类名参数，支持字符串、对象、数组
  * @returns 合并后的字符串，无冲突的 Tailwind 类名
@@ -27,7 +45,7 @@ import { twMerge } from "tailwind-merge";
  * cn(className, "additional-class");                 // 合并外部传入的 className
  */
 export function cn(...inputs: ClassValue[]): string {
-  return twMerge(clsx(inputs));
+  return mergeClasses(clsx(inputs));
 }
 
 /**

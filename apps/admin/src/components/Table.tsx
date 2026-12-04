@@ -4,6 +4,7 @@
 import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ReactNode } from "react";
+import type { usePagedQuery } from "../hooks/usePagedQuery";
 
 /**
  * 列表页检索框（受控）。
@@ -38,12 +39,60 @@ export function SearchBox({
  * 数据表外壳：表头固定由 headers 渲染，行内容由调用方以 `<tr>` 传入。
  *
  * @param headers - 列标题（已翻译），列数以它为准
- * @param children - tbody 内容：骨架行 / 空行 / 数据行
+ * @param query - 分页状态及重试入口。
+ * @param children - 查询返回的数据行。
+ * @param skeletonRows - 加载占位的行数，与分页大小一致。
+ * @param skeletonLines - 每行的占位条数。
+ * @param minContentHeight - 媒体列的固定占位高度。
+ * @param loadError - 写入已确认但随后读取失败时显示的提示。
  */
-export function DataTable({ headers, children }: { headers: string[]; children: ReactNode }) {
+export function DataTable({
+  headers,
+  query,
+  children,
+  skeletonRows,
+  skeletonLines,
+  minContentHeight,
+  loadError,
+}: {
+  headers: string[];
+  query?: Pick<
+    ReturnType<typeof usePagedQuery<unknown>>,
+    "list" | "hasResult" | "loading" | "error" | "refresh"
+  >;
+  children: ReactNode;
+  skeletonRows?: number;
+  skeletonLines?: number;
+  minContentHeight?: number;
+  loadError?: string;
+}) {
+  const { t } = useTranslation();
+  const error = query?.error;
+  const retry = error && (
+    <>
+      <span role="alert" className="text-error">
+        {error === "forbidden"
+          ? t("admin.common.forbidden")
+          : (loadError ?? t("admin.common.loadFailed"))}
+      </span>
+      <button
+        type="button"
+        onClick={() => void query?.refresh()}
+        className="ml-3 text-primary hover:underline"
+      >
+        {t("common.retry")}
+      </button>
+    </>
+  );
   return (
     <div className="overflow-x-auto rounded-lg border border-outline-variant">
-      <table className="w-full text-left">
+      {query && (
+        <div className="flex min-h-8 flex-wrap items-center px-4 text-body-sm">
+          {query.hasResult && retry}
+          {query.loading && <span role="status">{t("common.loading")}</span>}
+        </div>
+      )}
+      <table aria-busy={query?.loading || undefined} className="w-full text-left">
         <thead>
           <tr className="border-b border-outline-variant bg-surface-container-low">
             {headers.map((h) => (
@@ -53,7 +102,27 @@ export function DataTable({ headers, children }: { headers: string[]; children: 
             ))}
           </tr>
         </thead>
-        <tbody>{children}</tbody>
+        <tbody>
+          {query?.loading && !query.hasResult && (
+            <SkeletonRows
+              cols={headers.length}
+              rows={skeletonRows}
+              lines={skeletonLines}
+              minContentHeight={minContentHeight}
+            />
+          )}
+          {query?.hasResult && !error && query.list.length === 0 && (
+            <EmptyRow colSpan={headers.length} />
+          )}
+          {children}
+          {error && !query?.hasResult && (
+            <tr>
+              <td colSpan={headers.length} className="px-4 py-5 text-center text-body-md">
+                {retry}
+              </td>
+            </tr>
+          )}
+        </tbody>
       </table>
     </div>
   );
@@ -64,39 +133,43 @@ export function DataTable({ headers, children }: { headers: string[]; children: 
  *
  * @param page - 当前页码（从 1 起）
  * @param totalPages - 总页数（至少 1）
- * @param total - 记录总数
+ * @param total - 记录总数，首次读取结果前为 null
  * @param onPage - 翻页回调
+ * @param disabled - 首次读取或写入期间暂停翻页
  */
 export function Pager({
   page,
   totalPages,
   total,
   onPage,
+  disabled = false,
 }: {
   page: number;
   totalPages: number;
-  total: number;
+  total: number | null;
   onPage: (p: number) => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  if (total === null && page === 1) return null;
   return (
     <div className="flex items-center justify-between pt-4">
       <span className="text-label-md text-on-surface-variant">
-        {t("admin.common.total", { count: total })}
+        {total === null ? null : t("admin.common.total", { count: total })}
       </span>
       <div className="flex items-center gap-2">
         <button
-          disabled={page <= 1}
+          disabled={disabled || page <= 1}
           onClick={() => onPage(page - 1)}
           className="rounded-lg border border-outline-variant px-3 py-1.5 text-label-lg text-on-surface hover:bg-surface-container disabled:opacity-40"
         >
           {t("admin.common.prev")}
         </button>
         <span className="text-label-md text-on-surface-variant">
-          {page} / {totalPages}
+          {total === null ? page : `${page} / ${totalPages}`}
         </span>
         <button
-          disabled={page >= totalPages}
+          disabled={disabled || page >= totalPages}
           onClick={() => onPage(page + 1)}
           className="rounded-lg border border-outline-variant px-3 py-1.5 text-label-lg text-on-surface hover:bg-surface-container disabled:opacity-40"
         >
@@ -111,7 +184,7 @@ export function Pager({
  * 表格加载骨架行 — 所有列表页首屏加载期的占位。
  *
  * 占位条与真实单元格共用 `px-4 py-3` 与 `text-body-md`，条高由一个 `&nbsp;`
- * 的行盒自然撑出：不写死 px，字号 / 行高（含 `--font-scale`）怎么变，
+ * 的行盒自然撑出：不写死 px，字体 / 行高怎么变，
  * 骨架行高都恒等于真实单行行高。真实内容是两行的页面（如用户页的
  * 昵称 + 元聊号）传 `lines={2}` 对齐。
  *
@@ -123,15 +196,18 @@ export function Pager({
  * @param cols - 列数，直接传 headers.length
  * @param rows - 占位行数，默认 20（与列表页 size 对齐）
  * @param lines - 单行内的文本行数，默认 1
+ * @param minContentHeight - 占位条的最小高度
  */
 export function SkeletonRows({
   cols,
   rows = 20,
   lines = 1,
+  minContentHeight,
 }: {
   cols: number;
   rows?: number;
   lines?: number;
+  minContentHeight?: number;
 }) {
   return (
     <>
@@ -140,7 +216,11 @@ export function SkeletonRows({
           {Array.from({ length: cols }, (_, c) => (
             <td key={c} className="px-4 py-3 text-body-md">
               {Array.from({ length: lines }, (_, l) => (
-                <div key={l} className="w-3/4 animate-pulse rounded bg-surface-container-high">
+                <div
+                  key={l}
+                  style={{ minHeight: minContentHeight }}
+                  className="w-3/4 animate-pulse rounded bg-surface-container-high"
+                >
                   &nbsp;
                 </div>
               ))}

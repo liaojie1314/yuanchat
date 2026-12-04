@@ -32,6 +32,7 @@
 export { Button } from "./primitives/Button";
 export type { ButtonVariant } from "./primitives/Button";
 export { Input } from "./primitives/Input";
+export { Select } from "./primitives/Select";
 export { Avatar } from "./primitives/Avatar";
 export { BrandMark } from "./primitives/BrandMark";
 export { GroupAvatar } from "./primitives/GroupAvatar";
@@ -118,6 +119,7 @@ export {
   ServerSwitchLink,
 } from "./settings/ServerEndpointEditor";
 export { AndroidUpdateCard } from "./settings/AndroidUpdateCard";
+export { ReleaseNotes } from "./settings/ReleaseNotes";
 export { APP_VERSION } from "./settings/settingsUtils";
 
 // 布局组件
@@ -149,6 +151,8 @@ export { detectPlatform, type DetectedPlatform } from "./download/detectPlatform
 export { E2EEIndicator } from "./e2ee/E2EEIndicator";
 export { SafetyNumberDialog } from "./e2ee/SafetyNumberDialog";
 export { E2EESection } from "./e2ee/E2EESection";
+export { VaultGate } from "./vault/VaultGate";
+export { LocalVaultSection } from "./vault/LocalVaultSection";
 
 // 认证组件
 export { ForgotPasswordScreen } from "./auth/ForgotPasswordScreen";

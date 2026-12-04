@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -102,10 +103,19 @@ type UserService struct {
 	rdb    *redis.Client
 	logger *zap.Logger
 
-	// UGC 审核：昵称 / bio 命中敏感词时照常写入，但记入 flagged_ugc 审核队列。
+	// UGC 审核：昵称、签名、个人状态文本命中敏感词时照常写入，并记入 flagged_ugc 审核队列。
 	// 两者均可为 nil（未接线或未配置词库时跳过审核）。
 	moderation *ModerationService
 	ugcRepo    *repository.FlaggedUGCRepository
+	// 公开资料落库后才通知关联在线设备；由装配层复用现有 Hub。
+	profileNotifier func([]uuid.UUID, *model.User)
+	// 当前单个服务实例内将昵称/头像写入与投递串行；不承担跨实例通知排序。
+	profilePublishMu sync.Mutex
+}
+
+// SetProfileNotifier 注入公开资料变更通知（启动时装配，不传递凭据）。
+func (s *UserService) SetProfileNotifier(fn func([]uuid.UUID, *model.User)) {
+	s.profileNotifier = fn
 }
 
 // SetUGCModeration 注入 UGC 敏感词审核依赖（router 接线用）。
@@ -352,23 +362,30 @@ func (s *UserService) UpdateProfile(
 		return nil, ErrUserNotFound
 	}
 
+	fields := make([]string, 0, 7)
 	if patch.Nickname != nil {
 		user.Nickname = *patch.Nickname
+		fields = append(fields, "nickname")
 	}
 	if patch.AvatarURL != nil {
 		user.AvatarURL = patch.AvatarURL
+		fields = append(fields, "avatar_url")
 	}
 	if patch.Bio != nil {
 		user.Bio = patch.Bio
+		fields = append(fields, "bio")
 	}
 	if patch.Gender != nil {
 		user.Gender = *patch.Gender
+		fields = append(fields, "gender")
 	}
 	if patch.StatusEmoji != nil {
 		user.StatusEmoji = *patch.StatusEmoji
+		fields = append(fields, "status_emoji")
 	}
 	if patch.StatusText != nil {
 		user.StatusText = *patch.StatusText
+		fields = append(fields, "status_text")
 	}
 	// 只要本次提交涉及状态，就重算过期时刻
 	if patch.StatusEmoji != nil || patch.StatusText != nil {
@@ -378,10 +395,28 @@ func (s *UserService) UpdateProfile(
 		} else {
 			user.StatusExpiresAt = nil
 		}
+		fields = append(fields, "status_expires_at")
 	}
 
-	if err := s.repo.Update(ctx, user); err != nil {
+	if len(fields) == 0 {
+		return user, nil
+	}
+	if patch.Nickname != nil || patch.AvatarURL != nil {
+		// 读取和字段准备仍可并发，避免投递前被延迟的旧请求最后发布旧资料。
+		s.profilePublishMu.Lock()
+		defer s.profilePublishMu.Unlock()
+	}
+	if err := s.repo.Update(ctx, user, fields); err != nil {
 		return nil, fmt.Errorf("update user: %w", err)
+	}
+	if s.profileNotifier != nil && (patch.Nickname != nil || patch.AvatarURL != nil) {
+		ids, err := s.repo.ProfileAudience(ctx, userID)
+		if err != nil {
+			// 资料已经落库，关联查询失败不伪报保存失败；本人各端仍可收到更新。
+			s.logger.Warn("load profile audience failed", zap.Error(err))
+			ids = []uuid.UUID{userID}
+		}
+		s.profileNotifier(ids, user)
 	}
 
 	// 敏感词审核（打标不阻塞）：只对本次实际提交的字段打标，命中照常写库
@@ -394,6 +429,11 @@ func (s *UserService) UpdateProfile(
 		if patch.Bio != nil {
 			if hit := s.moderation.Check(*patch.Bio); hit != "" {
 				s.flagUGC(ctx, model.UGCTypeBio, *patch.Bio, hit, userID)
+			}
+		}
+		if patch.StatusText != nil && *patch.StatusText != "" {
+			if hit := s.moderation.Check(*patch.StatusText); hit != "" {
+				s.flagUGC(ctx, model.UGCTypeStatus, *patch.StatusText, hit, userID)
 			}
 		}
 	}

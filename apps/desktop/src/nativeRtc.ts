@@ -44,6 +44,42 @@ let callMedia: "audio" | "video" = "audio";
 let videoBase = "";
 /** 本端自视画面在服务端的固定流名，与 Rust 侧的 SELF_STREAM 对应 */
 const SELF_STREAM = "self";
+const CAMERA_KEY = "yuanchat-linux-camera";
+
+/** Linux 助手确认可以采集原始视频的设备。 */
+export interface NativeCameraDevice {
+  id: string;
+  name: string;
+}
+
+/** 读取本机的摄像头偏好。设备节点仍由原生层独立校验。 */
+export function readNativeCameraPreference(): string | undefined {
+  try {
+    const id = localStorage.getItem(CAMERA_KEY);
+    return id &&
+      /^\/dev\/video[0-9]{1,10}$/.test(id) &&
+      Number(id.slice("/dev/video".length)) <= 0xffffffff
+      ? id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 通过 GStreamer 枚举设备，避免 WebView 占用原生摄像头。 */
+export function listNativeCameras(): Promise<NativeCameraDevice[]> {
+  return invoke("native_rtc_camera_devices");
+}
+
+/** 切换成功后记作本机下次通话的偏好。 */
+export async function selectNativeCamera(deviceId: string): Promise<void> {
+  await invoke("native_rtc_select_camera", { deviceId });
+  try {
+    localStorage.setItem(CAMERA_KEY, deviceId);
+  } catch (error) {
+    console.warn("[nativeRtc] camera preference", error);
+  }
+}
 
 /**
  * GStreamer 的连接状态名 → WebRTC 的 `RTCPeerConnectionState`。
@@ -109,6 +145,7 @@ class NativeRTCPeerConnection {
       invoke("native_rtc_create", {
         peerId: this.peerId,
         media: callMedia,
+        cameraDevice: callMedia === "video" ? readNativeCameraPreference() : undefined,
         iceServers: iceServers.map((s) => ({
           // urls 可能是字符串或数组，Rust 侧统一收数组
           urls: typeof s.urls === "string" ? [s.urls] : s.urls,

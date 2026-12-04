@@ -6,8 +6,7 @@
  * 的 `outbox/` 子目录（清理策略不同：下载不清，outbox 发完即清）。
  * 安卓上 `BaseDirectory.Download` 解析到应用私有的 external files 目录，
  * **无需任何权限**（Task 1 研究文档第 1 节）；代价是文件管理器里看不见，
- * 所以 `save()` 必须把绝对路径如实返回 —— 「打开」按钮是安卓用户触达文件的
- * 唯一途径，返回文件名等于打不开。
+ * 因此 `save()` 返回绝对路径，供已下载入口定位、打开和另存副本。
  *
  * 绝对路径的来源：plugin-fs 的 `writeFile` 只认相对 baseDir 的路径、不回地址，
  * 所以这里用 `@tauri-apps/api/path` 的 `downloadDir()` / `appLocalDataDir()`
@@ -96,7 +95,9 @@ function pathOf(dir: SinkDir, fileName: string): string {
  * 三端共用同一份 downloadStore。
  */
 export function installFileSink(): void {
-  const mobile = ["android", "ios"].includes(platform());
+  const os = platform();
+  const android = os === "android";
+  const mobile = android || os === "ios";
   const downloadDirectory = mobile
     ? undefined
     : {
@@ -105,14 +106,19 @@ export function installFileSink(): void {
         reset: () => invoke<DownloadDirectory>("reset_download_directory"),
       };
   setFileSink({
-    downloadDirectory,
+    downloadDirectory: android
+      ? { get: async () => ({ path: await downloadDir(), custom: false }) }
+      : downloadDirectory,
+    exportDownload: android
+      ? (path) => invoke<boolean>("export_android_download", { path })
+      : undefined,
     async isCurrentDirectory(path) {
       const directory = downloadDirectory
         ? (await downloadDirectory.get()).path
         : await downloadDir();
       return (await normalize(await dirname(path))) === (await normalize(directory));
     },
-    revealTarget: mobile ? "file" : "folder",
+    revealTarget: android ? "location" : mobile ? "file" : "folder",
     async exists(path) {
       // 重启后先恢复原生层保存的目录授权，旧下载即使不在当前目录也能检查。
       await downloadDirectory?.get();

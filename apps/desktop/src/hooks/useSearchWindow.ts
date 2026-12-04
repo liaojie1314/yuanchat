@@ -19,7 +19,14 @@ import {
 } from "@yuanchat/shared";
 import { setSearchWindowLauncher } from "@yuanchat/ui";
 import type { PaletteNavigateMeta } from "@yuanchat/ui";
+import type { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { windowSizing } from "../window/windowSizing";
+import {
+  closeVaultWindow,
+  issueVaultWindowTicket,
+  isVaultWindowTicketCurrent,
+  openVaultWindow,
+} from "../vault/windowAccess";
 
 /** 搜索窗口的固定 label：同时用于去重与 capabilities 授权（default.json windows） */
 export const SEARCH_WINDOW_LABEL = "search";
@@ -42,6 +49,8 @@ export interface SearchScopePayload {
   conversationId: string | null;
   /** 主窗口当前皮肤；搜索子窗用既有 setSkin 校验并应用明暗配色。 */
   skinId?: string;
+  /** 主窗ready运行时的随机票据，不能使用认证token代替。 */
+  windowNonce?: string;
 }
 
 /** `search:navigate` 的载荷：搜索窗口选中结果后交给主窗口执行 */
@@ -50,6 +59,8 @@ export interface SearchNavigatePayload extends PaletteNavigateMeta {
   userId: string;
   /** 主窗口要跳的路由 */
   path: string;
+  /** 主窗验证本次承载，锁定与重新登录后的旧导航会被拒绝。 */
+  windowNonce?: string;
 }
 
 /** 在主窗口执行搜索结果，状态动作不导航；会话先置活跃再定位与跳转。 */
@@ -59,6 +70,7 @@ export function applySearchNavigation(
 ): void {
   const auth = useAuthStore.getState();
   if (!auth.isAuthenticated || !auth.user?.id || payload?.userId !== auth.user.id) return;
+  if (!isVaultWindowTicketCurrent("search", payload.windowNonce)) return;
   const { path, action, conversationId, seek } = payload;
   if (action === "toggle-theme") {
     useThemeStore.getState().toggleMode();
@@ -112,38 +124,74 @@ export function searchWindowConfig(
   };
 }
 
+/** 已隐藏或最小化时，窗口管理器可以忽略单独的聚焦请求。 */
+async function presentSearchWindow(win: WebviewWindow, nonce: string, family: string) {
+  const current = () => isVaultWindowTicketCurrent("search", nonce);
+  if (family === "linux") {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!current()) return;
+      await invoke("present_search_window");
+      return;
+    } catch (error) {
+      console.warn("[search] 原生窗口激活失败", error);
+    }
+  }
+  for (const method of ["show", "unminimize", "setFocus"] as const) {
+    if (!current()) return;
+    try {
+      await win[method]();
+    } catch (error) {
+      console.warn(`[search] 恢复搜索窗口失败：${method}`, error);
+    }
+  }
+}
+
 /**
  * 开（或聚焦）搜索窗口。
  *
  * @remarks url 用相对路径：Tauri 会按 dev 的 `devUrl` / 生产的 `frontendDist`
  *   各自解析，两边都无需判断环境。
  */
-async function openSearchWindow(conversationId?: string): Promise<void> {
+async function openSearchWindow(conversationId: string | undefined, nonce: string): Promise<void> {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  if (!isVaultWindowTicketCurrent("search", nonce)) return;
   const existing = await WebviewWindow.getByLabel(SEARCH_WINDOW_LABEL);
-  if (existing) {
-    const { emitTo } = await import("@tauri-apps/api/event");
-    await emitTo(SEARCH_WINDOW_LABEL, SEARCH_SCOPE_EVENT, {
-      conversationId: conversationId ?? null,
-    });
-    await existing.setFocus();
-    return;
-  }
+  if (!isVaultWindowTicketCurrent("search", nonce)) return;
   const { platform } = await import("@tauri-apps/plugin-os");
   const family = platform();
+  if (existing) {
+    const { emitTo } = await import("@tauri-apps/api/event");
+    if (!isVaultWindowTicketCurrent("search", nonce)) return;
+    await emitTo(SEARCH_WINDOW_LABEL, SEARCH_SCOPE_EVENT, {
+      conversationId: conversationId ?? null,
+      windowNonce: nonce,
+    });
+    await presentSearchWindow(existing, nonce, family);
+    return;
+  }
   const monitor =
     family === "windows"
       ? await (await import("@tauri-apps/api/window")).currentMonitor().catch(() => null)
       : null;
-  const win = new WebviewWindow(
-    SEARCH_WINDOW_LABEL,
-    searchWindowConfig(conversationId, family, monitor),
-  );
+  if (!isVaultWindowTicketCurrent("search", nonce)) return;
+  const config = searchWindowConfig(conversationId, family, monitor);
+  const win = new WebviewWindow(SEARCH_WINDOW_LABEL, {
+    ...config,
+    url: config.url + (conversationId ? "&" : "?") + "vault_ticket=" + nonce,
+  });
   // 等创建确认再允许下一次开窗，快速连按也不会争用同一 label；错误交回入口日志。
   await new Promise<void>((resolve, reject) => {
     void win.once("tauri://created", () => resolve());
     void win.once("tauri://error", (event) => reject(event.payload));
   });
+  if (!isVaultWindowTicketCurrent("search", nonce)) {
+    void closeVaultWindow("search", nonce).catch((error) =>
+      console.error("[search] 迟到窗口关闭失败:", error),
+    );
+    return;
+  }
+  await presentSearchWindow(win, nonce, family);
 }
 
 /**
@@ -157,6 +205,7 @@ export function useSearchWindow(enabled: boolean): void {
     if (!enabled) return;
 
     let latestScope: string | undefined;
+    let latestNonce: string | undefined;
     let sessionRevision = 0;
     let cancelled = false;
     let dispose: (() => void) | undefined;
@@ -168,6 +217,7 @@ export function useSearchWindow(enabled: boolean): void {
           void emitTo(SEARCH_WINDOW_LABEL, SEARCH_SCOPE_EVENT, {
             conversationId: latestScope ?? null,
             skinId: useThemeStore.getState().skinId,
+            windowNonce: latestNonce,
           }).catch((err) => console.error("[search] 搜索窗口状态同步失败:", err));
         };
         const unlisten = await listen(SEARCH_READY_EVENT, syncScope, { target: "main" });
@@ -190,26 +240,33 @@ export function useSearchWindow(enabled: boolean): void {
     const unsubscribeAuth = useAuthStore.subscribe((state, previous) => {
       const userId = state.isAuthenticated ? state.user?.id : undefined;
       const previousId = previous.isAuthenticated ? previous.user?.id : undefined;
-      if (userId === previousId) return;
+      if (
+        userId === previousId &&
+        (state.sessionId ?? state.accessToken) === (previous.sessionId ?? previous.accessToken)
+      )
+        return;
       sessionRevision += 1;
+      const oldNonce = latestNonce;
       latestScope = undefined;
-      pending = pending
-        .then(async () => {
-          const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-          const existing = await WebviewWindow.getByLabel(SEARCH_WINDOW_LABEL);
-          await existing?.close();
-        })
-        .catch((err) => console.error("[search] 清理旧账号搜索窗口失败:", err));
+      latestNonce = undefined;
+      if (oldNonce)
+        void closeVaultWindow("search", oldNonce).catch((err) =>
+          console.error("[search] 清理旧账号搜索窗口失败:", err),
+        );
     });
     setSearchWindowLauncher((conversationId) => {
       const auth = useAuthStore.getState();
       if (!auth.isAuthenticated || !auth.user?.id) return true;
+      const nonce = issueVaultWindowTicket("search");
+      if (!nonce) return true;
+      latestNonce = nonce;
       const revision = sessionRevision;
       latestScope = conversationId;
       // 同一窗口串行开/聚焦；队列执行时读取最新范围，不重放已过期的入口。
       pending = pending
         .then(() => {
-          if (!cancelled && revision === sessionRevision) return openSearchWindow(latestScope);
+          if (!cancelled && revision === sessionRevision)
+            return openVaultWindow("search", nonce, () => openSearchWindow(latestScope, nonce));
         })
         .catch((e) => {
           // 开窗失败与「没开窗」外观完全一致 —— 快捷键按了没反应，没有任何线索。
@@ -223,6 +280,10 @@ export function useSearchWindow(enabled: boolean): void {
 
     return () => {
       cancelled = true;
+      if (latestNonce)
+        void closeVaultWindow("search", latestNonce).catch((error) =>
+          console.error("[search] 搜索窗口卸载关闭失败:", error),
+        );
       unsubscribeAuth();
       dispose?.();
       setSearchWindowLauncher(null);

@@ -143,15 +143,16 @@ func TestConsumeRegisterCodeStaysValidUntilCleared(t *testing.T) {
 	}
 	code := f.sender.code
 
-	if err := f.svc.ConsumeRegisterCode(ctx, email, code); err != nil {
+	owner, err := f.svc.ConsumeRegisterCode(ctx, email, code)
+	if err != nil {
 		t.Fatalf("首次校验应通过: %v", err)
 	}
-	if err := f.svc.ConsumeRegisterCode(ctx, email, code); err != nil {
+	if _, err := f.svc.ConsumeRegisterCode(ctx, email, code); err != nil {
 		t.Fatalf("注册失败后重试应仍可用: %v", err)
 	}
 
-	f.svc.ClearRegisterCode(ctx, email)
-	if err := f.svc.ConsumeRegisterCode(ctx, email, code); !errors.Is(err, ErrCodeInvalid) {
+	f.svc.ClearRegisterCode(ctx, email, owner)
+	if _, err := f.svc.ConsumeRegisterCode(ctx, email, code); !errors.Is(err, ErrCodeInvalid) {
 		t.Fatalf("建号成功后码必须失效，err = %v", err)
 	}
 }
@@ -169,11 +170,11 @@ func TestConsumeRegisterCodeLocksAfterMaxFails(t *testing.T) {
 	code := f.sender.code
 
 	for i := 0; i < otpMaxFails; i++ {
-		if err := f.svc.ConsumeRegisterCode(ctx, email, "000000"); !errors.Is(err, ErrCodeInvalid) {
+		if _, err := f.svc.ConsumeRegisterCode(ctx, email, wrongOTP(code)); !errors.Is(err, ErrCodeInvalid) {
 			t.Fatalf("第 %d 次错码 err = %v，期望 ErrCodeInvalid", i+1, err)
 		}
 	}
-	if err := f.svc.ConsumeRegisterCode(ctx, email, code); !errors.Is(err, ErrTooManyTries) {
+	if _, err := f.svc.ConsumeRegisterCode(ctx, email, code); !errors.Is(err, ErrTooManyTries) {
 		t.Fatalf("锁定后即使输对也不能放行，err = %v", err)
 	}
 }

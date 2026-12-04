@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, resetTestStorage } from "../vault/__tests__/fixtures";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
-  openLocalDb,
-  deleteLocalDb,
   putMessages,
   listMessagesDesc,
   putMedia,
@@ -17,10 +17,25 @@ import {
 
 const USER = "retention-test";
 const CONV = "c1";
-let db: IDBDatabase;
+let db: VaultContext;
 
 function msg(seq: number, mediaKeys: string[] = []): LocalMessageRow {
-  return { id: CONV + "-" + seq, conversationId: CONV, seq, dto: { seq }, mediaKeys };
+  return {
+    id: CONV + "-" + seq,
+    conversationId: CONV,
+    seq,
+    dto: {
+      id: CONV + "-" + seq,
+      conversationId: CONV,
+      seq,
+      kind: "text",
+      isSelf: false,
+      senderId: "peer",
+      text: "正文" + seq,
+      time: "00:00",
+    },
+    mediaKeys,
+  };
 }
 
 /** 造 n 字节的 buffer */
@@ -29,12 +44,12 @@ function buf(n: number): ArrayBuffer {
 }
 
 beforeEach(async () => {
-  db = (await openLocalDb(USER))!;
+  resetTestStorage();
+  db = await makeTestVault({ userId: USER });
 });
 
 afterEach(async () => {
-  db.close();
-  await deleteLocalDb(USER);
+  resetTestStorage();
 });
 
 describe("保留窗口常量", () => {
@@ -144,7 +159,12 @@ describe("pruneConversation —— 保留窗口边界", () => {
     // 占位行的特征只是 dto 里没有正文，行本身与普通消息一视同仁
     const rows = Array.from({ length: 501 }, (_, i) => ({
       ...msg(i + 1),
-      dto: { seq: i + 1, message_type: 7 },
+      dto: {
+        ...(msg(i + 1).dto as object),
+        text: undefined,
+        transport: "e2ee",
+        availability: "unavailable",
+      },
     }));
     await putMessages(db, rows);
     expect(await pruneConversation(db, CONV)).toBe(1);

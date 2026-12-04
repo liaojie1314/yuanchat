@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-rtc-add-candidate"
+description = "Enables the native_rtc_add_candidate command without any pre-configured scope."
+commands.allow = ["native_rtc_add_candidate"]
+
+[[permission]]
+identifier = "deny-native-rtc-add-candidate"
+description = "Denies the native_rtc_add_candidate command without any pre-configured scope."
+commands.deny = ["native_rtc_add_candidate"]

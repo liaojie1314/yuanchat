@@ -17,6 +17,8 @@ const sendBufferSize = 64
 type Client struct {
 	userID   uuid.UUID
 	deviceID string
+	// tokenVersion 是建连时令牌版本，迟到的吊销只能关闭更旧的连接。
+	tokenVersion int
 	// connID 本条连接的唯一标识。device_id 是平台标签（登录固定写 "web"），
 	// 同一用户多设备同值，无法用于点对点定址；通话信令必须精确到某一条连接。
 	connID uuid.UUID
@@ -30,6 +32,12 @@ type Client struct {
 
 // ConnID 返回本条连接的唯一标识（通话信令的定址依据）。
 func (c *Client) ConnID() uuid.UUID { return c.connID }
+
+// closeRevoked 告知客户端停止重连并重新认证；控制帧可与写循环并发，超时也强制关闭。
+func (c *Client) closeRevoked() {
+	_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "session revoked"), time.Now().Add(time.Second))
+	_ = c.conn.Close()
+}
 
 // readPump 持续读取客户端帧并派发给 Handler。
 // 连接出错或客户端关闭时退出，并从 Hub 摘除自己。

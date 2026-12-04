@@ -18,6 +18,9 @@ import (
 // ErrNotMember 用户不是会话成员。
 var ErrNotMember = errors.New("not a conversation member")
 
+// ErrInvalidReadSeq 已读水位超出会话已提交的序号范围。
+var ErrInvalidReadSeq = errors.New("invalid read seq")
+
 // ErrSearchQueryEmpty 去除首尾空白后搜索词为空。
 var ErrSearchQueryEmpty = errors.New("q is required")
 
@@ -60,6 +63,7 @@ const MaxForwardTargets = 9
 type SendResult struct {
 	Message          *model.Message
 	SenderNickname   string
+	SenderAvatarURL  *string
 	MemberIDs        []uuid.UUID
 	MentionedMembers []uuid.UUID // SendContent 校验后回填，供 WS 层构造帧
 	// Duplicate 为 true 表示这条 client_msg_id 之前已落库（离线补发撞上幂等索引）。
@@ -296,6 +300,7 @@ func (s *MessageService) buildSendResult(
 	return &SendResult{
 		Message:          msg,
 		SenderNickname:   senderNickname,
+		SenderAvatarURL:  sender.AvatarURL,
 		MemberIDs:        memberIDs,
 		MentionedMembers: validMentions,
 		Duplicate:        duplicate,
@@ -580,8 +585,20 @@ func (s *MessageService) GetMedia(
 	return items, nil
 }
 
-// MarkRead 推进用户已读进度并返回会话成员（供推送已读回执）。
-func (s *MessageService) MarkRead(ctx context.Context, userID, convID uuid.UUID, seq int64) ([]uuid.UUID, error) {
+// ReadReceiptAudience 是共享同一接收者水位的账号集合，单聊省略聚合值。
+type ReadReceiptAudience struct {
+	UserIDs          []uuid.UUID
+	OthersMinReadSeq *int64
+}
+
+// MarkReadResult 包含读者实际保存的进度与回执投递目标。
+type MarkReadResult struct {
+	Seq       int64
+	Audiences []ReadReceiptAudience
+}
+
+// MarkRead 推进用户已读进度，并按当前成员计算每位接收者的回执水位。
+func (s *MessageService) MarkRead(ctx context.Context, userID, convID uuid.UUID, seq int64) (*MarkReadResult, error) {
 	ok, err := s.convRepo.IsMember(ctx, convID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("check membership: %w", err)
@@ -589,11 +606,49 @@ func (s *MessageService) MarkRead(ctx context.Context, userID, convID uuid.UUID,
 	if !ok {
 		return nil, ErrNotMember
 	}
+	conv, err := s.convRepo.FindByID(ctx, convID)
+	if err != nil {
+		return nil, fmt.Errorf("load conversation: %w", err)
+	}
+	if conv == nil {
+		return nil, ErrConversationNotFound
+	}
+	if seq < 0 || seq > conv.LastSeq {
+		return nil, ErrInvalidReadSeq
+	}
 
 	if err := s.convRepo.UpdateLastReadSeq(ctx, convID, userID, seq); err != nil {
 		return nil, fmt.Errorf("update read seq: %w", err)
 	}
-	return s.convRepo.GetMemberIDs(ctx, convID)
+	// 推进提交后才取快照。并发的不同读者中，最后提交者能看见前面的推进。
+	members, err := s.convRepo.MemberReadSeqs(ctx, convID)
+	if err != nil {
+		return nil, fmt.Errorf("load member read seqs: %w", err)
+	}
+	result := &MarkReadResult{Seq: -1}
+	ids := make([]uuid.UUID, 0, len(members))
+	for _, member := range members {
+		ids = append(ids, member.UserID)
+		if member.UserID == userID {
+			result.Seq = member.LastReadSeq
+		}
+	}
+	if result.Seq < 0 {
+		return nil, ErrNotMember
+	}
+	if conv.Type != model.ConversationTypeGroup {
+		result.Audiences = []ReadReceiptAudience{{UserIDs: ids}}
+		return result, nil
+	}
+
+	// 只有排第一的接收者需要排除这一行。并列最低时第二行水位自然相等。
+	othersForFirst := int64(0)
+	if len(members) > 1 {
+		othersForFirst = members[1].LastReadSeq
+		result.Audiences = append(result.Audiences, ReadReceiptAudience{ids[1:], &members[0].LastReadSeq})
+	}
+	result.Audiences = append(result.Audiences, ReadReceiptAudience{ids[:1], &othersForFirst})
+	return result, nil
 }
 
 // TypingTargets 校验成员身份，返回发送者昵称与会话成员（供推送 typing 事件）。

@@ -27,7 +27,7 @@ export interface StickerPackItem {
  * 「我的表情包」列表的一页结果（GET /sticker-packs）。
  *
  * 分页为可选：服务端在不传 limit 时返回全量且 `nextCursor` 为 null（向后兼容）；
- * 传 limit 时按 created_at 升序取一页，`nextCursor` 非空表示还有下一页。
+ * 传 limit 时按自定义顺序、创建时间和记录 ID 稳定分页，`nextCursor` 非空表示还有下一页。
  */
 export interface StickerPackPage {
   packs: StickerPackItem[];
@@ -187,9 +187,9 @@ export async function listStickerPacks(): Promise<StickerPackItem[]> {
  * 列出「我的表情包」（官方包 + 已添加包，含各自贴纸）——分页形态。
  *
  * 分页为可选：不传 limit 时服务端返回全量（向后兼容，nextCursor 恒为 null）；
- * 传 limit 时按 created_at 升序取一页，用 nextCursor 续页直到为 null。
+ * 传 limit 时用服务端给出的 nextCursor 续页，直到为 null。
  *
- * @param params.cursor - 上一页响应的 `nextCursor`（RFC3339 时间戳），缺省取第一页
+ * @param params.cursor - 上一页响应的 `nextCursor`，缺省取第一页
  * @param params.limit - 每页条数（服务端上限 50；缺省返回全量）
  * @throws 响应里 `packs` 不是数组时抛错（理由同 {@link listMyStickers}）。
  */
@@ -217,7 +217,7 @@ export async function listStickerPacksPaged(params?: {
 /**
  * 商城列表：公开未下架的包按发布时间倒序游标分页，附当前用户是否已添加。
  *
- * @param params.cursor - 上一页响应的 `nextCursor`（RFC3339 时间戳），缺省取第一页
+ * @param params.cursor - 上一页响应的 `nextCursor`，缺省取第一页
  * @param params.limit - 每页条数（服务端默认 20、上限 50）
  * @throws 响应里 `packs` 不是数组时抛错（理由同 {@link listMyStickers}）
  */

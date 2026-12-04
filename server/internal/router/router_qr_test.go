@@ -296,15 +296,15 @@ func TestQRConfirmByAnotherUserReturns403(t *testing.T) {
 	}
 }
 
-// TestQRBannedScannerReturns403 被封禁用户扫码得 403，且会话状态不动。
-func TestQRBannedScannerReturns403(t *testing.T) {
+// TestQRBannedScannerReturns401 封禁账号在统一鉴权处被拒，不能推进扫码会话。
+func TestQRBannedScannerReturns401(t *testing.T) {
 	env := newQREnv(t)
 	banned := newBannedUser(t, env.db)
 	qrToken, pollSecret := env.newQRSession(t, "web")
 
 	w := postAuthed(env.r, env.bearerFor(t, banned), "/api/v1/auth/qr/"+qrToken+"/scan")
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403, body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401, body=%s", w.Code, w.Body.String())
 	}
 
 	if w := getPoll(env.r, qrToken, pollSecret); !strings.Contains(w.Body.String(), `"status":"pending"`) {

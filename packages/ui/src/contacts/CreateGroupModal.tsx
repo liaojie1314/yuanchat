@@ -21,7 +21,10 @@ import {
   showToast,
   useContactStore,
   useConversationStore,
+  currentVault,
+  assertVaultCurrent,
 } from "@yuanchat/shared";
+import type { VaultContext } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
 import { Avatar } from "../primitives/Avatar";
 import { Button } from "../primitives/Button";
@@ -42,6 +45,11 @@ const NAME_MAX = 100;
  */
 const MIN_MEMBERS = 2;
 
+/**
+ * 从当前好友中选择成员创建群聊，受保护提交完成后再进入新会话。
+ * @param props - 弹窗状态和关闭回调。
+ * @returns 群聊创建表单；关闭时不渲染。
+ */
 export function CreateGroupModal({ open, onClose }: CreateGroupModalProps) {
   const { t } = useTranslation();
   const friends = useContactStore((s) => s.friends);
@@ -85,21 +93,32 @@ export function CreateGroupModal({ open, onClose }: CreateGroupModalProps) {
   const handleCreate = async () => {
     if (selected.length < MIN_MEMBERS || busy) return;
     setBusy(true);
+    let ctx: VaultContext | undefined;
     try {
+      ctx = currentVault();
       const conv = await createGroup(name.trim() || undefined, selected);
+      assertVaultCurrent(ctx);
       // REST 响应（发起者视角，unread=0）先插入本地，激活后列表与聊天区立即可用，
       // 不依赖 conversation.created 帧（帧是成员视角 unread=1，且可能丢失/迟到）；
       // 随后到达的帧由 bootstrap 按 id 去重吞掉。帧先到的罕见竞态在此处反向去重。
       const store = useConversationStore.getState();
       if (!store.conversations.some((c) => c.id === conv.id)) {
-        store.addConversation(conv);
+        await store.addConversation(conv);
       }
-      setActive(conv.id);
       // 帧先到竞态：conversation.created（成员视角 unread=1）可能抢先入库，
       // 创建者此刻正看着新群 → 清零未读（同 ConversationList.handleSelect）
-      store.clearUnread(conv.id);
+      await store.clearUnread(conv.id);
+      assertVaultCurrent(ctx);
+      setActive(conv.id);
       onClose();
     } catch {
+      if (ctx) {
+        try {
+          assertVaultCurrent(ctx);
+        } catch {
+          return;
+        }
+      }
       // 建群失败：解除 busy 让用户重试
       showToast("error", t("chat.group.createFailed"));
       setBusy(false);

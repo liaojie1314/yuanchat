@@ -93,3 +93,37 @@ it("SHA256 不匹配展示安全错误，不能进入安装器已打开状态", 
   await screen.findByText(i18n.t("ota.android.verifyFailed"));
   expect(screen.queryByText(i18n.t("ota.android.installing"))).toBeNull();
 });
+
+it("以 Markdown 展示说明且保留更新与稍后操作", async () => {
+  render(
+    <MemoryRouter>
+      <AndroidUpdateCard
+        currentVersion="0.8.0"
+        check={async () => ({ ...update, notes: "## 更新内容\n\n- 修复下载\n- **优化**连接" })}
+        install={async () => {}}
+      />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("update.check") }));
+  await screen.findByRole("heading", { name: "更新内容" });
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: i18n.t("ota.android.updateNow") })).toBeEnabled();
+  expect(screen.getByRole("button", { name: i18n.t("ota.android.later") })).toBeEnabled();
+});
+
+it("空说明显示空态，稍后收起说明而不影响下次检查", async () => {
+  render(
+    <MemoryRouter>
+      <AndroidUpdateCard
+        currentVersion="0.8.0"
+        check={async () => update}
+        install={async () => {}}
+      />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("update.check") }));
+  await screen.findByText(i18n.t("update.notesEmpty"));
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("ota.android.later") }));
+  expect(screen.queryByRole("region", { name: i18n.t("update.notes") })).toBeNull();
+  expect(screen.getByRole("button", { name: i18n.t("update.check") })).toBeEnabled();
+});

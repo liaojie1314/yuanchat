@@ -17,6 +17,7 @@
     "core:window:allow-set-badge-count",
     "core:window:allow-set-overlay-icon",
     "core:window:allow-unminimize",
+    "allow-present-search-window",
     "core:image:allow-from-path",
     "core:app:allow-default-window-icon",
     "os:default"

@@ -5,10 +5,17 @@
  * 避免虚拟滚动布局在 jsdom 下的不确定性影响断言。
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ChatWindow } from "../chat/ChatWindow";
-import { useAuthStore, useConversationStore, useMessageStore } from "@yuanchat/shared";
-import type { Conversation } from "@yuanchat/shared";
+import {
+  useAuthStore,
+  useConversationStore,
+  useMessageStore,
+  useVaultStore,
+  pruneOnLeave,
+  reportVaultFailure,
+} from "@yuanchat/shared";
+import type { Conversation, VaultContext } from "@yuanchat/shared";
 
 vi.mock("@yuanchat/shared", async (importOriginal) => {
   const mod = await importOriginal<typeof import("@yuanchat/shared")>();
@@ -17,6 +24,8 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
     // Composer 的群成员拉取（@ 提及用）在真实模式下会打真实网络请求；
     // mock 模式下直接跳过，测试无关不再单独打桩 fetchMembers
     isMockEnabled: () => true,
+    pruneOnLeave: vi.fn().mockResolvedValue(undefined),
+    reportVaultFailure: vi.fn(),
   };
 });
 
@@ -47,6 +56,29 @@ function setupStores(conv: Conversation) {
 describe("ChatWindow announcement banner", () => {
   beforeEach(() => {
     localStorage.clear();
+    useVaultStore.setState({ snapshot: { phase: "locked" }, e2eeEnabled: null });
+  });
+
+  it("离开会话清理使用进入时捕获的上下文，迟到失败不能归入新解锁", async () => {
+    const ctx: VaultContext = {
+      userId: "self",
+      serverScope: "0".repeat(64),
+      vaultId: "1".repeat(32),
+      sessionId: "session-a",
+      runtimeEpoch: 1,
+      projectionEpoch: 1,
+      lockEpoch: 0,
+    };
+    const failure = new Error("captured storage error");
+    vi.mocked(pruneOnLeave).mockRejectedValueOnce(failure);
+    setupStores(GROUP_CONV);
+    vi.spyOn(useMessageStore.getState(), "loadHistory").mockResolvedValue(undefined);
+    useVaultStore.setState({ snapshot: { phase: "ready", context: ctx } });
+    const view = render(<ChatWindow />);
+    useVaultStore.setState({ snapshot: { phase: "ready", context: { ...ctx, runtimeEpoch: 2 } } });
+    view.unmount();
+    await waitFor(() => expect(pruneOnLeave).toHaveBeenCalledWith(ctx, GROUP_CONV.id));
+    await waitFor(() => expect(reportVaultFailure).toHaveBeenCalledWith(failure, ctx));
   });
 
   it("shows the announcement banner text for group chats with an announcement", () => {

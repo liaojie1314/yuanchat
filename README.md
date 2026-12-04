@@ -4,7 +4,7 @@
 
 **正式安装包**：[GitHub Releases](https://github.com/liaojie1314/yuanchat/releases/latest)（Web、Desktop 三平台，以及 Android 的 arm64 / arm / x86 / x86_64 四种分架构 APK 和通用 APK，由 GitHub Actions 自动打包）。
 
-功能清单见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)，正式发行与安装结果见[发版验收](docs/RELEASE_VALIDATION.md)，功能验证历史见[实施计划](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)。
+功能清单见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)，功能验证、正式发行与安装结果见[实施计划的执行记录](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)。
 
 ## 在线体验
 
@@ -345,6 +345,7 @@ pnpm release:dry        # 模拟运行，看会做什么
 
 - **[总体计划书](docs/MASTER_PLAN.md)** — 技术选型、系统架构、路线图
 - **[详细架构设计](docs/ARCHITECTURE.md)** — 前后端模块划分、数据流
+- **[功能实现机制](docs/FEATURE_MECHANISMS.md)** — 图解扫码登录、消息顺序与恢复、音视频通话等非简单 CRUD 功能
 - **[聊天 API 与 WebSocket 协议](docs/CHAT_API.md)** — REST 端点 + WS 帧 + 系统消息约定
 - **[数据库设计](docs/DB_SCHEMA.md)** — 表结构 + 索引 + 迁移
 - **[开发与打包指南](docs/DEVELOPMENT.md)** — 启动/构建/调试/测试命令，i18n 与旧 WebView 兼容约定

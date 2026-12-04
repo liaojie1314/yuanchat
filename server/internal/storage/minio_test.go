@@ -106,12 +106,31 @@ func TestPresignRoundTrip(t *testing.T) {
 	if getResp.StatusCode != http.StatusOK {
 		t.Fatalf("get status = %d, want 200", getResp.StatusCode)
 	}
+	if got := getResp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("private GET Cache-Control = %q, want private, no-store", got)
+	}
 	got, err := io.ReadAll(getResp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("round-trip content mismatch: got %q want %q", got, payload)
+	}
+	// 附件也验证真实响应头，签名查询参数存在不等于对象服务实际执行。
+	attachmentURL, err := st.PresignGetAttachment(ctx, objectKey, "报告.txt", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("presign attachment: %v", err)
+	}
+	attachment, err := http.Get(attachmentURL)
+	if err != nil {
+		t.Fatalf("get attachment: %v", err)
+	}
+	defer attachment.Body.Close()
+	if attachment.StatusCode != http.StatusOK || attachment.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("attachment response status/cache-control = %d/%q", attachment.StatusCode, attachment.Header.Get("Cache-Control"))
+	}
+	if got := attachment.Header.Get("Content-Disposition"); got != contentDisposition("报告.txt") {
+		t.Fatalf("attachment disposition = %q", got)
 	}
 }
 

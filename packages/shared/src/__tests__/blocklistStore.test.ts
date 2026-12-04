@@ -5,11 +5,15 @@
  * removeFriend（contactStore）幂等移除 + 关联会话清理。
  * block 走 REST 后重拉列表，在 E2E 验证，此处仅回滚路径。
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { useBlocklistStore } from "../store/blocklistStore";
 import { useContactStore } from "../store/contactStore";
 import { useConversationStore } from "../store/conversationStore";
 import type { BlockedUser } from "../api/contacts";
+import { useAuthStore } from "../store/authStore";
+import { putConversations } from "../localdb/conversations";
+import type { VaultContext } from "../vault/types";
+import { closeStoreFixture, openStoreFixture } from "../vault/__tests__/storeFixtures";
 
 vi.mock("../api/contacts", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../api/contacts")>();
@@ -32,12 +36,21 @@ const blocked = (targetId: string, nickname: string): BlockedUser => ({
   createdAt: 1753150000000,
 });
 
-beforeEach(() => {
+let ctx: VaultContext;
+beforeEach(async () => {
+  ctx = await openStoreFixture([], "blocklist-self");
+  useAuthStore.setState({
+    user: { id: ctx.userId, nickname: "Test" },
+    sessionId: ctx.sessionId,
+    accessToken: "blocklist-token",
+    isAuthenticated: true,
+  });
   vi.clearAllMocks();
   useBlocklistStore.setState({ items: [], loading: false });
   useContactStore.setState({ friends: [], requests: [], loading: false });
   useConversationStore.setState({ conversations: [], activeId: null, loading: false });
 });
+afterEach(closeStoreFixture);
 
 describe("blocklistStore", () => {
   it("fetch loads items", async () => {
@@ -75,7 +88,7 @@ describe("blocklistStore", () => {
 });
 
 describe("contactStore.removeFriend", () => {
-  it("removes friend and related private conversation", () => {
+  it("removes friend and related private conversation", async () => {
     useContactStore.setState({
       friends: [
         { id: "u1", nickname: "Bob", avatarUrl: null, shortId: 1, conversationId: "c1" },
@@ -84,22 +97,32 @@ describe("contactStore.removeFriend", () => {
     });
     useConversationStore.setState({
       conversations: [
-        { id: "c1", type: "private", name: "Bob", unread: 0 },
-        { id: "c2", type: "private", name: "Carol", unread: 0 },
-      ] as never,
+        { id: "c1", type: "private", name: "Bob", unreadCount: 0, isMuted: false },
+        { id: "c2", type: "private", name: "Carol", unreadCount: 0, isMuted: false },
+      ],
     });
+    await putConversations(
+      ctx,
+      useConversationStore.getState().conversations.map((dto) => ({
+        id: dto.id,
+        dto,
+        maxSeq: 0,
+        clearedBeforeSeq: 0,
+        updatedAt: 1000,
+      })),
+    );
 
-    useContactStore.getState().removeFriend("u1");
+    await useContactStore.getState().removeFriend("u1");
 
     expect(useContactStore.getState().friends.map((f) => f.id)).toEqual(["u2"]);
     expect(useConversationStore.getState().conversations.map((c) => c.id)).toEqual(["c2"]);
   });
 
-  it("is idempotent for unknown friend", () => {
+  it("is idempotent for unknown friend", async () => {
     useContactStore.setState({
       friends: [{ id: "u1", nickname: "Bob", avatarUrl: null, shortId: 1, conversationId: null }],
     });
-    useContactStore.getState().removeFriend("nonexistent");
+    await useContactStore.getState().removeFriend("nonexistent");
     expect(useContactStore.getState().friends).toHaveLength(1);
   });
 

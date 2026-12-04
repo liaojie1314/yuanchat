@@ -51,6 +51,18 @@ describe("ConfirmDialog", () => {
     fireEvent.click(button);
     expect(close).toHaveBeenCalledOnce();
   });
+  it("puts the backdrop outside a spaced card so it can cover the viewport", () => {
+    const { container } = render(
+      <section className="space-y-3">
+        <p>Settings card content</p>
+        <ConfirmDialog open title="Lock" onConfirm={vi.fn()} onCancel={vi.fn()} />
+      </section>,
+    );
+    const backdrop = screen.getByRole("dialog").parentElement;
+    expect(backdrop?.parentElement).toBe(document.body);
+    expect(container).not.toContainElement(backdrop);
+  });
+
   it("exposes dialog semantics labelled by its title", () => {
     setup();
     const dialog = screen.getByRole("dialog");

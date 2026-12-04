@@ -68,28 +68,28 @@ export const yuanchatPreset: Partial<Config> = {
         },
         // 背景色
         background: "rgb(var(--md-sys-color-background-rgb) / <alpha-value>)",
+        // 遮罩复用主题 token，允许弹窗通过透明度类统一调节背景遮挡。
+        scrim: "rgb(var(--md-sys-color-scrim-rgb) / <alpha-value>)",
       },
       fontSize: {
-        // 动态字号 = 基准 × font-scale CSS 变量
-        "display-lg": "calc(3.562rem * var(--font-scale, 1))",
-        "display-md": "calc(2.812rem * var(--font-scale, 1))",
-        "display-sm": "calc(2.25rem * var(--font-scale, 1))",
-        "headline-lg": "calc(2rem * var(--font-scale, 1))",
-        "headline-md": "calc(1.75rem * var(--font-scale, 1))",
-        "headline-sm": "calc(1.5rem * var(--font-scale, 1))",
-        "title-lg": "calc(1.375rem * var(--font-scale, 1))",
-        "title-md": "calc(1rem * var(--font-scale, 1))",
-        "title-sm": "calc(0.875rem * var(--font-scale, 1))",
-        "body-lg": "calc(1rem * var(--font-scale, 1))",
-        "body-md": "calc(0.875rem * var(--font-scale, 1))",
-        "body-sm": "calc(0.75rem * var(--font-scale, 1))",
-        "label-lg": "calc(0.875rem * var(--font-scale, 1))",
-        "label-md": "calc(0.75rem * var(--font-scale, 1))",
-        "label-sm": "calc(0.688rem * var(--font-scale, 1))",
+        // 固定语义字号，基于全局 14px 根刻度。
+        "display-lg": "3.562rem",
+        "display-md": "2.812rem",
+        "display-sm": "2.25rem",
+        "headline-lg": "2rem",
+        "headline-md": "1.75rem",
+        "headline-sm": "1.5rem",
+        "title-lg": "1.375rem",
+        "title-md": "1rem",
+        "title-sm": "0.875rem",
+        "body-lg": "1rem",
+        "body-md": "0.875rem",
+        "body-sm": "0.75rem",
+        "label-lg": "0.875rem",
+        "label-md": "0.75rem",
+        "label-sm": "0.688rem",
         // 比 label-sm 再小一档，给气泡里的次要元信息（如文件大小）用。
-        // 走 token 而不写 text-[10px] 这类字面值：字面值不吃 --font-scale，
-        // 用户在设置页调大字体时这一行会纹丝不动
-        "label-xs": "calc(0.625rem * var(--font-scale, 1))",
+        "label-xs": "0.625rem",
       },
       fontFamily: {
         sans: ['"Inter"', '"Noto Sans SC"', "system-ui", "sans-serif"],

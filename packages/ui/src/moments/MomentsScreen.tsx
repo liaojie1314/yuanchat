@@ -148,6 +148,10 @@ function MomentSkeleton() {
   );
 }
 
+/**
+ * 展示朋友圈信息流及互动入口。
+ * @param userId - 提供时展示该用户的个人动态。
+ */
 export function MomentsScreen({ userId }: { userId?: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -199,8 +203,8 @@ export function MomentsScreen({ userId }: { userId?: string }) {
   const peerName = feed.posts.length > 0 ? feed.posts[0].user.nickname : "";
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
+    <div className="mobile-safe-area-page flex flex-col">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-2 border-b px-3">
         {userId ? (
           <button
             type="button"
@@ -217,22 +221,30 @@ export function MomentsScreen({ userId }: { userId?: string }) {
         <RefreshButton onRefresh={handleRefresh} />
         {userId ? null : (
           <>
-            <button
-              type="button"
-              onClick={() => navigate("/moments/activities")}
-              aria-label={t("moments.activities")}
-              className="md3-icon-btn text-on-surface-variant relative"
-            >
-              <Bell size={20} />
+            {/* 给角标预留空间，保证大字号时铃铛和右侧操作仍各自可见。 */}
+            <div className="relative mr-[max(10px,0.8rem)] shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate("/moments/activities")}
+                aria-label={
+                  unreadCount > 0
+                    ? t("moments.activitiesUnread", { count: unreadCount })
+                    : t("moments.activities")
+                }
+                className="md3-icon-btn text-on-surface-variant"
+              >
+                <Bell size={20} />
+              </button>
               {unreadCount > 0 && (
                 <span
                   data-testid="moments-unread"
-                  className="text-label-sm absolute top-0 right-0 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 font-bold text-white"
+                  aria-hidden
+                  className="text-label-sm pointer-events-none absolute -top-1 left-[calc(50%_+_9px)] inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 py-px leading-normal font-bold whitespace-nowrap text-white"
                 >
                   {unreadCount > 99 ? "99+" : unreadCount}
                 </span>
               )}
-            </button>
+            </div>
             <button
               type="button"
               onClick={() => navigate("/moments/compose")}

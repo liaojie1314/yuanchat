@@ -72,15 +72,16 @@ func authTestConfig() *config.Config {
 
 // authTestEngine 走真实 Setup 装配引擎，并返回一个可用的 access 令牌。
 //
-// 与 TestA7RoutesRegistered 同因：Setup 内不做 DB/网络调用，db/rdb/storage 传 nil 即可；
-// 用真实引擎而非复刻路由表，才能同时覆盖「路由已注册」与「中间件链正确」。
+// 受保护路由读取权威版本，因此令牌必须属于独立测试库中的真实账号。
 func authTestEngine(t *testing.T) (*gin.Engine, string) {
 	t.Helper()
 	cfg := authTestConfig()
-	r, _ := Setup(nil, nil, nil, cfg, zap.NewNop(), &recordingSender{})
+	db := authTestDB(t)
+	user, _ := newResetUser(t, db, "RoutingPassword12")
+	r, _ := Setup(db, nil, nil, cfg, zap.NewNop(), &recordingSender{})
 
 	gen := jwt.NewGenerator(cfg.JWT.Secret, cfg.JWT.AccessTokenTTL, cfg.JWT.RefreshTokenTTL)
-	pair, err := gen.GeneratePair(uuid.New(), "web", 0)
+	pair, err := gen.GeneratePair(user.ID, "web", user.TokenVersion)
 	if err != nil {
 		t.Fatalf("generate pair: %v", err)
 	}

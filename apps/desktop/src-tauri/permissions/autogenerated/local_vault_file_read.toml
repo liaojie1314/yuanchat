@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-vault-file-read"
+description = "Enables the local_vault_file_read command without any pre-configured scope."
+commands.allow = ["local_vault_file_read"]
+
+[[permission]]
+identifier = "deny-local-vault-file-read"
+description = "Denies the local_vault_file_read command without any pre-configured scope."
+commands.deny = ["local_vault_file_read"]

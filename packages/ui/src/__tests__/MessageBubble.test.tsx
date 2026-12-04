@@ -35,6 +35,89 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
 });
 
 describe("sticker rendering and add-to-favorites menu item", () => {
+  it("可读的已消费加密历史继续显示原正文", () => {
+    const msg: ChatMessage = {
+      id: "history-readable",
+      conversationId: "c1",
+      kind: "text",
+      text: "本地原正文",
+      transport: "e2ee",
+      availability: "decrypted",
+      isSelf: false,
+      seq: 2,
+      time: "10:00",
+    };
+    render(<MessageBubble msg={msg} />);
+    expect(screen.getByText("本地原正文")).toBeInTheDocument();
+    expect(screen.queryByText(label("e2ee.undecryptable"))).toBeNull();
+  });
+
+  it("不可用历史显示本地化提示，不能向消息对象写入提示文本", () => {
+    const msg: ChatMessage = Object.freeze({
+      id: "history-unavailable",
+      conversationId: "c1",
+      kind: "text",
+      text: "",
+      transport: "e2ee",
+      availability: "unavailable",
+      isSelf: false,
+      seq: 3,
+      time: "10:00",
+    });
+    render(<MessageBubble msg={msg} />);
+    expect(screen.getByText(label("e2ee.undecryptable"))).toBeInTheDocument();
+    expect(msg.text).toBe("");
+  });
+
+  it("撤回优先于不可用提示和原正文", () => {
+    const msg: ChatMessage = {
+      id: "history-recalled",
+      conversationId: "c1",
+      kind: "text",
+      text: "不应复活的原正文",
+      transport: "e2ee",
+      availability: "unavailable",
+      recalled: true,
+      isSelf: true,
+      seq: 4,
+      time: "10:00",
+    };
+    render(<MessageBubble msg={msg} />);
+    expect(screen.getByText(label("chat.message.revokedBySelf"))).toBeInTheDocument();
+    expect(screen.queryByText(label("e2ee.undecryptable"))).toBeNull();
+    expect(screen.queryByText("不应复活的原正文")).toBeNull();
+  });
+
+  it("原生键盘已展开时消息菜单不越过可用高度，高度变化关闭旧菜单", () => {
+    const previous = document.documentElement.style.cssText;
+    const size = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(250);
+    try {
+      document.documentElement.style.cssText = "--app-height: 500px";
+      const msg: ChatMessage = {
+        id: "keyboard-menu",
+        conversationId: "c1",
+        kind: "text",
+        text: "keyboard menu",
+        isSelf: false,
+        time: "10:00",
+        seq: 1,
+      };
+      const { container } = render(<MessageBubble msg={msg} />);
+      fireEvent.contextMenu(container.querySelector(".msg-bubble-peer")!, {
+        clientX: 100,
+        clientY: 380,
+      });
+      const menu = screen.getByRole("menu");
+      expect(parseFloat(menu.style.top) + 250).toBeLessThanOrEqual(500);
+
+      fireEvent(window, new Event("yuanchat:viewport"));
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    } finally {
+      document.documentElement.style.cssText = previous;
+      size.mockRestore();
+    }
+  });
+
   it("renders sticker without bubble padding/background", () => {
     const msg: ChatMessage = {
       id: "m1",
@@ -289,6 +372,17 @@ describe("文件气泡宽度与失败原因", () => {
       ...overrides,
     };
   }
+
+  it("发送失败的未确认附件不显示下载入口或预留下载状态的高度", () => {
+    const message = fileMsg({ seq: undefined, status: "failed" });
+    const { rerender } = render(<MessageBubble msg={message} />);
+    expect(screen.queryByRole("button", { name: label("file.download") })).toBeNull();
+    expect(screen.queryByTestId("file-progress-slot")).toBeNull();
+    expect(screen.getByText(label("chat.status.failed"))).toBeInTheDocument();
+    rerender(<MessageBubble msg={fileMsg()} />);
+    expect(screen.getByRole("button", { name: label("file.download") })).toBeInTheDocument();
+    expect(screen.getByTestId("file-progress-slot")).toBeInTheDocument();
+  });
 
   /**
    * 气泡列、气泡行与气泡本体的宽度约束都必须在位。

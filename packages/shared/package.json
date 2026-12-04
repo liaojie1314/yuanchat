@@ -14,7 +14,8 @@
     "./types": "./src/types/index.ts",
     "./utils": "./src/utils/index.ts",
     "./ws": "./src/ws/client.ts",
-    "./mocks/*": "./src/mocks/*.ts"
+    "./mocks/*": "./src/mocks/*.ts",
+    "./vault/legacySources": "./src/vault/legacySources.ts"
   },
   "scripts": {
     "build": "echo 'shared: no build needed'",

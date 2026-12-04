@@ -48,6 +48,7 @@ import { launchSearchWindow, SEARCH_OPEN_EVENT } from "../palette/searchWindowAc
 import { DownloadPanel } from "../download/DownloadPanel";
 import { ToastHost } from "../primitives/Toast";
 import { NetworkBanner } from "./NetworkBanner";
+import { VaultGate } from "../vault/VaultGate";
 import {
   MOBILE_NAV_ITEMS,
   DESKTOP_NAV_ITEMS,
@@ -55,10 +56,7 @@ import {
   type NavItem,
 } from "./navItems";
 
-export function MainLayout({
-  titleBar,
-  callMode = "overlay",
-}: {
+interface MainLayoutProps {
   titleBar?: ReactNode;
   /**
    * 通话界面的承载方式。
@@ -68,7 +66,18 @@ export function MainLayout({
    *   通话窗口会各建一路 `RTCPeerConnection`，同一人在房间里出现两次）
    */
   callMode?: "overlay" | "window";
-}) {
+}
+
+/** 只有保险库已就绪的当前登录会话才能挂载正文、bootstrap 和通话。 */
+export function MainLayout(props: MainLayoutProps) {
+  return (
+    <VaultGate titleBar={props.titleBar}>
+      <ReadyMainLayout {...props} />
+    </VaultGate>
+  );
+}
+
+function ReadyMainLayout({ titleBar, callMode = "overlay" }: MainLayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
   // 新 API: mode("light"/"dark"), toggleMode()
@@ -174,7 +183,8 @@ export function MainLayout({
         title={t(labelKey)}
       >
         <Icon size={24} strokeWidth={active ? 2.5 : 1.5} />
-        <span className="w-full truncate px-0.5 text-center text-[10px] leading-none">
+        {/* 省略容器需容纳完整字形，紧贴字号的行框会裁掉中文等字体的笔画。 */}
+        <span className="w-full truncate px-0.5 text-center text-[10px] leading-normal">
           {t(labelKey)}
         </span>
         {badge > 0 && <span className="absolute top-1.5 right-3 h-2 w-2 rounded-full bg-red-500" />}
@@ -189,7 +199,8 @@ export function MainLayout({
         <NetworkBanner />
         {callMode === "overlay" ? <CallHost /> : null}
         {titleBar}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* 页面横幅可伸入顶部安全区，整屏裁剪仍由外层负责。 */}
+        <div className="flex min-h-0 flex-1 flex-col">
           <Outlet />
         </div>
 

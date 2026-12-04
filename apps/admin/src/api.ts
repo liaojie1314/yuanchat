@@ -35,6 +35,13 @@ export function takeSessionExpired(): boolean {
   return was;
 }
 
+/** 旧请求失去登录归属后只按取消处理，不能交付结果或处置新会话的 401。 */
+function assertSession(sessionId: string | null): void {
+  if (!useAuthStore.getState().isCurrentSession(sessionId)) {
+    throw new DOMException("", "AbortError");
+  }
+}
+
 /**
  * 登录态失效（HTTP 401）的统一处置。
  *
@@ -47,17 +54,20 @@ export function takeSessionExpired(): boolean {
  * 登录接口不走本模块（authStore 直接调 shared 的 apiPost），
  * 所以密码输错拿到的 401 不会把人踢走，错误提示照常显示。
  */
-function onUnauthorized(): void {
+function onUnauthorized(sessionId: string | null): void {
+  assertSession(sessionId);
   sessionExpired = true;
-  useAuthStore.getState().clearSession();
+  useAuthStore.getState().clearSession(sessionId);
 }
 
-/** 把 401 接到 onUnauthorized 上，其余错误原样抛出。 */
+/** 保留 shared 请求保护，并在后台写出口交付结果/处置 401 前复核原登录。 */
 async function guard<T>(call: Promise<T>): Promise<T> {
+  const auth = useAuthStore.getState();
+  const sessionId = auth.sessionId ?? auth.accessToken;
   try {
-    return await call;
+    return await call.finally(() => assertSession(sessionId));
   } catch (err) {
-    if (err instanceof ApiError && err.code === 401) onUnauthorized();
+    if (err instanceof ApiError && err.code === 401) onUnauthorized(sessionId);
     throw err;
   }
 }
@@ -102,7 +112,7 @@ export interface AdminMessage {
   conversation_id: string;
   sender_id: string;
   sender_nickname: string;
-  message_type: number; // 1=text 2=image 3=file 4=voice 8=sticker
+  message_type: number; // 1=text 2=image 3=file 4=voice 5=video 8=sticker
   content: string; // JSONB 原文（文本消息为 {"text":"..."}）
   seq: number;
   created_at: string;
@@ -160,15 +170,21 @@ async function fetchEnvelope<T>(path: string, token: string | null): Promise<Env
  * 登录页，等于把 15 分钟的 access 寿命变成了会话寿命。
  */
 async function envelopeGet<T>(path: string): Promise<Envelope<T>> {
-  const fresh = await ensureFreshToken();
+  const auth = useAuthStore.getState();
+  const sessionId = auth.sessionId ?? auth.accessToken;
+  const assertCurrent = () => assertSession(sessionId);
+  assertCurrent();
+  // 每段异步动作无论成功或失败都复核，旧请求不能借随后登录的令牌继续。
+  const fresh = await ensureFreshToken().finally(assertCurrent);
   const token = fresh ?? getAccessToken();
 
-  let json = await fetchEnvelope<T>(path, token);
+  let json = await fetchEnvelope<T>(path, token).finally(assertCurrent);
   if (json.code === 401 && token) {
-    const renewed = await forceRefresh();
-    if (renewed) json = await fetchEnvelope<T>(path, renewed);
+    const renewed = await forceRefresh().finally(assertCurrent);
+    if (renewed) json = await fetchEnvelope<T>(path, renewed).finally(assertCurrent);
   }
-  if (json.code === 401) onUnauthorized();
+  // 最终 401 在归属校验之后清理，不让清理自身的身份变化覆盖原 ApiError。
+  if (json.code === 401) onUnauthorized(sessionId);
   if (json.code !== 0) {
     throw new ApiError(json.code, json.message || "Request failed");
   }
@@ -305,6 +321,7 @@ export function listAuditLogs(action: string, page: number, size = 20) {
 /** 消息媒体预签名响应（管理端专用读通道） */
 export interface MessageMedia {
   url: string;
+  thumb_url?: string;
   expires_in: number;
   message_type: number;
   object_key: string;
@@ -322,10 +339,10 @@ export function getMessageMedia(id: string) {
   return pagedGetSingle<MessageMedia>(`/api/v1/admin/messages/${id}/media`);
 }
 
-/** UGC 敏感词命中记录（昵称 / bio / 群名 / 群公告 / 朋友圈动态与评论审核队列） */
+/** 资料、群聊与朋友圈的敏感词命中记录。 */
 export interface FlaggedUGC {
   id: string;
-  ugc_type: string; // nickname | bio | group_name | announcement | moment_post | moment_comment
+  ugc_type: string; // nickname | bio | status | group_name | announcement | moment_post | moment_comment
   content: string;
   hit_word: string;
   user_id?: string;
@@ -341,7 +358,7 @@ export function listFlaggedUGC(handled: "false" | "true" | "all", page: number, 
   return pagedGet<FlaggedUGC>(`/api/v1/admin/flagged-ugc${qs({ handled, page, size })}`);
 }
 
-/** 强制重置命中的 UGC：昵称重置为默认昵称，bio / 群名 / 公告清空 */
+/** 按类型处置命中内容；个人状态只清仍与记录匹配的文本。 */
 export function resetFlaggedUGC(id: string) {
   return adminPost<{ reset: boolean }>(`/api/v1/admin/flagged-ugc/${id}/reset`, {});
 }

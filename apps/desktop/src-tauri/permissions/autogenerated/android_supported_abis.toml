@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-android-supported-abis"
+description = "Enables the android_supported_abis command without any pre-configured scope."
+commands.allow = ["android_supported_abis"]
+
+[[permission]]
+identifier = "deny-android-supported-abis"
+description = "Denies the android_supported_abis command without any pre-configured scope."
+commands.deny = ["android_supported_abis"]

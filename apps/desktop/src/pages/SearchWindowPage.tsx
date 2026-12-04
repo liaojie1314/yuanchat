@@ -10,6 +10,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { SearchWindowHost } from "@yuanchat/ui";
 import { useAuthStore, useThemeStore } from "@yuanchat/shared";
 import type { PaletteNavigateMeta } from "@yuanchat/ui";
+import { useVaultWindowAccess } from "../vault/windowAccess";
 import {
   SEARCH_NAVIGATE_EVENT,
   SEARCH_SCOPE_EVENT,
@@ -36,16 +37,22 @@ async function closeSelf(): Promise<void> {
  * 顶多白选一次，窗口残留则是每选必踩。Tauri API 用静态导入：本页是 desktop
  * 专属路由，动态 import 只会平添微任务时序（双关窗竞态实测踩过）。
  */
-async function navigateAndClose(path: string, meta?: PaletteNavigateMeta): Promise<void> {
+async function navigateAndClose(
+  path: string,
+  meta: PaletteNavigateMeta | undefined,
+  nonce: string,
+  allowed: () => boolean,
+): Promise<void> {
   try {
     const auth = useAuthStore.getState();
-    if (auth.isAuthenticated && auth.user?.id) {
+    if (allowed() && auth.isAuthenticated && auth.user?.id) {
       const payload: SearchNavigatePayload = {
         userId: auth.user.id,
         path,
         action: meta?.action,
         conversationId: meta?.conversationId,
         seek: meta?.seek,
+        windowNonce: nonce,
       };
       await emit(SEARCH_NAVIGATE_EVENT, payload);
     }
@@ -57,6 +64,7 @@ async function navigateAndClose(path: string, meta?: PaletteNavigateMeta): Promi
 
 /** 独立搜索窗口通过宿主桥执行导航与主窗口状态动作，发送后关闭自身。 */
 export function SearchWindowPage() {
+  const access = useVaultWindowAccess("search");
   const [params] = useSearchParams();
   const [conversationId, setConversationId] = useState<string | undefined>(
     () => params.get("conversation_id") || undefined,
@@ -67,6 +75,7 @@ export function SearchWindowPage() {
     void listen<SearchScopePayload>(
       SEARCH_SCOPE_EVENT,
       (event) => {
+        if (event.payload?.windowNonce !== access.nonce) return;
         const id = event.payload?.conversationId;
         setConversationId(typeof id === "string" && id ? id : undefined);
         const skinId = event.payload?.skinId;
@@ -91,13 +100,17 @@ export function SearchWindowPage() {
       cancelled = true;
       dispose?.();
     };
-  }, []);
-  const onNavigate = useCallback((path: string, meta?: PaletteNavigateMeta) => {
-    void navigateAndClose(path, meta);
-  }, []);
+  }, [access.nonce]);
+  const onNavigate = useCallback(
+    (path: string, meta?: PaletteNavigateMeta) => {
+      void navigateAndClose(path, meta, access.nonce, access.isAllowed);
+    },
+    [access.nonce, access.isAllowed],
+  );
   const onClose = useCallback(() => {
     void closeSelf();
   }, []);
+  if (!access.allowed) return null;
   return (
     <SearchWindowHost conversationId={conversationId} onNavigate={onNavigate} onClose={onClose} />
   );

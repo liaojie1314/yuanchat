@@ -1,20 +1,14 @@
-/**
- * E2EEIndicator — 会话头部的加密状态指示（单聊）
- *
- * @description
- * 三态：
- * - **已加密**：与该对端已建立 Double Ratchet 会话 → 实心锁，可点开指纹校验
- * - **待建立**：本端已开启 E2EE 但尚未与对方建会话（首条消息发出时建立）
- * - **不适用**：本端未开启 / 群聊 / 对方未启用 → 不渲染
- *
- * 明确不做的事：不因「看起来加密」就给用户安全承诺。只有真实存在
- * 会话状态时才显示实心锁。
- */
-import { useEffect, useState } from "react";
 import { Lock, ShieldQuestion } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { hasSession, isEnabled } from "@yuanchat/shared";
+import { useAuthStore, useVaultStore } from "@yuanchat/shared";
 
+/**
+ * 按已解锁的 E2EE 快照显示会话状态，锁定或未加载状态不冒充关闭。
+ * @param selfId - 当前聊天界面对应的本人用户 ID。
+ * @param peerId - 单聊对端 ID，群聊不提供。
+ * @param onClick - 打开安全指纹的回调。
+ * @returns 已加密或待建立指示；不适用、锁定或旧会话时不渲染。
+ */
 export function E2EEIndicator({
   selfId,
   peerId,
@@ -25,19 +19,21 @@ export function E2EEIndicator({
   onClick?: () => void;
 }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<"none" | "pending" | "secured">("none");
-
-  useEffect(() => {
-    if (!selfId || !peerId || !isEnabled(selfId)) {
-      setState("none");
-      return;
-    }
-    setState(hasSession(selfId, peerId) ? "secured" : "pending");
-  }, [selfId, peerId]);
-
-  if (state === "none") return null;
-
-  const secured = state === "secured";
+  const { snapshot, e2eeEnabled, sessionPeers } = useVaultStore();
+  const { user, sessionId, accessToken, isAuthenticated } = useAuthStore();
+  if (
+    !isAuthenticated ||
+    snapshot.phase !== "ready" ||
+    !snapshot.context ||
+    snapshot.context.userId !== user?.id ||
+    snapshot.context.sessionId !== (sessionId ?? accessToken) ||
+    !selfId ||
+    snapshot.context.userId !== selfId ||
+    !peerId ||
+    e2eeEnabled !== true
+  )
+    return null;
+  const secured = sessionPeers.includes(peerId);
   return (
     <button
       onClick={onClick}

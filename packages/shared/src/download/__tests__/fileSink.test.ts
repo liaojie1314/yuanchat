@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
 import { __resetFileSink, getFileSink, setFileSink, uniqueFileName } from "../fileSink";
+import { defaultVaultRuntime } from "../../vault/runtime";
+import { makeTestVault, resetTestStorage } from "../../vault/__tests__/fixtures";
 
 afterEach(() => {
+  defaultVaultRuntime.close();
   __resetFileSink();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetTestStorage();
 });
 
 describe("uniqueFileName", () => {
@@ -31,6 +36,27 @@ describe("uniqueFileName", () => {
 
 describe("web 默认实现", () => {
   it("未注入时走 <a download> 并回收 blob URL", async () => {
+    resetTestStorage();
+    vi.stubGlobal("crypto", webcrypto);
+    const clone = globalThis.structuredClone;
+    // fake-indexeddb 使用 Node 克隆，密文返回值须属于当前浏览器 realm。
+    function inRealm(value: unknown): unknown {
+      if (Array.isArray(value)) return value.map(inRealm);
+      if (ArrayBuffer.isView(value))
+        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+      if (Object.prototype.toString.call(value) === "[object ArrayBuffer]")
+        return new Uint8Array(value as ArrayBuffer).slice().buffer;
+      if (Object.prototype.toString.call(value) === "[object Object]")
+        return Object.fromEntries(
+          Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+            key,
+            inRealm(item),
+          ]),
+        );
+      return value;
+    }
+    vi.stubGlobal("structuredClone", (value: unknown) => inRealm(clone(value)));
+    await makeTestVault({ runtime: defaultVaultRuntime, userId: "file-sink-owner" });
     const createObjectURL = vi.fn().mockReturnValue("blob:fake");
     const revokeObjectURL = vi.fn();
     vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });

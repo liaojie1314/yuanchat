@@ -119,6 +119,7 @@ func (h *UpdateHandler) Catalog(c *gin.Context) {
 //	@Param			platform	path	string	true	"darwin / linux / windows / android"
 //	@Param			arch		path	string	true	"x86_64 / aarch64 / universal / ..."
 //	@Param			bundle_type	query	string	false	"桌面安装器 deb / rpm / appimage / msi / nsis / app"
+//	@Param			abis		query	string	false	"Android 按优先级排列的兼容 ABI，逗号分隔"
 //	@Param			version		query	string	true	"客户端当前版本"
 //	@Param			channel		query	string	false	"stable（默认）/ beta"
 //	@Param			device		query	string	false	"设备标识，用于稳定灰度，优先于匿名桶"
@@ -144,14 +145,23 @@ func (h *UpdateHandler) Check(c *gin.Context) {
 		}
 	}
 
-	resolve := h.svc.Resolve
-	switch c.Param("platform") {
-	case "linux", "windows", "darwin":
-		resolve = h.svc.ResolveDesktop
+	ctx := c.Request.Context()
+	platform, arch := c.Param("platform"), c.Param("arch")
+	channel, version := c.Query("channel"), c.Query("version")
+	var res *service.ResolveResult
+	var err error
+	switch {
+	case platform == "linux" || platform == "windows" || platform == "darwin":
+		res, err = h.svc.ResolveDesktop(ctx, platform, arch, channel, version, deviceKey, cohort)
+	case platform == "android" && arch == "aarch64":
+		res, err = h.svc.ResolveAndroid(ctx, channel, version, deviceKey, cohort, c.Query("abis"))
+	case platform == "android" && strings.HasPrefix(arch, "apk-"):
+		// 分包必须经通用槽的版本和灰度判断，不能从变体键直取。
+		c.Status(http.StatusNoContent)
+		return
+	default:
+		res, err = h.svc.Resolve(ctx, platform, arch, channel, version, deviceKey, cohort)
 	}
-	res, err := resolve(c.Request.Context(),
-		c.Param("platform"), c.Param("arch"),
-		c.Query("channel"), c.Query("version"), deviceKey, cohort)
 	if err != nil {
 		// 自身故障必须是 5xx：updater 收到 204 会直接 return Ok(None) 而**不再**
 		// 试下一个 endpoint，只有 5xx 才会落到 GitHub 兜底。
@@ -217,16 +227,27 @@ func (h *UpdateHandler) Check(c *gin.Context) {
 		// 只返回安装器精确键；通用键会让 deb/MSI 客户端误装 AppImage/NSIS。
 		body["platforms"] = platforms
 	} else {
-		url, err := h.presigner.PresignGet(c.Request.Context(), res.Release.ObjectKey, releaseURLTTL)
+		artifact := res.Release
+		if res.AndroidPackage != nil {
+			artifact = res.AndroidPackage
+			// 已发布分包丢失属于分发故障，不能静默掩盖发布错误。
+			exists, err := h.presigner.ObjectExists(ctx, artifact.ObjectKey)
+			if err != nil || !exists {
+				h.logger.Error("apk object unavailable", zap.String("object_key", artifact.ObjectKey), zap.Error(err))
+				InternalError(c, "release object unavailable")
+				return
+			}
+		}
+		url, err := h.presigner.PresignGet(ctx, artifact.ObjectKey, releaseURLTTL)
 		if err != nil {
 			h.logger.Error("presign release failed", zap.Error(err))
 			InternalError(c, "presign failed")
 			return
 		}
 		body["url"] = url
-		body["signature"] = res.Release.Signature
-		body["sha256"] = res.Release.Sha256
-		body["size"] = res.Release.Size
+		body["signature"] = artifact.Signature
+		body["sha256"] = artifact.Sha256
+		body["size"] = artifact.Size
 	}
 	c.JSON(http.StatusOK, body)
 }

@@ -101,13 +101,14 @@ func (h *ForwardHandler) Forward(c *gin.Context) {
 			continue
 		}
 		if frame, err := ws.Encode(ws.TypeMessageReceive, ws.ReceivePayload{
-			MessageID:      r.Message.ID,
-			ConversationID: r.Message.ConversationID,
-			SenderID:       userID,
-			SenderNickname: r.SenderNickname,
-			Content:        content,
-			Seq:            r.Message.Seq,
-			Timestamp:      r.Message.CreatedAt.UnixMilli(),
+			MessageID:       r.Message.ID,
+			ConversationID:  r.Message.ConversationID,
+			SenderID:        userID,
+			SenderNickname:  r.SenderNickname,
+			SenderAvatarURL: r.SenderAvatarURL,
+			Content:         content,
+			Seq:             r.Message.Seq,
+			Timestamp:       r.Message.CreatedAt.UnixMilli(),
 		}); err == nil {
 			h.dispatcher.SendToUsers(r.MemberIDs, frame)
 		}

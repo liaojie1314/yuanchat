@@ -47,6 +47,7 @@ describe("SettingsScreen", () => {
   it.each([
     ["/settings", "Settings"],
     ["/settings?section=about", "About"],
+    ["/settings?section=account", "Account & Security"],
   ])("手机进入 %s 从首次提交起就不挂载个人资料表单", (path, title) => {
     vi.mocked(useBreakpoint).mockReturnValue("mobile");
     const mountedProfileFields: HTMLElement[] = [];
@@ -89,6 +90,22 @@ describe("SettingsScreen", () => {
     expect(screen.queryByRole("heading", { name: "Keyboard shortcuts" })).toBeNull();
   });
 
+  it.each(["desktop", "tablet", "mobile"] as const)(
+    "%s 通用设置保留主题和语言，移除字号入口",
+    (layout) => {
+      vi.mocked(useBreakpoint).mockReturnValue(layout);
+      render(
+        <MemoryRouter>
+          <SettingsScreen />
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /General/ }));
+      expect(screen.getByRole("heading", { name: "Theme" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Language" })).toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "Font Size" })).toBeNull();
+    },
+  );
+
   it("账号页列出邮箱与元聊号（手机号已不再是账号字段）", () => {
     render(
       <MemoryRouter>
@@ -99,6 +116,20 @@ describe("SettingsScreen", () => {
     expect(screen.getByText("alice@yuanchat.com")).toBeInTheDocument();
     expect(screen.getByText("10001")).toBeInTheDocument();
     expect(screen.queryByText("Phone")).toBeNull();
+  });
+
+  it.each(["desktop", "tablet", "mobile"] as const)("%s 账号页可以打开并取消修改密码", (layout) => {
+    vi.mocked(useBreakpoint).mockReturnValue(layout);
+    render(
+      <MemoryRouter>
+        <SettingsScreen />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Account & Security/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Change password/i }));
+    expect(screen.getByRole("dialog", { name: /Change password/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: /Change password/i })).toBeNull();
   });
 
   it("桌面端不渲染退出登录（登出唯一入口在左侧导航栏）", () => {

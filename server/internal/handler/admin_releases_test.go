@@ -28,6 +28,7 @@ func newAdminReleaseRouter(t *testing.T, db *gorm.DB) (*gin.Engine, uuid.UUID) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	adminSvc.SetReleaseRepo(repository.NewReleaseRepository(db))
 	h := NewAdminHandler(adminSvc, nil, nil, nil, zap.NewNop())
@@ -94,6 +95,30 @@ func TestAdminReleases_CreateWritesAuditLog(t *testing.T) {
 	createDraft(t, r, db, "linux", "x86_64", "0.8.0")
 	if got := countAuditLogs(t, db); got != before+1 {
 		t.Fatalf("审计日志条数 %d → %d，期望 +1", before, got)
+	}
+}
+
+// TestAdminReleases_SaveRolloutPersistsAudit 验证灰度保存同时留下可查询的审计详情。
+func TestAdminReleases_SaveRolloutPersistsAudit(t *testing.T) {
+	db := packTestDB(t)
+	r, actor := newAdminReleaseRouter(t, db)
+	id := createDraft(t, r, db, "linux", "x86_64", "0.8.0")
+	before := countAuditLogs(t, db)
+	w, resp := doPackJSON(t, r, "PATCH", "/api/v1/admin/releases/"+id, map[string]any{"rollout": 37})
+	if w.Code != http.StatusOK {
+		t.Fatalf("save rollout: status=%d resp=%v", w.Code, resp)
+	}
+	var release model.AppRelease
+	if err := db.First(&release, "id = ?", id).Error; err != nil || release.Rollout != 37 {
+		t.Fatalf("persisted rollout=%d err=%v", release.Rollout, err)
+	}
+	var audit model.AdminActionLog
+	if err := db.Where("actor_id = ? AND action = ? AND target_type = ? AND target_id = ? AND detail ->> 'rollout' = ?",
+		actor, model.AdminActionUpdateRelease, "app_release", id, "37").Take(&audit).Error; err != nil {
+		t.Fatalf("find rollout audit: %v", err)
+	}
+	if got := countAuditLogs(t, db); got != before+1 {
+		t.Fatalf("audit logs %d -> %d, want +1", before, got)
 	}
 }
 

@@ -1,4 +1,6 @@
 import { useNavigate } from "react-router-dom";
+import { isTauri } from "@tauri-apps/api/core";
+import { platform } from "@tauri-apps/plugin-os";
 import { ForgotPasswordScreen } from "@yuanchat/ui";
 import { useIsDesktop } from "@yuanchat/shared";
 import { TitleBar } from "../components/TitleBar";
@@ -9,7 +11,7 @@ import { useIsMobile } from "../hooks/useIsMobile";
  *
  * 该路由在桌面端是独立的无边框 WebviewWindow（由登录页开出），
  * 所以「返回登录」是关闭本窗口并把焦点交回主窗口，而不是路由跳转；
- * 同一套代码也打 Android 包，非 Tauri 或移动端形态下退回普通路由跳转。
+ * Android、iOS、非 Tauri 或主窗同页回退均使用普通路由跳转，不关闭主窗口。
  */
 export function ForgotPasswordPage() {
   const navigate = useNavigate();
@@ -17,20 +19,23 @@ export function ForgotPasswordPage() {
   const isMobile = useIsMobile();
 
   const goBack = async () => {
-    if (isDesktop) {
-      try {
+    try {
+      if (isTauri() && !["android", "ios"].includes(platform())) {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const main = await WebviewWindow.getByLabel("main");
-        if (main) {
-          await main.setFocus();
-          await main.center();
+        const authWindow = getCurrentWindow();
+        if (authWindow.label !== "main") {
+          const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+          const main = await WebviewWindow.getByLabel("main");
+          if (main) {
+            await main.setFocus();
+            await main.center();
+            await authWindow.close();
+            return;
+          }
         }
-        await getCurrentWindow().close();
-        return;
-      } catch {
-        /* 继续向下走 */
       }
+    } catch {
+      /* 平台或窗口 API 不可用时保留当前窗口，回退同页登录。 */
     }
     navigate("/login", { replace: true });
   };

@@ -21,6 +21,7 @@ import { useKeyboardAwareViewport } from "@yuanchat/shared";
 class FakeVisualViewport {
   height = 800;
   offsetTop = 0;
+  scale = 1;
   private listeners = new Map<string, Set<() => void>>();
 
   addEventListener(type: string, fn: () => void) {
@@ -122,6 +123,20 @@ describe("useKeyboardAwareViewport", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
+  it("新 resize 必须立即推迟旧居中计时，不能等下一帧才防抖", () => {
+    renderFocused();
+    // 聚焦的 160ms 计时将到期，但刚收到的 resize 表明 IME 仍在动画中。
+    act(() => vi.advanceTimersByTime(150));
+    act(() => vv.resizeTo(600));
+    act(() => vi.advanceTimersByTime(12));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // 动画结束后仍只滚一次；不会先用中间高度滚动，再用终态高度重滚。
+    act(() => vv.resizeTo(500));
+    act(() => vi.advanceTimersByTime(200));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
   it("每次 resize 都刷新 CSS 变量，不被居中的防抖拖慢", () => {
     renderFocused();
     act(() => {
@@ -131,6 +146,89 @@ describe("useKeyboardAwareViewport", () => {
     // 变量是即时的；此刻滚动还在防抖队列里没执行
     expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("500px");
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("原生可用高度变化时不依赖 WebView 实体视口缩放", () => {
+    let nativeHeight = 800;
+    vi.stubGlobal("__yuanchatViewport__", { height: () => nativeHeight });
+    renderFocused();
+
+    act(() => {
+      nativeHeight = 500;
+      window.dispatchEvent(new Event("yuanchat:viewport"));
+    });
+
+    expect(vv.height).toBe(800);
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("500px");
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("300px");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(200));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("WebView 提前收到键盘终态时仍跟随原生动画高度，收起同样不抢跑", () => {
+    let nativeHeight = 800;
+    vi.stubGlobal("__yuanchatViewport__", { height: () => nativeHeight });
+    renderFocused();
+
+    act(() => vv.resizeTo(500));
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("800px");
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
+    act(() => {
+      nativeHeight = 650;
+      window.dispatchEvent(new Event("yuanchat:viewport"));
+    });
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("650px");
+    act(() => {
+      nativeHeight = 500;
+      window.dispatchEvent(new Event("yuanchat:viewport"));
+    });
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("500px");
+
+    act(() => vv.resizeTo(800));
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("500px");
+    act(() => {
+      nativeHeight = 650;
+      window.dispatchEvent(new Event("yuanchat:viewport"));
+    });
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("650px");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("键盘已打开时挂载读取原生当前高度，快速收起取消旧居中", () => {
+    let nativeHeight = 500;
+    vi.stubGlobal("__yuanchatViewport__", { height: () => nativeHeight });
+    renderFocused();
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("500px");
+
+    act(() => vi.advanceTimersByTime(150));
+    act(() => {
+      nativeHeight = 800;
+      window.dispatchEvent(new Event("yuanchat:viewport"));
+    });
+    act(() => vi.advanceTimersByTime(200));
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("800px");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it.each([0, -1, NaN, Infinity, "500"])("原生无有效高度 %s 时保留标准视口", (height) => {
+    vi.stubGlobal("__yuanchatViewport__", { height: () => height });
+    renderFocused();
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("800px");
+  });
+
+  it("原生桥已退休时保留标准视口，缩放后的可见区仍是高度上限", () => {
+    const nativeHeight = vi.fn((): number => {
+      throw new Error("retired");
+    });
+    vi.stubGlobal("__yuanchatViewport__", { height: nativeHeight });
+    renderFocused();
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("800px");
+
+    nativeHeight.mockImplementation(() => 600);
+    vv.scale = 2;
+    act(() => vv.resizeTo(400));
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("300px");
   });
 
   it("输入框本来就完整可见时不滚动", () => {
@@ -152,12 +250,25 @@ describe("useKeyboardAwareViewport", () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
 
+  it("键盘快速弹收中断后以恢复的可见区判断，不执行过期居中", () => {
+    renderFocused();
+    act(() => vv.resizeTo(500));
+    act(() => vi.advanceTimersByTime(150));
+    act(() => vv.resizeTo(800));
+    act(() => vi.advanceTimersByTime(200));
+
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("800px");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it("卸载时解绑监听并清掉 CSS 变量", () => {
     const { unmount } = render(<Harness />);
     expect(vv.listenerCount()).toBeGreaterThan(0);
 
     unmount();
     expect(vv.listenerCount()).toBe(0);
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("");
+    act(() => window.dispatchEvent(new Event("yuanchat:viewport")));
     expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("");
   });
 });

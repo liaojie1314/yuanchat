@@ -1,18 +1,6 @@
-/**
- * E2EE 本地密钥存储
- *
- * @description
- * 持久化身份密钥、prekey 与各会话的棘轮状态。
- *
- * 存储介质用 localStorage：web 与 Tauri WebView 都可用，且与项目既有
- * zustand persist 一致。局限性要清楚——localStorage 明文可读，
- * 同源脚本（XSS）能拿到私钥。这是浏览器端 E2EE 的固有权衡：
- * 真正的硬件级保护需要平台 keychain，Web 端做不到。缓解手段是
- * PIN 加密备份（keyBackup.ts）确保服务器侧永远拿不到明文密钥。
- *
- * 按账号隔离：key 前缀带 userId，多账号切换互不污染。
- */
-import { fromBase64, toBase64, type KeyPair } from "./primitives";
+/** 身份/prekey/棘轮仅存认证封套；保存函数只准备写集合，不隐式提交。 */
+import { x25519, ed25519 } from "@noble/curves/ed25519.js";
+import { fromBase64, toBase64, bytesEqual, verify, type KeyPair } from "./primitives";
 import type { IdentityKeyPair, OneTimePreKey, SignedPreKey } from "./x3dh";
 import {
   deserializeSession,
@@ -20,15 +8,17 @@ import {
   type SerializedSession,
   type SessionState,
 } from "./doubleRatchet";
+import { jsonProjection, listProtectedEntries, readProtectedRow } from "../localdb/db";
+import { VaultError, type PreparedWrite, type VaultContext, type VaultLease } from "../vault/types";
+import {
+  commitVaultBatch,
+  prepareVaultDelete,
+  prepareVaultWrite,
+  withVaultWrite,
+} from "../vault/writer";
 
-const PREFIX = "yuanchat-e2ee";
-
-const identityKeyOf = (userId: string) => `${PREFIX}:${userId}:identity`;
-const sessionKeyOf = (userId: string, peerId: string) => `${PREFIX}:${userId}:session:${peerId}`;
-const enabledKeyOf = (userId: string) => `${PREFIX}:${userId}:enabled`;
-
-/** 序列化形态的本机密钥材料 */
-interface StoredIdentity {
+/** 保持旧来源及备份可识别的稳定序列化字段。 */
+export interface StoredIdentity {
   identityDHPub: string;
   identityDHSec: string;
   identitySignPub: string;
@@ -37,142 +27,234 @@ interface StoredIdentity {
   signedPreKeyPub: string;
   signedPreKeySec: string;
   signedPreKeySignature: string;
-  /** 一次性预密钥：公钥已上传服务端，私钥只在本地 */
   oneTimePreKeys: Array<{ id: number; pub: string; sec: string }>;
-  /** 下一个可用的 OTK 序号（补充时递增，避免 id 复用） */
   nextOneTimeKeyId: number;
+  publication?: { ids: number[]; attempted: boolean; expiresAt?: number };
 }
-
-/** 本机完整密钥材料（含私钥） */
+/** 本机工作副本；每次读取重新解码，失败不能固化已推进的状态。 */
 export interface LocalKeyMaterial {
   identity: IdentityKeyPair;
   signedPreKey: SignedPreKey;
   oneTimePreKeys: OneTimePreKey[];
   nextOneTimeKeyId: number;
+  publication?: { ids: number[]; attempted: boolean; expiresAt?: number };
 }
-
-function serializeKeyPair(kp: KeyPair): { pub: string; sec: string } {
-  return { pub: toBase64(kp.publicKey), sec: toBase64(kp.secretKey) };
+const address = (key: string) => ({ store: "keys" as const, key, index: {} });
+function counter(value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) throw new VaultError("corrupt");
 }
-
-function deserializeKeyPair(pub: string, sec: string): KeyPair {
-  return { publicKey: fromBase64(pub), secretKey: fromBase64(sec) };
-}
-
-/** 读本机密钥材料；未初始化返回 null */
-export function loadKeyMaterial(userId: string): LocalKeyMaterial | null {
-  const raw = localStorage.getItem(identityKeyOf(userId));
-  if (!raw) return null;
+function bytes(value: string, length = 32): Uint8Array {
   try {
-    const d = JSON.parse(raw) as StoredIdentity;
-    return {
-      identity: {
-        dhKeyPair: deserializeKeyPair(d.identityDHPub, d.identityDHSec),
-        signKeyPair: deserializeKeyPair(d.identitySignPub, d.identitySignSec),
-      },
-      signedPreKey: {
-        id: d.signedPreKeyId,
-        keyPair: deserializeKeyPair(d.signedPreKeyPub, d.signedPreKeySec),
-        signature: fromBase64(d.signedPreKeySignature),
-      },
-      oneTimePreKeys: d.oneTimePreKeys.map((k) => ({
-        id: k.id,
-        keyPair: deserializeKeyPair(k.pub, k.sec),
-      })),
-      nextOneTimeKeyId: d.nextOneTimeKeyId,
-    };
+    const result = fromBase64(value);
+    if (result.length !== length || toBase64(result) !== value) throw new Error();
+    return result;
   } catch {
-    // 存储损坏：视为未初始化，上层会重新生成（旧会话将无法解密）
-    return null;
+    throw new VaultError("corrupt");
   }
 }
-
-/** 写本机密钥材料 */
-export function saveKeyMaterial(userId: string, material: LocalKeyMaterial): void {
-  const idDH = serializeKeyPair(material.identity.dhKeyPair);
-  const idSign = serializeKeyPair(material.identity.signKeyPair);
-  const spk = serializeKeyPair(material.signedPreKey.keyPair);
-  const stored: StoredIdentity = {
-    identityDHPub: idDH.pub,
-    identityDHSec: idDH.sec,
-    identitySignPub: idSign.pub,
-    identitySignSec: idSign.sec,
+function pair(publicKey: string, secretKey: string, signing = false): KeyPair {
+  const result = { publicKey: bytes(publicKey), secretKey: bytes(secretKey) };
+  const derived = signing
+    ? ed25519.getPublicKey(result.secretKey)
+    : x25519.getPublicKey(result.secretKey);
+  if (!bytesEqual(derived, result.publicKey)) throw new VaultError("corrupt");
+  return result;
+}
+/** 完整验证身份材料，包括私公钥配对、SPK签名和单调OTK编号。 */
+export function deserializeKeyMaterial(value: StoredIdentity): LocalKeyMaterial {
+  try {
+    if (!value || !Array.isArray(value.oneTimePreKeys)) throw new VaultError("corrupt");
+    counter(value.signedPreKeyId);
+    counter(value.nextOneTimeKeyId);
+    const identity = {
+      dhKeyPair: pair(value.identityDHPub, value.identityDHSec),
+      signKeyPair: pair(value.identitySignPub, value.identitySignSec, true),
+    };
+    const signedPreKey = {
+      id: value.signedPreKeyId,
+      keyPair: pair(value.signedPreKeyPub, value.signedPreKeySec),
+      signature: bytes(value.signedPreKeySignature, 64),
+    };
+    if (
+      !verify(
+        signedPreKey.signature,
+        signedPreKey.keyPair.publicKey,
+        identity.signKeyPair.publicKey,
+      )
+    )
+      throw new VaultError("corrupt");
+    const seen = new Set<number>();
+    const oneTimePreKeys = value.oneTimePreKeys.map((key) => {
+      counter(key.id);
+      if (seen.has(key.id) || key.id >= value.nextOneTimeKeyId) throw new VaultError("corrupt");
+      seen.add(key.id);
+      return { id: key.id, keyPair: pair(key.pub, key.sec) };
+    });
+    if (
+      value.publication &&
+      (!Array.isArray(value.publication.ids) ||
+        typeof value.publication.attempted !== "boolean" ||
+        value.publication.ids.some((id) => !seen.has(id)))
+    )
+      throw new VaultError("corrupt");
+    if (value.publication?.expiresAt !== undefined) counter(value.publication.expiresAt);
+    return {
+      identity,
+      signedPreKey,
+      oneTimePreKeys,
+      nextOneTimeKeyId: value.nextOneTimeKeyId,
+      ...(value.publication
+        ? {
+            publication: {
+              ids: [...value.publication.ids],
+              attempted: value.publication.attempted,
+              ...(value.publication.expiresAt === undefined
+                ? {}
+                : { expiresAt: value.publication.expiresAt }),
+            },
+          }
+        : {}),
+    };
+  } catch (error) {
+    if (error instanceof VaultError) throw error;
+    throw new VaultError("corrupt");
+  }
+}
+/** 序列化仍使用已有字段，新增发布标记只属于本机受保护记录。 */
+export function serializeKeyMaterial(material: LocalKeyMaterial): StoredIdentity {
+  const value: StoredIdentity = {
+    identityDHPub: toBase64(material.identity.dhKeyPair.publicKey),
+    identityDHSec: toBase64(material.identity.dhKeyPair.secretKey),
+    identitySignPub: toBase64(material.identity.signKeyPair.publicKey),
+    identitySignSec: toBase64(material.identity.signKeyPair.secretKey),
     signedPreKeyId: material.signedPreKey.id,
-    signedPreKeyPub: spk.pub,
-    signedPreKeySec: spk.sec,
+    signedPreKeyPub: toBase64(material.signedPreKey.keyPair.publicKey),
+    signedPreKeySec: toBase64(material.signedPreKey.keyPair.secretKey),
     signedPreKeySignature: toBase64(material.signedPreKey.signature),
-    oneTimePreKeys: material.oneTimePreKeys.map((k) => ({
-      id: k.id,
-      ...serializeKeyPair(k.keyPair),
+    oneTimePreKeys: material.oneTimePreKeys.map((key) => ({
+      id: key.id,
+      pub: toBase64(key.keyPair.publicKey),
+      sec: toBase64(key.keyPair.secretKey),
     })),
     nextOneTimeKeyId: material.nextOneTimeKeyId,
+    ...(material.publication
+      ? {
+          publication: {
+            ids: [...material.publication.ids],
+            attempted: material.publication.attempted,
+            ...(material.publication.expiresAt === undefined
+              ? {}
+              : { expiresAt: material.publication.expiresAt }),
+          },
+        }
+      : {}),
   };
-  localStorage.setItem(identityKeyOf(userId), JSON.stringify(stored));
+  deserializeKeyMaterial(value);
+  return value;
 }
-
-/** 取出并消费指定 id 的一次性预密钥（用后从本地池移除） */
-export function consumeOneTimePreKey(userId: string, keyId: number): OneTimePreKey | undefined {
-  const material = loadKeyMaterial(userId);
-  if (!material) return undefined;
-  const idx = material.oneTimePreKeys.findIndex((k) => k.id === keyId);
-  if (idx < 0) return undefined;
-  const [used] = material.oneTimePreKeys.splice(idx, 1);
-  saveKeyMaterial(userId, material);
-  return used;
+/** 未初始化才返回null；认证或格式损坏阻止重新生成身份。 */
+export async function loadKeyMaterial(ctx: VaultContext): Promise<LocalKeyMaterial | null> {
+  const row = await readProtectedRow<StoredIdentity>(ctx, "keys", "identity");
+  return row ? deserializeKeyMaterial(row.value) : null;
 }
-
-/** 读某会话的棘轮状态 */
-export function loadSession(userId: string, peerId: string): SessionState | null {
-  const raw = localStorage.getItem(sessionKeyOf(userId, peerId));
-  if (!raw) return null;
+/** 仅准备身份封套，调用方与消息/session一起commit。 */
+export async function saveKeyMaterial(
+  lease: VaultLease,
+  material: LocalKeyMaterial,
+): Promise<PreparedWrite> {
+  const old = await readProtectedRow(lease.context, "keys", "identity");
+  return prepareVaultWrite(
+    lease.context,
+    address("identity"),
+    serializeKeyMaterial(material),
+    old?.revision ?? null,
+  );
+}
+/** OTK只从工作副本取出，认证失败不落盘消费。 */
+export function consumeOneTimePreKey(
+  material: LocalKeyMaterial,
+  keyId: number,
+): OneTimePreKey | undefined {
+  const index = material.oneTimePreKeys.findIndex((key) => key.id === keyId);
+  if (index < 0) return undefined;
+  const [key] = material.oneTimePreKeys.splice(index, 1);
+  if (material.publication)
+    material.publication.ids = material.publication.ids.filter((id) => id !== keyId);
+  return key;
+}
+/** 验证持久棘轮及跳过密钥边界，不把坏状态当无会话。 */
+export function validatedSession(value: SerializedSession): SessionState {
   try {
-    return deserializeSession(JSON.parse(raw) as SerializedSession);
-  } catch {
-    return null;
+    if (!value || !Array.isArray(value.skipped) || value.skipped.length > 1000)
+      throw new VaultError("corrupt");
+    bytes(value.rootKey);
+    pair(value.sendingPub, value.sendingSec);
+    for (const key of [value.receivingKey, value.sendChainKey, value.recvChainKey])
+      if (key !== undefined) bytes(key);
+    counter(value.ns);
+    counter(value.nr);
+    counter(value.pn);
+    const skipped = new Set<string>();
+    for (const entry of value.skipped) {
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        typeof entry[0] !== "string" ||
+        skipped.has(entry[0])
+      )
+        throw new VaultError("corrupt");
+      skipped.add(entry[0]);
+      bytes(entry[1]);
+    }
+    return deserializeSession(value);
+  } catch (error) {
+    if (error instanceof VaultError) throw error;
+    throw new VaultError("corrupt");
   }
 }
-
-/** 写某会话的棘轮状态（每收发一条消息后都要落盘，否则重启会话即失效） */
-export function saveSession(userId: string, peerId: string, state: SessionState): void {
-  localStorage.setItem(sessionKeyOf(userId, peerId), JSON.stringify(serializeSession(state)));
+/** 读取独立棘轮工作副本，不存在才返回null。 */
+export async function loadSession(ctx: VaultContext, peerId: string): Promise<SessionState | null> {
+  const row = await readProtectedRow<SerializedSession>(ctx, "keys", `session:${peerId}`);
+  return row ? validatedSession(row.value) : null;
 }
-
-/** 删除某会话（对方重置密钥导致无法解密时清理重建） */
-export function deleteSession(userId: string, peerId: string): void {
-  localStorage.removeItem(sessionKeyOf(userId, peerId));
+/** 只准备棘轮封套，禁止在发送草稿提交前单独推进。 */
+export async function saveSession(
+  lease: VaultLease,
+  peerId: string,
+  state: SessionState,
+): Promise<PreparedWrite> {
+  const key = `session:${peerId}`;
+  const old = await readProtectedRow(lease.context, "keys", key);
+  const value = jsonProjection(serializeSession(state));
+  validatedSession(value);
+  return prepareVaultWrite(lease.context, address(key), value, old?.revision ?? null);
 }
-
-/** 列出所有已建立会话的对端 id（备份用） */
-export function listSessionPeers(userId: string): string[] {
-  const prefix = `${PREFIX}:${userId}:session:`;
-  const peers: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(prefix)) peers.push(key.slice(prefix.length));
-  }
-  return peers;
+/** 显式重置只准备已有session删除，身份与可读历史保留。 */
+export async function deleteSession(lease: VaultLease, peerId: string): Promise<PreparedWrite> {
+  const key = `session:${peerId}`;
+  const old = await readProtectedRow(lease.context, "keys", key);
+  if (!old) throw new VaultError("conflict");
+  return prepareVaultDelete(lease.context, address(key), old.revision);
 }
-
-/** E2EE 开关（灰度：默认关闭，用户主动开启） */
-export function isE2EEEnabled(userId: string): boolean {
-  return localStorage.getItem(enabledKeyOf(userId)) === "1";
+/** 一致快照列举当前peer，备份不能扫描明文localStorage。 */
+export async function listSessionPeers(ctx: VaultContext): Promise<string[]> {
+  return (await listProtectedEntries<SerializedSession>(ctx, "keys", "session:")).map((entry) => {
+    validatedSession(entry.value);
+    return entry.key.slice(8);
+  });
 }
-
-export function setE2EEEnabled(userId: string, enabled: boolean): void {
-  if (enabled) {
-    localStorage.setItem(enabledKeyOf(userId), "1");
-  } else {
-    localStorage.removeItem(enabledKeyOf(userId));
-  }
+/** 未设置默认关闭；坏开关不能映射false。 */
+export async function isE2EEEnabled(ctx: VaultContext): Promise<boolean> {
+  const row = await readProtectedRow<boolean>(ctx, "keys", "enabled");
+  if (row && typeof row.value !== "boolean") throw new VaultError("corrupt");
+  return row?.value ?? false;
 }
-
-/** 清空该账号的全部 E2EE 数据（登出/重置时用） */
-export function clearAllKeys(userId: string): void {
-  const prefix = `${PREFIX}:${userId}:`;
-  const doomed: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(prefix)) doomed.push(key);
-  }
-  for (const key of doomed) localStorage.removeItem(key);
+/** 修改传输开关不删除身份/棘轮；本地记录始终受保护。 */
+export async function setE2EEEnabled(ctx: VaultContext, enabled: boolean): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const old = await readProtectedRow(ctx, "keys", "enabled");
+    await commitVaultBatch(lease, [
+      await prepareVaultWrite(ctx, address("enabled"), enabled, old?.revision ?? null),
+    ]);
+  });
 }

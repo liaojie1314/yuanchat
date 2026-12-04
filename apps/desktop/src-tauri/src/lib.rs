@@ -1,4 +1,5 @@
 mod local_file;
+mod local_vault;
 
 #[cfg(target_os = "linux")]
 mod native_rtc;
@@ -58,6 +59,27 @@ fn allow_media(window: &tauri::WebviewWindow) {
     }
 }
 
+/// 用触发搜索的原生输入时间显示并激活搜索窗，避免 GNOME 拒绝过旧的聚焦请求。
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn present_search_window(app: tauri::AppHandle) -> Result<(), String> {
+    use gtk::prelude::*;
+    use tauri::Manager;
+
+    let window = app
+        .get_webview_window("search")
+        .ok_or("搜索窗口已关闭")?
+        .gtk_window()
+        .map_err(|error| error.to_string())?;
+    // Tao 在最小化时跳过聚焦，GTK 的 present 将恢复和聚焦合为一次请求。
+    let timestamp = window
+        .display()
+        .downcast::<gdkx11::X11Display>()
+        .map_or_else(|_| gtk::current_event_time(), |display| display.user_time());
+    window.present_with_time(timestamp);
+    Ok(())
+}
+
 /// 用系统默认应用打开外部 http(s) URL（前端点「下载文件」时交给浏览器/下载管理器）。
 ///
 /// 为什么不直接用 `@tauri-apps/plugin-shell` 的 JS `open`：那条命令
@@ -110,15 +132,29 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(local_file::init())
+        .plugin(local_vault::init())
         .plugin(tauri_plugin_http::init());
 
     // Linux 的通话媒体面走进程内 GStreamer（WebKitGTK 没有 RTCPeerConnection），
     // 其余平台的 WebView 自带 WebRTC，不注册这组命令。
-    // invoke_handler 只认最后一次调用，所以两个分支各自带上 open_external
-    // 与 local_file 的两个命令
+    // invoke_handler 只认最后一次调用，所以两个分支都登记保险库与原有应用命令
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         open_external,
+        present_search_window,
+        local_vault::local_vault_create,
+        local_vault::local_vault_unlock,
+        local_vault::local_vault_file_create,
+        local_vault::local_vault_file_write,
+        local_vault::local_vault_file_read,
+        local_vault::local_vault_file_read_manifest,
+        local_vault::local_vault_file_finish,
+        local_vault::local_vault_file_remove,
+        local_vault::local_vault_legacy_list,
+        local_vault::local_vault_legacy_read,
+        local_vault::local_vault_legacy_remove,
+        local_vault::local_vault_legacy_quarantine,
+        local_vault::local_vault_quarantine_verify,
         local_file::open_local_file,
         local_file::install_apk,
         local_file::get_download_directory,
@@ -134,6 +170,8 @@ pub fn run() {
         native_rtc::native_rtc_add_candidate,
         native_rtc::native_rtc_set_muted,
         native_rtc::native_rtc_set_camera,
+        native_rtc::native_rtc_camera_devices,
+        native_rtc::native_rtc_select_camera,
         native_rtc::native_rtc_close,
         native_rtc::native_rtc_close_all,
     ]);
@@ -141,11 +179,28 @@ pub fn run() {
     #[cfg(not(target_os = "linux"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         open_external,
+        local_vault::local_vault_create,
+        local_vault::local_vault_unlock,
+        local_vault::local_vault_file_create,
+        local_vault::local_vault_file_write,
+        local_vault::local_vault_file_read,
+        local_vault::local_vault_file_read_manifest,
+        local_vault::local_vault_file_finish,
+        local_vault::local_vault_file_remove,
+        local_vault::local_vault_legacy_list,
+        local_vault::local_vault_legacy_read,
+        local_vault::local_vault_legacy_remove,
+        local_vault::local_vault_legacy_quarantine,
+        local_vault::local_vault_quarantine_verify,
         local_file::open_local_file,
         local_file::install_apk,
         local_file::get_download_directory,
         local_file::choose_download_directory,
-        local_file::reset_download_directory
+        local_file::reset_download_directory,
+        #[cfg(target_os = "android")]
+        local_file::android_supported_abis,
+        #[cfg(target_os = "android")]
+        local_file::export_android_download
     ]);
 
     builder

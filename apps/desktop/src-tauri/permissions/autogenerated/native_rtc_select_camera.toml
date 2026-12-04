@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-rtc-select-camera"
+description = "Enables the native_rtc_select_camera command without any pre-configured scope."
+commands.allow = ["native_rtc_select_camera"]
+
+[[permission]]
+identifier = "deny-native-rtc-select-camera"
+description = "Denies the native_rtc_select_camera command without any pre-configured scope."
+commands.deny = ["native_rtc_select_camera"]

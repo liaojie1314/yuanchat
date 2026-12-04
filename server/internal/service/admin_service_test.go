@@ -54,6 +54,7 @@ func newAdminService(db *gorm.DB) *AdminService {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 }
 
@@ -66,7 +67,7 @@ func TestAdminBanUnbanUser(t *testing.T) {
 	victim := newAdminTestUser(t, db, "Victim", model.RoleUser)
 
 	// 封禁
-	if err := svc.BanUser(ctx, admin.ID, victim.ID); err != nil {
+	if _, err := svc.BanUser(ctx, admin.ID, victim.ID); err != nil {
 		t.Fatalf("BanUser: %v", err)
 	}
 	var got model.User
@@ -99,12 +100,63 @@ func TestAdminBanUnbanUser(t *testing.T) {
 	}
 }
 
+// TestAdminBanRevokesFromSharedService 覆盖直接封禁与举报路径的同一吊销边界。
+func TestAdminBanRevokesFromSharedService(t *testing.T) {
+	for _, viaReport := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "report"}[viaReport], func(t *testing.T) {
+			db := adminTestDB(t)
+			svc := newAdminService(db)
+			admin := newAdminTestUser(t, db, "BanOp", model.RoleAdmin)
+			victim := newAdminTestUser(t, db, "BanTarget", model.RoleUser)
+			if err := db.Model(victim).Update("token_version", 6).Error; err != nil {
+				t.Fatal(err)
+			}
+			called := 0
+			svc.revokeSessions = func(uid uuid.UUID, version int) int {
+				called++
+				var stored model.User
+				if err := db.First(&stored, "id = ?", uid).Error; err != nil {
+					t.Fatal(err)
+				}
+				if uid != victim.ID || version != 7 || stored.TokenVersion != 7 || stored.Status != model.UserStatusDisabled {
+					t.Fatal("必须先写入封禁和新版本，再按新版本吊销")
+				}
+				return 2
+			}
+			ctx := context.Background()
+			if viaReport {
+				report := &model.Report{ID: uuid.New(), ReporterID: admin.ID, TargetType: model.ReportTargetUser, TargetID: victim.ID, Reason: "test"}
+				if err := db.Create(report).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.HandleReport(ctx, admin.ID, report.ID, true); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if n, err := svc.BanUser(ctx, admin.ID, victim.ID); err != nil || n != 2 {
+					t.Fatalf("closed=%d err=%v", n, err)
+				}
+			}
+			if called != 1 {
+				t.Fatalf("吊销次数=%d", called)
+			}
+			if err := svc.UnbanUser(ctx, admin.ID, victim.ID); err != nil {
+				t.Fatal(err)
+			}
+			version, err := repository.NewUserRepository(db).TokenVersion(ctx, victim.ID)
+			if err != nil || version != 7 || called != 1 {
+				t.Fatalf("解封不能恢复旧版本或再次踢线: version=%d calls=%d err=%v", version, called, err)
+			}
+		})
+	}
+}
+
 func TestAdminBanSelfRejected(t *testing.T) {
 	db := adminTestDB(t)
 	svc := newAdminService(db)
 
 	admin := newAdminTestUser(t, db, "AdminSelf", model.RoleAdmin)
-	if err := svc.BanUser(context.Background(), admin.ID, admin.ID); err != ErrAdminSelfBan {
+	if _, err := svc.BanUser(context.Background(), admin.ID, admin.ID); err != ErrAdminSelfBan {
 		t.Fatalf("BanUser(self) = %v, want ErrAdminSelfBan", err)
 	}
 }
@@ -114,7 +166,7 @@ func TestAdminBanNotFound(t *testing.T) {
 	svc := newAdminService(db)
 
 	admin := newAdminTestUser(t, db, "AdminNF", model.RoleAdmin)
-	if err := svc.BanUser(context.Background(), admin.ID, uuid.New()); err != ErrUserNotFound {
+	if _, err := svc.BanUser(context.Background(), admin.ID, uuid.New()); err != ErrUserNotFound {
 		t.Fatalf("BanUser(missing) = %v, want ErrUserNotFound", err)
 	}
 }
@@ -178,7 +230,7 @@ func TestBannedUserCannotLogin(t *testing.T) {
 func TestHandleReportTakesDownStickerPack(t *testing.T) {
 	db := adminTestDB(t)
 	repo := repository.NewAdminRepository(db)
-	svc := NewAdminService(repo, repository.NewConversationRepository(db), repository.NewUserRepository(db), repository.NewFlaggedUGCRepository(db), zap.NewNop())
+	svc := NewAdminService(repo, repository.NewConversationRepository(db), repository.NewUserRepository(db), repository.NewFlaggedUGCRepository(db), zap.NewNop(), func(uuid.UUID, int) int { return 0 })
 	ctx := context.Background()
 
 	admin := newAdminTestUser(t, db, "TakedownAdmin", model.RoleAdmin)

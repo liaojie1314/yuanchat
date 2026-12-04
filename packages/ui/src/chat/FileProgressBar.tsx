@@ -19,6 +19,7 @@ import { useTranslation } from "react-i18next";
 import { getFileSink, showToast, useDownloadStore } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
 import { ConfirmDialog } from "../primitives/ConfirmDialog";
+import { DownloadedFilesDialog } from "../download/DownloadedFilesDialog";
 
 /** 已弹过「已保存到」的 messageId：聊天层与相册层可能同时挂载同一条，只弹一次 */
 const savedToasts = new Set<string>();
@@ -43,6 +44,7 @@ export function FileProgressBar({
   const { t } = useTranslation();
   const entry = useDownloadStore((s) => s.entries[messageId]);
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
+  const androidLocation = !!getFileSink().exportDownload;
 
   // 完成即提示实际位置，Web 的本页引用必须先经句柄转换成可读目录与文件名。
   useEffect(() => {
@@ -53,11 +55,16 @@ export function FileProgressBar({
     }
     if (!entry.savedPath || entry.restored || savedToasts.has(messageId)) return;
     const sink = getFileSink();
-    const path = sink.describe ? sink.describe(entry.savedPath) : entry.savedPath;
+    const path =
+      androidLocation && entry.attachment
+        ? t("download.directoryNativeName")
+        : sink.describe
+          ? sink.describe(entry.savedPath)
+          : entry.savedPath;
     if (!path) return;
     savedToasts.add(messageId);
     showToast("info", t("chat.file.savedTo", { path }));
-  }, [entry, messageId, t]);
+  }, [entry, messageId, androidLocation, t]);
 
   const progress = entry && entry.phase !== "done" && entry.phase !== "canceled" ? entry : null;
   const percent =
@@ -121,7 +128,10 @@ export function FileProgressBar({
           </div>
         )}
       </div>
-      {(errorDetails !== null || location) &&
+      {location && androidLocation && (
+        <DownloadedFilesDialog messageId={messageId} onClose={closeDetails} />
+      )}
+      {(errorDetails !== null || (location && !androidLocation)) &&
         createPortal(
           <div className="break-words">
             <ConfirmDialog

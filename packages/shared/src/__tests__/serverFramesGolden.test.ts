@@ -14,15 +14,24 @@
  *   语义不同，勿混用；两者都只能 `new Date(s).getTime()` 后比较，
  *   PATCH 直出 UTC 而历史端点带 +08:00 偏移，字符串比较必错。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useMessageStore } from "../store/messageStore";
 import { useCallStore } from "../store/callStore";
 import { useMomentsStore } from "../store/momentsStore";
+import { useContactStore } from "../store/contactStore";
 import type { ChatMessage } from "../store/messageStore";
 import type { ServerFrames } from "../ws/chatSocket";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import { currentVault } from "../vault/runtime";
+import { persistMessages } from "../store/messageLocalSync";
+
+beforeEach(async () => {
+  await openStoreFixture([]);
+});
+afterEach(() => closeStoreFixture());
 
 const GOLDEN_PATH = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -58,6 +67,49 @@ function seed(convId: string, msg: Partial<ChatMessage> & { id: string }): void 
 }
 
 describe("server-frames golden 契约", () => {
+  it("公开资料帧只含昵称与头像，显式 null 清除联系人旧头像", () => {
+    const raw = frameOf("user.profile_updated");
+    expect(Object.keys(raw).sort()).toEqual(["avatar_url", "id", "nickname"]);
+    const p: ServerFrames["user.profile_updated"] = {
+      id: String(raw.id),
+      nickname: String(raw.nickname),
+      avatar_url: raw.avatar_url as string | null,
+    };
+    expect(p.avatar_url).toBeNull();
+    useContactStore.setState({
+      profiles: {},
+      friends: [
+        { id: p.id, nickname: "旧名", avatarUrl: "/old.png", shortId: 1, conversationId: null },
+      ],
+    });
+    useContactStore
+      .getState()
+      .applyProfile({ id: p.id, nickname: p.nickname, avatarUrl: p.avatar_url });
+    expect(useContactStore.getState().friends[0]).toMatchObject({
+      nickname: p.nickname,
+      avatarUrl: null,
+    });
+  });
+
+  it("消息接收帧保留可选头像快照，既有字段集合不丢失", () => {
+    const raw = frameOf("message.receive");
+    expect(Object.keys(raw).sort()).toEqual(
+      [
+        "message_id",
+        "conversation_id",
+        "sender_id",
+        "sender_nickname",
+        "content",
+        "seq",
+        "timestamp",
+        "reply_to_id",
+        "mentions",
+        "client_msg_id",
+        "sender_avatar_url",
+      ].sort(),
+    );
+    expect(typeof raw.sender_avatar_url).toBe("string");
+  });
   it("契约含 message.edited 与 message.recalled 两个用例", () => {
     const types = golden.cases.map((c) => c.frame.type);
     expect(types).toContain("message.edited");
@@ -91,7 +143,7 @@ describe("server-frames golden 契约", () => {
       expect(Number.isFinite(new Date(String(raw.edited_at)).getTime())).toBe(true);
     });
 
-    it("喂进 applyEdited 后正文被替换、edited 置位、editCount 同步", () => {
+    it("喂进 applyEdited 后正文被替换、edited 置位、editCount 同步", async () => {
       // 逐字段搬进前端类型：契约或类型任一侧改名，这段就编译不过 / 断言变 undefined
       const p: ServerFrames["message.edited"] = {
         message_id: raw.message_id as string,
@@ -102,8 +154,15 @@ describe("server-frames golden 契约", () => {
         edit_count: raw.edit_count as number,
       };
       seed(p.conversation_id, { id: p.message_id, text: "编辑前", seq: p.seq });
+      await persistMessages(
+        currentVault(),
+        p.conversation_id,
+        useMessageStore.getState().messagesByConv[p.conversation_id],
+      );
 
-      useMessageStore.getState().applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
+      await useMessageStore
+        .getState()
+        .applyEdited(p.conversation_id, p.message_id, p.text, p.edit_count);
 
       const m = useMessageStore.getState().messagesByConv[p.conversation_id][0];
       expect(m.text).toBe(p.text);
@@ -130,7 +189,7 @@ describe("server-frames golden 契约", () => {
       expect(typeof raw.operator_nickname).toBe("string");
     });
 
-    it("喂进 applyRecall 后 recalled 置位、正文清空并留底供重新编辑", () => {
+    it("喂进 applyRecall 后 recalled 置位、正文清空并留底供重新编辑", async () => {
       const p: ServerFrames["message.recalled"] = {
         message_id: raw.message_id as string,
         conversation_id: raw.conversation_id as string,
@@ -140,7 +199,9 @@ describe("server-frames golden 契约", () => {
       };
       seed(p.conversation_id, { id: p.message_id, text: "撤回前", seq: p.seq });
 
-      useMessageStore.getState().applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
+      await useMessageStore
+        .getState()
+        .applyRecall(p.conversation_id, p.message_id, p.operator_nickname);
 
       const m = useMessageStore.getState().messagesByConv[p.conversation_id][0];
       expect(m.recalled).toBe(true);

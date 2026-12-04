@@ -17,7 +17,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 async function dispatchKey(
@@ -52,7 +52,7 @@ test.describe("命令面板", () => {
   test.beforeEach(async ({ page }) => {
     await setAuth(page);
     await waitForMSW(page);
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
   });
 
   test("Ctrl+K 打开，空输入时列出快捷动作", async ({ page }) => {

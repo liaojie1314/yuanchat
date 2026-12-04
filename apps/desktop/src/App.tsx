@@ -16,6 +16,7 @@ import {
   useDesktopStore,
   useIsDesktop,
   useKeyboardAwareViewport,
+  useVaultStore,
 } from "@yuanchat/shared";
 import { TitleBar } from "./components/TitleBar";
 import { useIsMobile } from "./hooks/useIsMobile";
@@ -29,6 +30,7 @@ import {
 import { EXIT_CONFIRM_MS, useAndroidBack } from "./hooks/useAndroidBack";
 import { ExitHint } from "./components/ExitHint";
 import { windowSizing } from "./window/windowSizing";
+import { isVaultWindowTicketCurrent } from "./vault/windowAccess";
 
 const ChatPage = lazy(() => import("./pages/ChatPage").then((m) => ({ default: m.ChatPage })));
 const ContactsPage = lazy(() =>
@@ -126,8 +128,9 @@ function App() {
   // 不再注册开窗逻辑，也不安装托盘/不吃窗口尺寸复位（见下方三个 effect）
   const isSearchWindow = pathname === "/search-window";
   const isStandaloneWindow = isCallWindow || isSearchWindow;
-  useCallWindow(!isMobile && !isStandaloneWindow);
-  useSearchWindow(!isMobile && !isStandaloneWindow);
+  const vaultReady = useVaultStore((s) => s.snapshot.phase === "ready");
+  useCallWindow(vaultReady && !isMobile && !isStandaloneWindow);
+  useSearchWindow(vaultReady && !isMobile && !isStandaloneWindow);
 
   // 移动端软键盘弹出时把内容顶起（桌面端 / 旧 WebView 自动降级为无操作）
   useKeyboardAwareViewport();
@@ -223,7 +226,7 @@ function App() {
   // 会话视图由 conversationStore.activeId 驱动、ChatScreen 不消费 /chat/:id 路由
   // 参数，只 navigate 界面不会切换（托盘跳转踩过的同一个坑）。
   useEffect(() => {
-    if (!isDesktop || isMobile || !isAuthenticated || isStandaloneWindow) return;
+    if (!isDesktop || isMobile || !isAuthenticated || !vaultReady || isStandaloneWindow) return;
     let dispose: (() => void) | undefined;
     let cancelled = false;
     void (async () => {
@@ -233,6 +236,7 @@ function App() {
         if (cancelled || getCurrentWindow().label !== "main") return;
         const { listen } = await import("@tauri-apps/api/event");
         const unlisten = await listen<SearchNavigatePayload>(SEARCH_NAVIGATE_EVENT, (e) => {
+          if (cancelled || !isVaultWindowTicketCurrent("search", e.payload?.windowNonce)) return;
           applySearchNavigation(e.payload, navigateRef.current);
           // 搜索窗口关了自己之后焦点不一定自动回落（视窗口管理器而定），显式带回主窗口
           void getCurrentWindow()
@@ -250,7 +254,7 @@ function App() {
       cancelled = true;
       dispose?.();
     };
-  }, [isDesktop, isMobile, isAuthenticated, isStandaloneWindow]);
+  }, [isDesktop, isMobile, isAuthenticated, vaultReady, isStandaloneWindow]);
 
   // 托盘 + 系统未读角标：仅主窗口安装（桌面 app、已登录）。登出时本 effect
   // 的清理函数会卸掉托盘并清角标，否则登出后托盘还挂着旧账号的未读数

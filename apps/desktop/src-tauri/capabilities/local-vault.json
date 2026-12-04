@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local-vault",
+  "description": "保险库钥匙与密文文件只向主窗口开放。",
+  "windows": ["main"],
+  "permissions": [
+    "allow-local-vault-create",
+    "allow-local-vault-unlock",
+    "allow-local-vault-file-create",
+    "allow-local-vault-file-write",
+    "allow-local-vault-file-read",
+    "allow-local-vault-file-read-manifest",
+    "allow-local-vault-file-finish",
+    "allow-local-vault-file-remove",
+    "allow-local-vault-legacy-list",
+    "allow-local-vault-legacy-read",
+    "allow-local-vault-legacy-remove",
+    "allow-local-vault-legacy-quarantine",
+    "allow-local-vault-quarantine-verify"
+  ]
+}
