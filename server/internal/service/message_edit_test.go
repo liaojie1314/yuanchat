@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
+	"github.com/yuanchat/server/internal/testutil"
 	"gorm.io/gorm"
 )
 
@@ -27,7 +28,12 @@ type editFixture struct {
 // newEditFixture 播种编辑用例所需的会话/成员/消息，句柄为用例级事务（结束回滚）。
 func newEditFixture(t *testing.T) *editFixture {
 	t.Helper()
-	db := testDB(t)
+	return newEditFixtureDB(t, testDB(t))
+}
+
+// newEditFixtureDB 播种数据，允许并发用例传入多连接的测试库。
+func newEditFixtureDB(t *testing.T, db *gorm.DB) *editFixture {
+	t.Helper()
 	sender := newTestUser(t, db, "edit-sender")
 	other := newTestUser(t, db, "edit-other")
 	stranger := newTestUser(t, db, "edit-stranger-x")
@@ -137,6 +143,47 @@ func TestEditUpdatesContentAndWritesHistory(t *testing.T) {
 	}
 	if versions[1].Text != "改后文本" || !versions[1].Current {
 		t.Errorf("versions[1] = %+v, want current 改后文本", versions[1])
+	}
+}
+
+// TestEditConcurrentSameText 验证并发提交同一正文只会产生一次编辑。
+func TestEditConcurrentSameText(t *testing.T) {
+	f := newEditFixtureDB(t, testutil.NewPooledDB(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const workers = 8
+	const newText = "并发编辑"
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	for range workers {
+		go func() {
+			<-start
+			_, err := f.svc.Edit(ctx, f.senderID, f.msgID, newText)
+			results <- err
+		}()
+	}
+	// 同时放行，较晚的调用可能直接读到新正文，两条路径都应返回 ErrEditNoChange。
+	close(start)
+	successes := 0
+	for range workers {
+		err := <-results
+		if err == nil {
+			successes++
+		} else if !errors.Is(err, ErrEditNoChange) {
+			t.Errorf("Edit: %v, want ErrEditNoChange for duplicate edits", err)
+		}
+	}
+	if successes != 1 {
+		t.Errorf("successful edits = %d, want 1", successes)
+	}
+
+	versions, err := f.svc.EditHistory(ctx, f.senderID, f.msgID)
+	if err != nil {
+		t.Fatalf("EditHistory: %v", err)
+	}
+	if len(versions) != 2 || versions[0].Version != 1 || versions[0].Text != "原始文本" ||
+		versions[1].Version != 2 || versions[1].Text != newText || !versions[1].Current {
+		t.Errorf("versions = %+v, want the original and one new current version", versions)
 	}
 }
 

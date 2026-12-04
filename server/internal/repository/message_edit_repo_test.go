@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/testutil"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // jsonText 解出 jsonb 内容里的 text 字段。
@@ -139,6 +141,101 @@ func TestEditWithHistoryCASRejectsStaleCount(t *testing.T) {
 	}
 	if len(edits) != 1 {
 		t.Errorf("len(edits) = %d, want 1 (stale edit must not leave a row)", len(edits))
+	}
+}
+
+// TestEditWithHistoryCASConcurrent 验证两个连接竞争同一版本时只有一个编辑落库。
+func TestEditWithHistoryCASConcurrent(t *testing.T) {
+	db := testutil.NewPooledDB(t)
+	repo := NewMessageRepository(db)
+	convID, senderID := seedConvAndUser(t, db)
+	msgID := seedEditableMessage(t, repo, convID, senderID)
+	otherID := seedEditableMessage(t, repo, convID, senderID)
+
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// 用第三个连接持有行锁，直到两个编辑都在 PostgreSQL 等待同一行。
+	lock := db.WithContext(ctx).Begin()
+	defer lock.Rollback()
+	if err := lock.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+		Take(&model.Message{}, "id = ?", msgID).Error; err != nil {
+		t.Fatalf("lock message: %v", err)
+	}
+
+	const original = `{"text":"原始文本"}`
+	contents := []string{`{"text":"并发甲"}`, `{"text":"并发乙"}`}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	results := make([]outcome, len(contents))
+	editedAt := time.Now()
+	for i, content := range contents {
+		workers.Go(func() {
+			ok, err := repo.EditWithHistory(ctx, msgID, original, content, 0, false, editedAt)
+			results[i] = outcome{ok: ok, err: err}
+		})
+	}
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting int
+		err := db.WithContext(ctx).Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+			AND query LIKE 'UPDATE "messages" %'`).Scan(&waiting).Error
+		if err != nil {
+			t.Fatalf("inspect waiting updates: %v", err)
+		}
+		if waiting == len(contents) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("observed %d of %d concurrent updates: %v", waiting, len(contents), ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	// 同会话另一条消息在争用期间仍可独立提交。
+	if ok, err := repo.EditWithHistory(ctx, otherID, original, contents[0], 0, false, editedAt); err != nil || !ok {
+		t.Fatalf("edit independent message: ok=%v, err=%v", ok, err)
+	}
+	if err := lock.Rollback().Error; err != nil {
+		t.Fatalf("release message lock: %v", err)
+	}
+	workers.Wait()
+
+	var winner string
+	for i, result := range results {
+		if result.err != nil {
+			t.Fatalf("edit %d: %v", i, result.err)
+		}
+		if result.ok {
+			if winner != "" {
+				t.Fatal("both concurrent edits succeeded")
+			}
+			winner = jsonText(t, contents[i])
+		}
+	}
+	if winner == "" {
+		t.Fatal("neither concurrent edit succeeded")
+	}
+	got, err := repo.FindByID(ctx, msgID)
+	if err != nil || got == nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if text := jsonText(t, got.Content); got.EditCount != 1 || text != winner {
+		t.Errorf("message text=%q, count=%d, want text=%q, count=1", text, got.EditCount, winner)
+	}
+	edits, err := repo.ListEdits(ctx, msgID)
+	if err != nil {
+		t.Fatalf("ListEdits: %v", err)
+	}
+	if len(edits) != 1 || edits[0].Version != 1 || jsonText(t, edits[0].OldContent) != jsonText(t, original) {
+		t.Errorf("history = %+v, want one version of the original text", edits)
 	}
 }
 
