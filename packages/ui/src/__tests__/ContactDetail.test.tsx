@@ -28,8 +28,8 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../shared/src/api/users", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../shared/src/api/users")>()),
+vi.mock("@yuanchat/shared/api/users", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   fetchPublicProfile: () => fetchPublicProfile(),
 }));
 

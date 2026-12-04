@@ -16,7 +16,7 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import type { ChatMessage, DownloadEntry } from "../../../packages/shared/src";
+import type { ChatMessage, DownloadEntry } from "@yuanchat/shared";
 import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 

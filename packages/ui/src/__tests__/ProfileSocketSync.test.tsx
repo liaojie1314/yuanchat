@@ -11,12 +11,12 @@ import { useChatBootstrap } from "@yuanchat/shared/hooks/useChatBootstrap";
 import { readyUiVault, seedUiConversations, closeUiVault } from "./vaultFixture";
 
 // 本测试只隔离启动时的磁盘和 REST 拉取，WS 分发、登录与联系人 Store 使用实际实现。
-vi.mock("../../../shared/src/store/localStoreLifecycle", async (original) => ({
-  ...(await original<typeof import("../../../shared/src/store/localStoreLifecycle")>()),
+vi.mock("@yuanchat/shared/store/localStoreLifecycle", async (original) => ({
+  ...(await original<typeof import("@yuanchat/shared/store/localStoreLifecycle")>()),
   startLocalStore: async () => undefined,
   reconcileOnForeground: () => undefined,
 }));
-vi.mock("../../../shared/src/api/presence", () => ({ fetchPresence: async () => [] }));
+vi.mock("@yuanchat/shared/api/presence", () => ({ fetchPresence: async () => [] }));
 
 class Socket {
   static instances: Socket[] = [];

@@ -3,6 +3,8 @@ import { beforeAll, afterAll, beforeEach, afterEach, expect, it, vi } from "vite
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import {
+  apiGet,
+  fetchFriends,
   runBackInterceptors,
   searchMessages,
   useAuthStore,
@@ -13,8 +15,6 @@ import {
 } from "@yuanchat/shared";
 import { server } from "@yuanchat/shared/mocks/server";
 import i18n from "@yuanchat/design-system/i18n";
-import { fetchFriends } from "../../../../shared/src/api/contacts";
-import { apiGet } from "../../../../shared/src/api/client";
 import WebApp from "../../../../../apps/web/src/App";
 import { readyUiVault, seedUiConversations, closeUiVault } from "../../__tests__/vaultFixture";
 

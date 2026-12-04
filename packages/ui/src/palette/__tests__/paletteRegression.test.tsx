@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { useContactStore, useConversationStore } from "@yuanchat/shared";
 import i18n from "@yuanchat/design-system/i18n";
-import * as searchApi from "../../../../shared/src/api/search";
+import * as shared from "@yuanchat/shared";
 import type { MessageSearchResponse } from "@yuanchat/shared";
 import { CommandPalette } from "../CommandPalette";
 import { ChatScreen } from "../../chat/ChatScreen";
@@ -29,7 +29,7 @@ afterEach(() => {
 it.each(["托", "托盘", "AI", "🙂", "%", "_"])(
   "非空查询 %s 发消息检索请求并展示结果",
   async (query) => {
-    const search = vi.spyOn(searchApi, "searchMessages").mockResolvedValue({
+    const search = vi.spyOn(shared, "searchMessages").mockResolvedValue({
       results: [
         {
           message_id: "hit",
@@ -64,7 +64,7 @@ it.each([undefined, "c1"])(
   async (conversationId) => {
     vi.useFakeTimers();
     const search = vi
-      .spyOn(searchApi, "searchMessages")
+      .spyOn(shared, "searchMessages")
       .mockResolvedValue({ results: [], has_more: false });
     render(
       <MemoryRouter>
@@ -154,7 +154,7 @@ it("建群动作打开现有建群弹窗，而不只是跳到通讯录", async (
 
 it("清空后输入短查询，旧在途请求不能在新防抖窗口落地", async () => {
   let finish!: (response: MessageSearchResponse) => void;
-  vi.spyOn(searchApi, "searchMessages").mockImplementation(
+  vi.spyOn(shared, "searchMessages").mockImplementation(
     () =>
       new Promise((resolve) => {
         finish = resolve;
@@ -192,7 +192,7 @@ it("清空后输入短查询，旧在途请求不能在新防抖窗口落地", a
 
 it("已有短查询在好友加载后自动刷新，不要求重新输入", async () => {
   vi.useFakeTimers();
-  vi.spyOn(searchApi, "searchMessages").mockResolvedValue({ results: [], has_more: false });
+  vi.spyOn(shared, "searchMessages").mockResolvedValue({ results: [], has_more: false });
   render(
     <MemoryRouter>
       <CommandPalette variant="window" onClose={() => {}} />
@@ -239,7 +239,7 @@ it.each(["toggle-theme", "logout"])("独立窗口的 %s 交给主窗口，不改
 it("快速搜索不闪骨架或空态，慢搜索骨架至少稳定显示 250ms", async () => {
   vi.useFakeTimers();
   let finish!: (response: MessageSearchResponse) => void;
-  vi.spyOn(searchApi, "searchMessages").mockImplementation(
+  vi.spyOn(shared, "searchMessages").mockImplementation(
     () =>
       new Promise((resolve) => {
         finish = resolve;
@@ -284,7 +284,7 @@ it.each([
 ])("范围 %s → %s 的旧响应不能串入新范围", async (from, to) => {
   vi.useFakeTimers();
   let finish!: (response: MessageSearchResponse) => void;
-  vi.spyOn(searchApi, "searchMessages").mockImplementation(
+  vi.spyOn(shared, "searchMessages").mockImplementation(
     () =>
       new Promise((resolve) => {
         finish = resolve;

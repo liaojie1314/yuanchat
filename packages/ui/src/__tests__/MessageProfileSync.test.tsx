@@ -2,9 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useAuthStore, useContactStore, useConversationStore } from "@yuanchat/shared";
-import type { ChatMessage } from "@yuanchat/shared";
+import type { ChatMessage, fetchFriends } from "@yuanchat/shared";
 import { MessageBubble } from "../chat/MessageBubble";
-import * as contactsApi from "../../../shared/src/api/contacts";
 import { closeUiVault, readyUiVault } from "./vaultFixture";
 
 // 图片解码不属于资料投影测试；保留实际传给头像的 URL 与可访问名称。
@@ -44,6 +43,9 @@ describe("消息头像资料同步", () => {
       .getState()
       .applyProfile({ id: "peer", nickname: "推送旧名", avatarUrl: "/push.png" });
     const { rerender } = render(<MessageBubble msg={message} />);
+    const contactsApi = await vi.importActual<{ fetchFriends: typeof fetchFriends }>(
+      "@yuanchat/shared/api/contacts",
+    );
     vi.spyOn(contactsApi, "fetchFriends").mockResolvedValue([
       { id: "peer", nickname: "HTTP新名", avatarUrl: null, shortId: 2, conversationId: "c" },
     ]);

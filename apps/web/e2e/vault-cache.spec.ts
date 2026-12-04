@@ -5,7 +5,7 @@ import { resolve, extname } from "node:path";
 import { build } from "vite";
 
 type VaultTestApi = typeof import("../src/vault/legacyCache") &
-  typeof import("../../../packages/shared/src/vault/legacySources") &
+  typeof import("@yuanchat/shared/vault/legacySources") &
   typeof import("../../../packages/shared/src/vault/migration") &
   Pick<typeof import("../../../packages/shared/src/vault/runtime"), "createVaultRuntime"> &
   Pick<typeof import("../../../packages/shared/src/vault/codec"), "deriveVaultScope">;

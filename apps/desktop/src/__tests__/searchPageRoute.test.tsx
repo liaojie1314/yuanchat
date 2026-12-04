@@ -14,8 +14,8 @@ import { server } from "@yuanchat/shared/mocks/server";
 import App from "../App";
 import { closeUiVault, readyUiVault } from "../../../../packages/ui/src/__tests__/vaultFixture";
 
-vi.mock("../../../../packages/shared/src/config/serverEndpoint", async (original) => ({
-  ...(await original<typeof import("../../../../packages/shared/src/config/serverEndpoint")>()),
+vi.mock("@yuanchat/shared/config/serverEndpoint", async (original) => ({
+  ...(await original<object>()),
   resolveApiBase: () => "http://localhost:8085",
 }));
 vi.mock("@tauri-apps/plugin-notification", () => ({

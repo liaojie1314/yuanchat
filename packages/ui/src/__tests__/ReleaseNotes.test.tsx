@@ -60,7 +60,7 @@ it("缺少 Object.hasOwn 的旧 WebView 复用入口补丁后仍渲染实际 Mar
     expect(() => render(<ReleaseNotes notes="## 兼容说明" />)).toThrow(/hasOwn/);
     cleanup();
     vi.resetModules();
-    await import("../../../shared/src/polyfills");
+    await import("@yuanchat/shared/polyfills");
     render(<ReleaseNotes notes={"## 兼容说明\n\n[详情](https://example.test/release)"} />);
     expect(screen.getByRole("heading", { name: "兼容说明" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "详情" })).toHaveAttribute(
