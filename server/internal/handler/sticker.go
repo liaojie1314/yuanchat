@@ -56,6 +56,8 @@ func (h *StickerHandler) Add(c *gin.Context) {
 			BadRequest(c, "invalid content hash")
 		case errors.Is(err, service.ErrInvalidStickerSize):
 			BadRequest(c, "invalid sticker dimensions")
+		case errors.Is(err, service.ErrStickerObjectForbidden):
+			Error(c, 403, 403, "object not accessible")
 		case errors.Is(err, service.ErrStickerObjectMissing):
 			// 对象不在存储里：重试无意义，与网络/服务端故障区分开，前端据此提示"图片已失效"
 			NotFound(c, "sticker object does not exist")

@@ -26,7 +26,53 @@ func TestH1TablesExist(t *testing.T) {
 }
 
 func newStickerSvc(db *gorm.DB) *StickerService {
-	return NewStickerService(repository.NewStickerRepository(db), zap.NewNop())
+	svc := NewStickerService(repository.NewStickerRepository(db), zap.NewNop())
+	svc.SetObjectAuthorizer(repository.NewObjectACLRepository(db).CanRead)
+	return svc
+}
+
+func imageUploadFixture(ownerID uuid.UUID) string {
+	return "images/2026/08/" + uuid.NewString() + "-" + ownerID.String() + ".png"
+}
+
+func TestStickerWritesRequireImageAccess(t *testing.T) {
+	db := testDB(t)
+	owner := newTestUser(t, db, "上传者")
+	other := newTestUser(t, db, "另一账号")
+	svc := newStickerSvc(db)
+	svc.SetObjectChecker(&fakeObjectChecker{exists: true})
+	ctx := context.Background()
+	objectKey := imageUploadFixture(owner.ID)
+	hash := strings.Repeat("a", 64)
+	in := PublishInput{Name: "本人的上传", StickerSources: []StickerSource{{
+		Source: "upload", ObjectKey: objectKey, Width: 96, Height: 96, ContentHash: hash,
+	}}}
+
+	if _, err := svc.Add(ctx, other.ID, objectKey, 96, 96, hash); !errors.Is(err, ErrStickerObjectForbidden) {
+		t.Error("收藏应拒绝无读取权限的图片")
+	}
+	if _, err := svc.Publish(ctx, other.ID, in); !errors.Is(err, ErrStickerObjectForbidden) {
+		t.Error("公开包应拒绝其他账号的直传")
+	}
+	if _, err := svc.Add(ctx, owner.ID, objectKey, 96, 96, hash); err != nil {
+		t.Fatalf("上传者收藏: %v", err)
+	}
+	if _, err := svc.Publish(ctx, owner.ID, in); err != nil {
+		t.Fatalf("上传者发布: %v", err)
+	}
+	// 老对象键沿用引用授权，可以从有权查看的既有包收藏。
+	legacyKey := "images/2026/08/" + uuid.NewString() + ".png"
+	pack := model.StickerPack{Name: "既有包", OwnerID: &owner.ID, IsPublic: true}
+	if err := db.Create(&pack).Error; err != nil {
+		t.Fatal(err)
+	}
+	legacy := model.Sticker{PackID: &pack.ID, ObjectKey: legacyKey, Width: 96, Height: 96, ContentHash: hash}
+	if err := db.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Add(ctx, other.ID, legacyKey, 96, 96, hash); err != nil {
+		t.Fatalf("引用已授权的历史对象可以收藏: %v", err)
+	}
 }
 
 // TestStickerAddDedup 重复收藏同一内容（同 owner 同 hash）不新增行；不同用户各自独立。
@@ -40,11 +86,12 @@ func TestStickerAddDedup(t *testing.T) {
 
 	// SHA-256 十六进制须为 64 字符（服务端按此校验格式，不接受任意短字符串）
 	const hashAbc = "5b6642cf4331eb911b475ea8fb19d09cbc073c73b55a10134928984daee7fc41"
-	s1, err := svc.Add(ctx, alice.ID, "images/2026/08/a.png", 96, 96, hashAbc)
+	key := imageUploadFixture(alice.ID)
+	s1, err := svc.Add(ctx, alice.ID, key, 96, 96, hashAbc)
 	if err != nil {
 		t.Fatalf("first add: %v", err)
 	}
-	s2, err := svc.Add(ctx, alice.ID, "images/2026/08/a.png", 96, 96, hashAbc)
+	s2, err := svc.Add(ctx, alice.ID, key, 96, 96, hashAbc)
 	if err != nil {
 		t.Fatalf("dup add: %v", err)
 	}
@@ -65,7 +112,7 @@ func TestStickerAddDedup(t *testing.T) {
 	}
 
 	// bob 收藏同 hash 内容：与 alice 互不影响（unique 是 (owner_id, hash)）
-	if _, err := svc.Add(ctx, bob.ID, "images/2026/08/a.png", 96, 96, hashAbc); err != nil {
+	if _, err := svc.Add(ctx, bob.ID, imageUploadFixture(bob.ID), 96, 96, hashAbc); err != nil {
 		t.Fatalf("bob add same hash: %v", err)
 	}
 	bobMine, _, err := svc.ListMine(ctx, bob.ID, "", 0)
@@ -111,7 +158,7 @@ func TestStickerRemoveOnlyOwner(t *testing.T) {
 	svc := newStickerSvc(db)
 	ctx := context.Background()
 	const hashB = "41e63399bacaae3dafdf677291f0a7621fc58a681fa89daba700a678d18e7e78"
-	s, err := svc.Add(ctx, alice.ID, "images/2026/08/b.png", 96, 96, hashB)
+	s, err := svc.Add(ctx, alice.ID, imageUploadFixture(alice.ID), 96, 96, hashB)
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -233,17 +280,18 @@ func TestStickerAddRequiresExistingObject(t *testing.T) {
 	svc := newStickerSvc(db)
 	const hash = "5b6642cf4331eb911b475ea8fb19d09cbc073c73b55a10134928984daee7fc41"
 
+	key := imageUploadFixture(alice.ID)
 	missing := &fakeObjectChecker{exists: false}
 	svc.SetObjectChecker(missing)
-	if _, err := svc.Add(context.Background(), alice.ID, "images/2026/08/a.png", 96, 96, hash); !errors.Is(err, ErrStickerObjectMissing) {
+	if _, err := svc.Add(context.Background(), alice.ID, key, 96, 96, hash); !errors.Is(err, ErrStickerObjectMissing) {
 		t.Fatalf("want ErrStickerObjectMissing, got %v", err)
 	}
-	if len(missing.seen) != 1 || missing.seen[0] != "images/2026/08/a.png" {
+	if len(missing.seen) != 1 || missing.seen[0] != key {
 		t.Fatalf("checker should be called with the object key, got %v", missing.seen)
 	}
 
 	svc.SetObjectChecker(&fakeObjectChecker{exists: true})
-	if _, err := svc.Add(context.Background(), alice.ID, "images/2026/08/a.png", 96, 96, hash); err != nil {
+	if _, err := svc.Add(context.Background(), alice.ID, key, 96, 96, hash); err != nil {
 		t.Fatalf("existing object should be accepted: %v", err)
 	}
 }
@@ -275,12 +323,12 @@ func TestStickerAddEnforcesCapButStaysIdempotent(t *testing.T) {
 	}
 
 	newHash := fmt.Sprintf("%064x", maxStickerFavorites+1)
-	if _, err := svc.Add(ctx, alice.ID, "images/2026/08/a.png", 96, 96, newHash); !errors.Is(err, ErrTooManyStickers) {
+	if _, err := svc.Add(ctx, alice.ID, imageUploadFixture(alice.ID), 96, 96, newHash); !errors.Is(err, ErrTooManyStickers) {
 		t.Fatalf("want ErrTooManyStickers, got %v", err)
 	}
 	// 已存在的 hash 仍可"再收藏"（幂等返回既有行）
 	existingHash := fmt.Sprintf("%064x", 0)
-	got, err := svc.Add(ctx, alice.ID, "images/2026/08/a.png", 96, 96, existingHash)
+	got, err := svc.Add(ctx, alice.ID, imageUploadFixture(alice.ID), 96, 96, existingHash)
 	if err != nil {
 		t.Fatalf("re-adding an existing sticker at cap should be idempotent, got %v", err)
 	}
@@ -300,11 +348,12 @@ func TestStickerResolveSendable(t *testing.T) {
 	ctx := context.Background()
 	const hash = "41e63399bacaae3dafdf677291f0a7621fc58a681fa89daba700a678d18e7e78"
 
-	own, err := svc.Add(ctx, alice.ID, "images/2026/08/0a1b2c3d.png", 96, 96, hash)
+	key := imageUploadFixture(alice.ID)
+	own, err := svc.Add(ctx, alice.ID, key, 96, 96, hash)
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	if got, err := svc.ResolveSendable(ctx, alice.ID, own.ID); err != nil || got.ObjectKey != "images/2026/08/0a1b2c3d.png" {
+	if got, err := svc.ResolveSendable(ctx, alice.ID, own.ID); err != nil || got.ObjectKey != key {
 		t.Fatalf("owner should be able to send own sticker: %+v err=%v", got, err)
 	}
 	if _, err := svc.ResolveSendable(ctx, bob.ID, own.ID); !errors.Is(err, ErrStickerNotFound) {
