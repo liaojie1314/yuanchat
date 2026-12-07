@@ -181,6 +181,49 @@ iOS 打包与分发见未做清单。
 | ⚪   | 下载、搜索与托盘   | **Web 默认保存回落**：未授权目录或浏览器不支持时由浏览器接管，应用不能确认其最终保存或取消系统保存提示；授权目录直写不受此限制                                                                                                                                               |
 | ⚪   | 下载、搜索与托盘   | **GNOME 上托盘左键行为依 shell 扩展而定**：libayatana 的 SNI 项在部分 GNOME 版本上左键弹菜单而非直接 Activate，「打开元聊」菜单项走同一条 activate 路径兜底                                                                                                                  |
 
+### 已解决的技术债
+
+更早的修复明细与当时的测试结果见 [v0.7.2 发版时的主计划](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md)。
+
+#### 认证与会话
+
+- 统一注册与登录路由和新密码校验规则，完成手机号移除和邮箱或元聊号登录。扫码轮询绑定发起端，通过浏览器预检并在取消时终止。无内容响应已跳过 JSON 解析。[认证历史验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L330-L399) · [客户端与认证交付](superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)
+- 改密、重置或封禁后，旧凭据的 REST 请求和 WebSocket 连接及时失效，迟到的撤销事件跳过新会话。找回密码统一已注册和未注册邮箱的响应，验证码并发只允许一次有效发送与一次票据消费。[认证执行记录](superpowers/plans/2026-11-07-auth-reliability.md#执行记录)
+- 离线、服务端错误或刷新响应格式异常时保留登录并允许重试。明确失效时仅清理发出请求的原会话。[离线刷新验收](superpowers/research/2026-11-24-auth-refresh-acceptance.md)
+
+#### 本地数据与文件
+
+- 本地保险库已保护密钥、可读历史和待发记录，迁移确认入口收敛到「设置 → 账号与安全」。Web 验证服务工作线程接管，Linux 验证冷启动回读与子窗口隔离，Android 验证同签名升级和密钥缺失时保留密文。[保险库验收](superpowers/research/2026-12-04-local-vault-acceptance.md#web-与原生存储)
+- 同源双标签使用存储租约与写代次隔离旧写者。真实 Chromium 分别在启用和禁用 Web Locks 时冻结首标签，验证第二标签接管并收到消息确认，旧标签恢复后写入被拒绝。[双标签冻结接管](superpowers/research/2026-12-04-local-vault-acceptance.md#web-双标签冻结接管)
+- 重连保留待发及失败消息。原生附件重启后可手动重试，收到服务端确认后清理待发记录。原生文件单次 IPC 读写限制为 1 MiB。Android 已验证 PNG 打开时的 MIME 与临时读权限，以及摘要不匹配的安装包被拒绝并删除。[下载与重试实测](superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)
+- Android 冷启动可读取下载目录，失败可重试。聊天附件和设置可定位到应用内记录并打开或另存副本。桌面可切换或恢复默认目录，Web 授权目录可保存并查看位置。未确认附件隐藏不可用的下载按钮和进度占位，失败提示贴近气泡。[跨端下载机制](FEATURE_MECHANISMS.md#7-应用内下载与跨端保存) · [失败提示间距](superpowers/research/2026-11-25-typography-and-vault-pause.md#文件消息提示间距)
+
+#### 消息、媒体与通话
+
+- 同一消息版本的并发编辑仅提交一次正文与历史。编辑重新审核，实时和历史时间统一到 UTC 微秒。已修复刷新后引用内容丢失、编辑光标错位、编辑角标触控区域过小、Mock 菜单缺项及退页时的 WebSocket 误报。[消息编辑回归](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L516-L555)
+- 群聊双勾以其他当前成员的最低已读水位为准，实时回执与重载一致。本人消息从本人未读中扣除。会话列表已批量查询对端和最后一条可见消息，250 会话的 PostgreSQL 样本由 452 次 SQL 降至 4 次。[已读实测](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L713-L720) · [群聊与查询验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1335-L1339)
+- 贴纸目录、商城与收藏使用稳定复合游标，表情选择器可续页及重试，发送时校验使用权限。贴纸封面已纳入回收引用并修复缓存命中后的占位。视频封面已补对象授权与回收引用，视频抽帧黑屏和演示语音加载已修复。[贴纸与媒体历史记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L401-L475) · [分页验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1336)
+- 修复生产 TURN 配置和 Linux 首次 Opus 协商失败。摄像头关闭时切黑帧并释放设备，重开后等待首帧，丢包时调整码率。Linux AppImage 通话助手已在同一 AppRun 环境通过宿主 GStreamer 能力探测。[通话历史验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L562-L588) · [Linux 通话回归](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1340-L1341)
+
+#### 客户端体验与版本分发
+
+- 桌面重复点击会话内搜索可复用并聚焦已打开的窗口。WebView 默认右键菜单已关闭，消息菜单和键盘复制粘贴仍可用。托盘唤回已同步未读状态。[Linux 原生验收](superpowers/research/2026-11-14-desktop-fixes-acceptance.md#真实界面结果) · [搜索和托盘记录](superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)
+- 桌面改密弹窗恢复遮罩。保险库与端到端加密卡片统一样式及间距，保险库锁定确认框的遮罩覆盖整个应用视口。[改密弹窗验收](superpowers/plans/2026-11-07-auth-reliability.md#执行记录) · [保险库设置验收](superpowers/research/2026-12-04-local-vault-acceptance.md#设置入口)
+- Android 修复输入区随键盘开合回弹闪动、聊天与资料等页面状态栏留白，以及早期发送后未滚底和窄屏气泡溢出。桌面贴纸商城使用静态首帧、预取和离屏卸载改善滚动。移除应用内字号偏好后，侧栏标签按默认排版完整显示。[移动端与商城实测](superpowers/research/2026-11-24-mobile-layout-and-sticker-scroll.md#真实平台证据) · [窄屏历史验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L721-L756) · [默认排版验收](superpowers/research/2026-11-25-typography-and-vault-pause.md#默认排版与侧栏)
+- 客户端下载目录统一版本、文件名、大小与下载入口，长文件名在中间省略，加载骨架保持行布局。桌面和 Android 恢复更新说明，窄屏可换行并独立滚动。[下载目录验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1332) · [更新说明验收](superpowers/research/2026-11-24-update-notes-acceptance.md)
+- OTA 版本优先级按 SemVer 比较，Android 自建源和 GitHub 按设备 ABI 选包并提供通用包兜底。Android 15 x86_64 模拟器验证了自建源同签名升级、重启及无更新响应，GitHub 选包独立核对发布资产和摘要。[OTA 核销记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1276-L1286)
+
+#### 管理端与公开资料
+
+- 管理消息和审核列表支持媒体预览、附件下载、签名重试及撤回后的权限失效。灰度变更可明确保存或取消，分页区分空态、失败和权限不足，审计已用真实 PostgreSQL 验证。[管理端验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1333-L1334)
+- 贴纸与公开内容的审核缺口已补齐，删除消息同步清理收藏，个人状态的清除和审计同事务完成。公开头像与昵称能实时同步到其他设备、联系人列表与消息气泡，清空头像恢复占位。朋友圈角标裁剪及迟到快照重亮已修复。[治理历史记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L423-L435) · [个人状态审核](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L783) · [公开资料验收](superpowers/research/2026-11-24-profile-debt-closure.md#真实客户端) · [朋友圈回归](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L625-L656)
+
+#### 部署与工程质量
+
+- 修复公网对象存储不可达和预签名失败，内网读写与公网预签名分别配置。修复原生附件打开和保存名称，REST 使用跨域白名单，桌面和生产网关分别补齐 CSP 和 HSTS。[对象存储历史核销](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L394) · [生产实测](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L696-L767) · [安全头记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L338)
+- 已补独立 TypeScript 检查、ES2019 对齐与覆盖率门禁，集成测试使用隔离的数据库和 Redis 夹具。限流采用 Redis 原子令牌桶，消息分发可配置 Redis 后端。[类型与门禁记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L550-L553) · [后端与夹具记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L772-L785)
+- 缩小 Docker 构建上下文，修复 Linux GStreamer 依赖、macOS 通用包漏装通话助手、Android 下载下架 SDK 工具三处打包故障。[打包历史记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L665-L694)
+
 ### 功能与验收记录
 
 #### 2.12 生产上线与真机实测
