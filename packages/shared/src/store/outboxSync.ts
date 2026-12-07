@@ -31,6 +31,7 @@ import {
   type VaultLease,
 } from "../vault/types";
 import type { ChatMessage } from "./messageStore";
+import { prepareDraftAck } from "../localdb/composerDrafts";
 
 /** 原生草稿只保存认证 manifest 引用，Web 附件继续使用现有内存来源。 */
 type UploadDraft = ChatMessage & { vaultFile?: ChunkManifest };
@@ -161,6 +162,10 @@ export async function settleSend(
     const writes = await preparePersistedMessages(lease, confirmed.conversationId, [complete]);
     const removal = await prepareOutboxDelete(lease, clientMsgId);
     if (removal) writes.push(removal);
+    if (pending && draft?.kind === "text") {
+      const draftAck = await prepareDraftAck(lease, confirmed.conversationId, clientMsgId);
+      if (draftAck) writes.push(draftAck);
+    }
     const cleanup = await prepareFileCleanup(lease, clientMsgId);
     if (cleanup) writes.push(cleanup);
     // ACK与发送准备可竞争；已确认意图不能被迟到enqueue重新建成待发。

@@ -7,7 +7,13 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ChatWindow } from "../chat/ChatWindow";
-import { useAuthStore, useConversationStore, useMessageStore, ApiError } from "@yuanchat/shared";
+import {
+  useAuthStore,
+  useConversationStore,
+  useMessageStore,
+  useDraftStore,
+  ApiError,
+} from "@yuanchat/shared";
 import type { Conversation } from "@yuanchat/shared";
 
 const editMessageMock = vi.fn();
@@ -49,6 +55,7 @@ const CONV: Conversation = {
 
 /** 装一条本人发出、刚发出（在编辑窗口内）的文本消息 */
 function setupWithOwnText() {
+  useDraftStore.setState({ byConversation: {} });
   useAuthStore.setState({ user: { id: "self", nickname: "Me" } });
   useConversationStore.setState({ activeId: CONV.id, conversations: [CONV] });
   useMessageStore.setState({
@@ -118,6 +125,15 @@ describe("ChatWindow 编辑保存失败后的编辑态存续", () => {
     await waitFor(() => expect(editMessageMock).toHaveBeenCalled());
     expect(await screen.findByTestId("composer-editing-hint")).toBeTruthy();
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("改后文本");
+  });
+
+  it("退出编辑时恢复未发送的普通草稿", async () => {
+    editMessageMock.mockResolvedValue({ editedAt: "2026-09-05T10:00:00Z", editCount: 1 });
+    render(<ChatWindow />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "继续写的草稿" } });
+    await editAndSave("修改另一条消息");
+    await waitFor(() => expect(screen.queryByTestId("composer-editing-hint")).toBeNull());
+    expect(screen.getByRole("textbox")).toHaveValue("继续写的草稿");
   });
 
   it("保存成功时退出编辑态并清空输入框", async () => {

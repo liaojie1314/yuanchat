@@ -117,3 +117,20 @@ export {
   repairMentionDeletion,
 } from "./mentionText";
 export type { MentionSpan } from "./mentionText";
+
+/** 普通消息正文允许提交的 Unicode 码点数。 */
+export const MESSAGE_TEXT_LIMIT = 4000;
+
+/** 服务端通过 REST 与 WebSocket 返回的超长错误标识。 */
+export const MESSAGE_TEXT_TOO_LONG = "TEXT_TOO_LONG";
+
+/**
+ * 判断正文是否超过服务端的 Unicode 码点上限。
+ *
+ * @param text - 调用方准备提交的正文
+ * @returns 超过上限时为 true
+ */
+export function isMessageTextTooLong(text: string): boolean {
+  if (text.length > MESSAGE_TEXT_LIMIT * 2) return true;
+  return text.length > MESSAGE_TEXT_LIMIT && Array.from(text).length > MESSAGE_TEXT_LIMIT;
+}

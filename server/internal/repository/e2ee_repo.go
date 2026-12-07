@@ -20,16 +20,38 @@ func NewE2EERepository(db *gorm.DB) *E2EERepository {
 	return &E2EERepository{db: db}
 }
 
-// UpsertIdentity 保存/更新身份密钥与 signed prekey（换设备或轮换 SPK 时覆盖）。
-func (r *E2EERepository) UpsertIdentity(ctx context.Context, identity *model.E2EEIdentity) error {
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "user_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"identity_dh_public_key", "identity_sign_public_key",
-			"signed_prekey_id", "signed_prekey_public", "signed_prekey_signature",
-			"updated_at",
-		}),
-	}).Create(identity).Error
+// UpsertIdentity 保存身份，第一次发布与单聊旧云草稿撤销在同一事务生效。
+func (r *E2EERepository) UpsertIdentity(ctx context.Context, identity *model.E2EEIdentity) ([]DraftInvalidation, error) {
+	var revoked []DraftInvalidation
+	err := privateDraftDB(r.db, ctx).Transaction(func(tx *gorm.DB) error {
+		// 与单聊草稿写入复用用户行锁；持锁后的查询才观察身份是否已生效。
+		var user model.User
+		if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Take(&user, "id = ?", identity.UserID).Error; err != nil {
+			return err
+		}
+		var existing int64
+		if err := tx.Model(&model.E2EEIdentity{}).Where("user_id = ?", identity.UserID).Count(&existing).Error; err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "user_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"identity_dh_public_key", "identity_sign_public_key",
+				"signed_prekey_id", "signed_prekey_public", "signed_prekey_signature",
+				"updated_at",
+			}),
+		}).Create(identity).Error; err != nil {
+			return err
+		}
+		if existing == 0 {
+			var err error
+			revoked, err = revokeDirectDrafts(tx, identity.UserID)
+			return err
+		}
+		return nil
+	})
+	return revoked, err
 }
 
 // FindIdentity 查用户身份密钥；不存在返回 (nil, nil)。

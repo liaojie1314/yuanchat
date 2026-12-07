@@ -32,6 +32,7 @@ import {
   useAuthStore,
   useConversationStore,
   useVaultStore,
+  useDraftStore,
 } from "@yuanchat/shared";
 import type { Conversation } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
@@ -547,7 +548,8 @@ function ConversationItem({
   isTouchEcho: UseLongPressResult["isTouchEcho"];
 }) {
   const { t } = useTranslation();
-  const hasDraft = !!conv.draft;
+  const draft = useDraftStore((state) => state.byConversation[conv.id]?.text) ?? conv.draft;
+  const hasDraft = !!draft;
 
   const handleClick = () => {
     // 条目本身可点，长按抬手后浏览器补发的那次合成 click 必须吞掉，
@@ -620,7 +622,7 @@ function ConversationItem({
             {hasDraft ? (
               <>
                 <span className="text-error font-medium">{t("chat.preview.draft")} </span>
-                {conv.draft}
+                {draft}
               </>
             ) : (
               <>

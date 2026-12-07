@@ -36,22 +36,23 @@ const (
 
 // 服务端 → 客户端 帧类型
 const (
-	TypeMessageAck          = "message.ack"
-	TypeMessageReceive      = "message.receive"
-	TypeError               = "error"
-	TypeContactRequest      = "contact.request"
-	TypeContactAccepted     = "contact.accepted"
-	TypeConversationCreated = "conversation.created"
-	TypeMessageRecalled     = "message.recalled"
-	TypeMessageEdited       = "message.edited"
-	TypeConversationUpdated = "conversation.updated"
-	TypeConversationRemoved = "conversation.removed"
-	TypeMessageReaction     = "message.reaction"
-	TypePresence            = "presence"
-	TypeFriendRemoved       = "friend.removed"
-	TypeRoleChanged         = "conversation.role_changed"
-	TypePong                = "pong" // 应用层心跳响应
-	TypeUserProfileUpdated  = "user.profile_updated"
+	TypeMessageAck               = "message.ack"
+	TypeMessageReceive           = "message.receive"
+	TypeError                    = "error"
+	TypeContactRequest           = "contact.request"
+	TypeContactAccepted          = "contact.accepted"
+	TypeConversationCreated      = "conversation.created"
+	TypeMessageRecalled          = "message.recalled"
+	TypeMessageEdited            = "message.edited"
+	TypeConversationUpdated      = "conversation.updated"
+	TypeConversationDraftUpdated = "conversation.draft_updated"
+	TypeConversationRemoved      = "conversation.removed"
+	TypeMessageReaction          = "message.reaction"
+	TypePresence                 = "presence"
+	TypeFriendRemoved            = "friend.removed"
+	TypeRoleChanged              = "conversation.role_changed"
+	TypePong                     = "pong" // 应用层心跳响应
+	TypeUserProfileUpdated       = "user.profile_updated"
 
 	// ---- 通话信令 ----
 	TypeCallIncoming = "call.incoming"
@@ -61,6 +62,14 @@ const (
 	// TypeMomentsActivity 朋友圈互动推送
 	TypeMomentsActivity = "moments.activity"
 )
+
+// ConversationDraftUpdatedPayload 通知本人其他设备重新读取草稿，不传正文。
+type ConversationDraftUpdatedPayload struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	MemberID       uuid.UUID `json:"member_id"`
+	Revision       int64     `json:"revision"`
+	CloudAllowed   bool      `json:"cloud_allowed"`
+}
 
 // UserProfileUpdatedPayload 只广播公开昵称与头像，空头像必须显式发送以清除旧图。
 type UserProfileUpdatedPayload struct {

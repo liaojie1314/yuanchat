@@ -16,12 +16,14 @@ import { cn } from "@yuanchat/shared/utils";
 import { showToast } from "@yuanchat/shared";
 import type { StickerItem } from "@yuanchat/shared";
 import { StickerThumb } from "./StickerThumb";
+import { StickerDiyButton } from "./StickerDiyButton";
 import { uploadAndCollectSticker } from "./stickerUpload";
 
 export function StickerSourcePicker({
   stickers,
   selectedIds,
   excludedKeys,
+  disabled,
   onToggle,
   onUploaded,
   onUploadStart,
@@ -38,6 +40,8 @@ export function StickerSourcePicker({
    * 同一内容在收藏与包内的两行 id 永不相等，按 id 排除永远匹配不上。
    */
   excludedKeys?: string[];
+  /** 发布或编辑中的在途写入禁用图片入口。 */
+  disabled?: boolean;
   /** 勾选/取消勾选回调 */
   onToggle: (id: string) => void;
   /** 直传成功回调（参数为新收藏项；父层负责把它并入收藏网格并勾选） */
@@ -77,12 +81,18 @@ export function StickerSourcePicker({
       <div className="mb-2 flex items-center gap-3">
         <button
           type="button"
+          disabled={disabled}
           onClick={() => fileInputRef.current?.click()}
           className="border-outline-variant text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm transition-colors"
         >
           <ImagePlus size={16} />
           {t("sticker.market.uploadNew")}
         </button>
+        <StickerDiyButton
+          disabled={disabled}
+          onCreated={onUploaded}
+          onSavingChange={(saving) => (saving ? onUploadStart() : onUploadEnd())}
+        />
         <input
           ref={fileInputRef}
           type="file"

@@ -7,11 +7,12 @@
  *
  * jsdom 默认 locale 为 en-US，故文案断言用英文。
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { EmojiPicker } from "../chat/EmojiPicker";
 import * as shared from "@yuanchat/shared";
+import { gifHash, stickerZipFixture, stubStickerImageDecoder } from "./stickerZipFixture";
 
 const FAV = [{ id: "s1", object_key: "images/2026/08/a.png", width: 96, height: 96 }];
 const PACKS = [
@@ -29,6 +30,9 @@ vi.mock("@yuanchat/shared", async (importOriginal) => {
     listStickerPacks: vi.fn(),
     listStickerPacksPaged: vi.fn(),
     removeSticker: vi.fn(),
+    addSticker: vi.fn(),
+    getUploadUrl: vi.fn(),
+    uploadToTicket: vi.fn(),
     getDownloadUrl: vi.fn(),
     showToast: vi.fn(),
   };
@@ -213,5 +217,109 @@ describe("EmojiPicker sticker tabs", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Favorites" }));
     expect(screen.queryByRole("button", { name: "Browse the market" })).not.toBeInTheDocument();
+  });
+});
+
+describe("EmojiPicker ZIP import", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("waits for confirmation, skips a saved image, and refreshes the new favorite", async () => {
+    vi.clearAllMocks();
+    stubStickerImageDecoder();
+    vi.mocked(shared.listMyStickers).mockResolvedValue([{ ...FAV[0], content_hash: gifHash }]);
+    vi.mocked(shared.getUploadUrl).mockResolvedValue({
+      uploadUrl: "http://mock/put",
+      objectKey: "images/2026/08/beef0001.webp",
+    });
+    vi.mocked(shared.uploadToTicket).mockResolvedValue(undefined);
+    vi.mocked(shared.addSticker).mockResolvedValue({
+      id: "zip-sticker",
+      object_key: "images/2026/08/beef0001.webp",
+      width: 3,
+      height: 4,
+    });
+    await openTab("Favorites");
+    fireEvent.change(screen.getByLabelText("ZIP file"), {
+      target: { files: [await stickerZipFixture()] },
+    });
+    expect(await screen.findByText("2 images ready")).toBeInTheDocument();
+    expect(shared.getUploadUrl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add to Favorites" }));
+    expect(
+      await screen.findByText("Added 1 · Already saved 1 · No space 0 · Failed 0"),
+    ).toBeInTheDocument();
+    expect(shared.getUploadUrl).toHaveBeenCalledTimes(1);
+    expect(shared.getUploadUrl).toHaveBeenCalledWith("跳.webp", "image/webp", 204, "images");
+    expect(screen.getAllByRole("button", { name: "Send sticker" })).toHaveLength(2);
+  });
+
+  it("cancels after preserving successful items and leaves pending items retryable", async () => {
+    vi.clearAllMocks();
+    stubStickerImageDecoder();
+    vi.mocked(shared.listMyStickers).mockResolvedValue([]);
+    const ticket = { uploadUrl: "http://mock/put", objectKey: "images/2026/08/beef0001.gif" };
+    let release: () => void = () => {};
+    vi.mocked(shared.getUploadUrl)
+      .mockResolvedValueOnce(ticket)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ ...ticket, objectKey: "images/2026/08/beef0002.webp" });
+          }),
+      );
+    vi.mocked(shared.uploadToTicket).mockResolvedValue(undefined);
+    vi.mocked(shared.addSticker).mockResolvedValue({
+      id: "first",
+      object_key: ticket.objectKey,
+      width: 2,
+      height: 3,
+    });
+    await openTab("Favorites");
+    fireEvent.change(screen.getByLabelText("ZIP file"), {
+      target: { files: [await stickerZipFixture()] },
+    });
+    expect(await screen.findByText("2 images ready")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add to Favorites" }));
+    await waitFor(() => expect(shared.getUploadUrl).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => release());
+    expect(await screen.findByText("Cancelled · 1 left to retry")).toBeInTheDocument();
+    expect(shared.uploadToTicket).toHaveBeenCalledTimes(1);
+    expect(shared.addSticker).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+
+  it("reports an empty ZIP and rejects invalid archives without uploading", async () => {
+    vi.clearAllMocks();
+    vi.mocked(shared.listMyStickers).mockResolvedValue([]);
+    await openTab("Favorites");
+    const input = screen.getByLabelText("ZIP file");
+    fireEvent.change(input, { target: { files: [await stickerZipFixture([])] } });
+    expect(await screen.findByText("No importable images in this ZIP")).toBeInTheDocument();
+    fireEvent.change(input, { target: { files: [new File(["x"], "bad.zip")] } });
+    expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
+    expect(shared.getUploadUrl).not.toHaveBeenCalled();
+  });
+
+  it("removes the previous ZIP confirmation if a replacement ZIP is invalid", async () => {
+    vi.clearAllMocks();
+    stubStickerImageDecoder();
+    vi.mocked(shared.listMyStickers).mockResolvedValue(FAV);
+    vi.mocked(shared.getDownloadUrl).mockResolvedValue("https://cdn.example.com/x.png");
+    const zip = await stickerZipFixture();
+    renderPicker({ onPick: vi.fn(), onClose: vi.fn(), onPickSticker: vi.fn() });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Favorites" }));
+    });
+    const input = screen.getByLabelText("ZIP file");
+    fireEvent.change(input, { target: { files: [zip] } });
+    expect(await screen.findByRole("button", { name: "Add to Favorites" })).toBeEnabled();
+
+    fireEvent.change(input, { target: { files: [new File(["x"], "bad.zip")] } });
+    expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add to Favorites" })).not.toBeInTheDocument();
+    expect(screen.queryByText("2 images ready")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send sticker" })).toBeInTheDocument();
+    expect(shared.getUploadUrl).not.toHaveBeenCalled();
   });
 });

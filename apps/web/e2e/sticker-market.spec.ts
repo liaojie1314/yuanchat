@@ -15,8 +15,9 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
+import { setAuth } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
+import { stickerZipFixture } from "./fixtures/sticker-zip.fixture";
 
 /** locale 固定为 zh-CN（见 playwright.config.ts），故直接用中文文案定位。 */
 const TXT = {
@@ -35,21 +36,22 @@ const TXT = {
 
 /** 打开商城列表页。 */
 async function openMarket(page: Page) {
-  await gotoAuthenticated(page, "/stickers");
+  await page.getByRole("link", { name: TXT.marketTitle, exact: true }).click();
   await waitForMSW(page);
   await expect(page).toHaveURL(/\/stickers/);
 }
 
 /** 发布一个收藏来源的包并停在详情页（SPA 流程，供后续用例复用状态）。 */
 async function publishPack(page: Page, name: string) {
-  await gotoAuthenticated(page, "/stickers/publish");
+  await openMarket(page);
+  await page.getByRole("button", { name: TXT.publishBtn }).click();
   await waitForMSW(page);
   // mock 预置 2 张收藏贴纸，勾选第一张（按钮可达名为「添加到表情」）
   const stickerButtons = page.getByRole("button", { name: "添加到表情" });
   await expect(stickerButtons).toHaveCount(2);
   await stickerButtons.first().click();
   await page.getByLabel(TXT.nameLabel).fill(name);
-  await page.getByRole("button", { name: TXT.submitPublish }).click();
+  await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
   // 发布成功跳转到新包详情（mock 生成 pack_<uuid> 形态的 id）
   await expect(page).toHaveURL(/\/stickers\/pack_[0-9a-f-]{36}$/, { timeout: 15000 });
 }
@@ -58,6 +60,84 @@ test.describe("表情商城", () => {
   test.beforeEach(async ({ page }) => {
     await setAuth(page);
     await waitForMSW(page);
+  });
+
+  test("ZIP 只在确认发布时上传选中项，发布后可从商城打开", async ({ page }) => {
+    await openMarket(page);
+    await page.getByRole("button", { name: TXT.publishBtn }).click();
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST") writes.push(new URL(request.url()).pathname);
+    });
+    await page.getByLabel("ZIP 文件").setInputFiles(stickerZipFixture);
+    await expect(page.getByText("2 张图片可导入")).toBeVisible();
+    await expect(page.getByLabel(TXT.nameLabel)).toHaveValue("测试贴纸包");
+    await page.getByRole("checkbox", { name: "笑.gif" }).uncheck();
+    expect(writes).not.toContain("/api/v1/files/upload-url");
+    const submitted = page.waitForRequest(
+      (request) => request.method() === "POST" && request.url().endsWith("/api/v1/sticker-packs"),
+    );
+    await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
+    const body = (await submitted).postDataJSON();
+    expect(body.sticker_sources).toEqual([
+      expect.objectContaining({
+        source: "upload",
+        object_key: expect.stringMatching(/\.webp$/),
+        width: 3,
+        height: 4,
+      }),
+    ]);
+    expect(body.cover_object_key).toMatch(/^sticker-covers\/.*\.webp$/);
+    await expect(page.getByRole("heading", { name: "测试贴纸包", level: 1 })).toBeVisible();
+    expect(writes).not.toContain("/api/v1/stickers");
+    await page.getByRole("link", { name: TXT.marketTitle, exact: true }).click();
+    await expect(page.getByRole("link").filter({ hasText: "测试贴纸包" })).toBeVisible();
+  });
+
+  test("制作透明贴纸后可以直接发布", async ({ page }) => {
+    await openMarket(page);
+    await page.getByRole("button", { name: TXT.publishBtn, exact: true }).click();
+    const input = page.getByLabel("贴纸原图");
+    const source = {
+      name: "sticker.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAHElEQVR4nGN8ZhD3nwEJSF1YxIjMZ2IgAChXAADv0wQINwisOwAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    };
+    let writes = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/v1/stickers")) writes++;
+    });
+    await input.setInputFiles(source);
+    const editor = page.getByRole("dialog", { name: "制作贴纸" });
+    await editor.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(editor).toBeHidden();
+    expect(writes).toBe(0);
+    await input.setInputFiles(source);
+    await expect(editor).toBeVisible();
+    const canvas = editor.locator("canvas");
+    const alpha = () =>
+      canvas.evaluate(
+        (element) =>
+          (element as HTMLCanvasElement).getContext("2d")?.getImageData(64, 64, 1, 1).data[3],
+      );
+    await expect.poll(alpha).toBe(255);
+    await editor.getByRole("slider", { name: "横向裁剪" }).press("End");
+    await expect.poll(alpha).toBe(0);
+    await editor.getByRole("textbox", { name: "贴纸文字" }).fill("元聊");
+    const collected = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v1/stickers") && response.request().method() === "POST",
+    );
+    await editor.getByRole("button", { name: "保存到收藏" }).click();
+    expect((await collected).ok()).toBe(true);
+    await expect(editor).toBeHidden();
+
+    await page.getByLabel(TXT.nameLabel).fill("我的 DIY 贴纸包");
+    await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
+    await expect(page.getByRole("heading", { name: "我的 DIY 贴纸包", level: 1 })).toBeVisible();
   });
 
   test("商城页可达，页头提供发布与我发布的入口", async ({ page }) => {
@@ -123,14 +203,16 @@ test.describe("表情商城", () => {
   });
 
   test("发布页：表单校验拦截空提交", async ({ page }) => {
-    await gotoAuthenticated(page, "/stickers/publish");
+    await openMarket(page);
+    await page.getByRole("button", { name: TXT.publishBtn }).click();
+    await expect(page).toHaveURL(/\/stickers\/publish$/);
     await waitForMSW(page);
 
-    await page.getByRole("button", { name: TXT.submitPublish }).click();
+    await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
     await expect(page.getByText("请输入表情包名称")).toBeVisible();
 
     await page.getByLabel(TXT.nameLabel).fill("E2E 测试包");
-    await page.getByRole("button", { name: TXT.submitPublish }).click();
+    await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
     await expect(page.getByText("至少选择一张贴纸")).toBeVisible();
   });
 

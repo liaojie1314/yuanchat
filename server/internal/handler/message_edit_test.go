@@ -288,23 +288,23 @@ func TestEditEndpointNoChange(t *testing.T) {
 	}
 }
 
-// TestEditEndpointTextTooLong 超长正文 → 400，且不得是 500。
-//
-// 服务层的 ErrEditTextTooLong 必须落在具体分支而不是 default：
-// default 会返 500，前端把「文本太长」当服务器故障处理。
+// TestEditEndpointTextTooLong 检查多字节正文的上限与可本地化错误标识。
 func TestEditEndpointTextTooLong(t *testing.T) {
 	env := newEditEnv(t)
-	long := make([]rune, service.MaxEditTextLen+1)
+	long := make([]rune, 4001)
 	for i := range long {
-		long[i] = '长'
+		long[i] = '🚀'
 	}
 	resp, status := env.patch(t, env.editURL(), map[string]any{"text": string(long)})
 
-	if status != http.StatusBadRequest {
-		t.Fatalf("status = %d resp = %+v, want 400", status, resp)
+	if status != http.StatusBadRequest || resp.Code != 4004 || resp.Message != "TEXT_TOO_LONG" {
+		t.Fatalf("status = %d resp = %+v, want 400/4004/TEXT_TOO_LONG", status, resp)
 	}
-	if resp.Code == 500 {
-		t.Errorf("code = %d, 不应落到 default 分支", resp.Code)
+	if len(env.disp.frames) != 0 {
+		t.Fatalf("超长编辑推了 %d 帧", len(env.disp.frames))
+	}
+	if resp, status := env.patch(t, env.editURL(), map[string]any{"text": string(long[:4000])}); status != http.StatusOK {
+		t.Fatalf("4000 个码点应成功保存，status = %d resp = %+v", status, resp)
 	}
 }
 

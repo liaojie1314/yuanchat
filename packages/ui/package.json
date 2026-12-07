@@ -33,6 +33,7 @@
     "@tanstack/react-virtual": "^3.0.0",
     "@yuanchat/design-system": "workspace:*",
     "@yuanchat/shared": "workspace:*",
+    "@zip.js/zip.js": "2.25.1",
     "clsx": "^2.1.1",
     "i18next": "^24.0.0",
     "lucide-react": "^0.468.0",

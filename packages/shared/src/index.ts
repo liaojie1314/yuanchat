@@ -98,6 +98,13 @@ export {
 } from "./hooks/useNetworkStatus";
 export type { NetworkPhase } from "./hooks/useNetworkStatus";
 export { useChatBootstrap, isMockEnabled } from "./hooks/useChatBootstrap";
+export {
+  useDraftStore,
+  openComposerDraft,
+  changeComposerDraft,
+  composerDraftToken,
+  resolveComposerDraft,
+} from "./store/draftStore";
 export { useCallSocket, callFrameHandlers } from "./hooks/useCallSocket";
 export { useVoiceRecorder } from "./hooks/useVoiceRecorder";
 export type { VoiceRecorderState } from "./hooks/useVoiceRecorder";

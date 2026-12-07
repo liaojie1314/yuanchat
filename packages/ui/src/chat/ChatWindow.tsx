@@ -53,8 +53,9 @@ import {
   useCallStore,
   useConversationStore,
   useMessageStore,
+  composerDraftToken,
 } from "@yuanchat/shared";
-import { cn } from "@yuanchat/shared/utils";
+import { cn, MESSAGE_TEXT_LIMIT, MESSAGE_TEXT_TOO_LONG } from "@yuanchat/shared/utils";
 import type { ChatMessage, MentionRef } from "@yuanchat/shared";
 import { Avatar } from "../primitives/Avatar";
 import { GroupAvatar } from "../primitives/GroupAvatar";
@@ -117,7 +118,10 @@ export function ChatWindow({
   // 会话媒体相册全屏视图开关
   const [showMedia, setShowMedia] = useState(false);
   // 正在编辑的消息 id（null 表示非编辑态）：底部输入区据此把发送切成保存语义
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ conversationId: string; messageId: string } | null>(
+    null,
+  );
+  const editingId = editing?.conversationId === activeId ? editing?.messageId : undefined;
   // 编辑历史弹层的目标消息 id（null 表示关闭）
   const [historyId, setHistoryId] = useState<string | null>(null);
   // 群通话选人弹窗的媒体形态（null 表示关闭）
@@ -229,15 +233,19 @@ export function ChatWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightMsgId, setHighlightMsgId, items]);
 
-  /**
-   * 退出编辑态：清掉编辑目标，并把先前塞进输入框的原文一并清空。
-   *
-   * @remarks 不清空的话原文会留在输入框里，下一次回车就被当成一条新消息发出去。
-   */
-  const exitEditing = useCallback(() => {
-    setEditingId(null);
-    useMessageStore.getState().setComposerInsert("");
-  }, []);
+  /** 退出编辑只丢弃编辑内容，普通输入由当前会话的草稿恢复。 */
+  const exitEditing = useCallback(() => setEditing(null), []);
+
+  useEffect(
+    () =>
+      useConversationStore.subscribe((next, previous) => {
+        if (next.activeId === previous.activeId) return;
+        setEditing(null);
+        useMessageStore.getState().setReplyingTo(null);
+        useMessageStore.getState().setComposerInsert(null);
+      }),
+    [],
+  );
 
   // 安卓系统返回键：编辑态下先退出编辑。不拦的话这一按会被当成「已在标签根页面」而退出应用
   useEffect(() => {
@@ -300,10 +308,19 @@ export function ChatWindow({
         ? t("common.online")
         : t("common.offline");
 
-  const handleSend = (text: string, mentions: MentionRef[]) => {
-    if (!activeId) return;
+  const handleSend = (
+    text: string,
+    mentions: MentionRef[],
+    onQueued: (accepted: boolean) => void,
+  ) => {
+    if (!activeId) {
+      onQueued(false);
+      return;
+    }
     sendText(activeId, text, {
       mentions,
+      composerDraft: composerDraftToken(activeId),
+      onQueued,
       quote: replyingTo
         ? {
             messageId: replyingTo.id,
@@ -335,8 +352,8 @@ export function ChatWindow({
    *   列表跳动，移动端还要跟软键盘顶起搏斗；复用底部 Composer 两个问题都不存在。
    */
   const handleEdit = (msg: ChatMessage) => {
-    if (!msg.text) return;
-    setEditingId(msg.id);
+    if (!msg.text || !activeId) return;
+    setEditing({ conversationId: activeId, messageId: msg.id });
     useMessageStore.getState().setComposerInsert(msg.text);
   };
 
@@ -346,19 +363,29 @@ export function ChatWindow({
    */
   const handleSaveEdit = (text: string) => {
     const id = editingId;
-    if (!id) return;
+    if (!id || !editing) return;
+    const submitted = editing;
+    const endSubmittedEdit = () =>
+      setEditing((current) => (current === submitted ? null : current));
     editMessage(id, text)
-      .then(() => exitEditing())
+      .then(endSubmittedEdit)
       .catch((err) => {
+        if (useConversationStore.getState().activeId !== submitted.conversationId) return;
         const code = err instanceof ApiError ? err.code : 0;
         // 只有窗口过期才退出编辑态：那是「再也存不上了」，留着只让人徒劳重试。
         // 其余失败（次数超限 / 内容被拒 / 网络抖动）保留编辑态与输入框内容 ——
         // 用户刚改的文本此刻只存在于输入框里，清掉等于让人白打一遍。
         if (code === 4032) {
-          exitEditing();
+          endSubmittedEdit();
           showToast("error", t("chat.message.editExpired"));
         } else if (code === 4033) showToast("error", t("chat.message.editLimitReached"));
-        else if (code === 4004) showToast("error", t("chat.message.editEmpty"));
+        else if (
+          code === 4004 &&
+          err instanceof ApiError &&
+          err.message === MESSAGE_TEXT_TOO_LONG
+        ) {
+          showToast("error", t("chat.error.textTooLong", { limit: MESSAGE_TEXT_LIMIT }));
+        } else if (code === 4004) showToast("error", t("chat.message.editEmpty"));
         else showToast("error", t("common.error"));
       });
   };
@@ -731,6 +758,7 @@ export function ChatWindow({
 
       {/* 输入区 */}
       <Composer
+        key={activeId}
         onSend={handleSend}
         compact={compactComposer}
         onOpenMedia={() => setShowMedia(true)}

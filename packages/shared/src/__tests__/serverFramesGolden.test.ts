@@ -67,6 +67,23 @@ function seed(convId: string, msg: Partial<ChatMessage> & { id: string }): void 
 }
 
 describe("server-frames golden 契约", () => {
+  it("草稿更新帧只暴露本人成员代次和修订号", () => {
+    const raw = frameOf("conversation.draft_updated");
+    expect(Object.keys(raw).sort()).toEqual([
+      "cloud_allowed",
+      "conversation_id",
+      "member_id",
+      "revision",
+    ]);
+    const expected: ServerFrames["conversation.draft_updated"] = {
+      cloud_allowed: false,
+      conversation_id: "22222222-2222-4222-8222-222222222222",
+      member_id: "55555555-5555-4555-8555-555555555555",
+      revision: 2,
+    };
+    expect(raw).toEqual(expected);
+  });
+
   it("公开资料帧只含昵称与头像，显式 null 清除联系人旧头像", () => {
     const raw = frameOf("user.profile_updated");
     expect(Object.keys(raw).sort()).toEqual(["avatar_url", "id", "nickname"]);

@@ -19,6 +19,7 @@ func TestUploadURL_ConfiguredRecordingContainers(t *testing.T) {
 	}
 	h := NewFileHandler(nil, cfg.Upload, zap.NewNop())
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("user_id", testUserID) })
 	r.POST("/files/upload-url", h.UploadURL)
 	for _, tc := range []struct {
 		filename, contentType string
