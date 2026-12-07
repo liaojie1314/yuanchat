@@ -369,6 +369,7 @@ function StickerPublishForm() {
             <StickerSourcePicker
               stickers={myStickers}
               selectedIds={selectedIds}
+              disabled={submitting || uploading || checkingZip || publishUnknown}
               onToggle={submitting || publishUnknown ? () => {} : toggle}
               onUploaded={handleUploaded}
               onUploadStart={() => setUploading(true)}

@@ -4,6 +4,7 @@ import { addSticker, ApiError, listMyStickers } from "@yuanchat/shared";
 import type { StickerItem } from "@yuanchat/shared";
 import { captureStickerUploadSession, uploadRawStickerImage } from "./stickerUpload";
 import { StickerZipPicker, StickerZipSummary } from "./StickerZipPicker";
+import { StickerDiyButton } from "./StickerDiyButton";
 import type { StickerZipItem, StickerZipPreview } from "./stickerZip";
 
 const CAPACITY = 500;
@@ -32,6 +33,7 @@ export function StickerZipFavorites({
   const { t } = useTranslation();
   const [preview, setPreview] = useState<StickerZipPreview | null>(null);
   const [checking, setChecking] = useState(false);
+  const [making, setMaking] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [remaining, setRemaining] = useState(0);
@@ -144,19 +146,26 @@ export function StickerZipFavorites({
 
   return (
     <div className="border-outline-variant shrink-0 border-b px-2 py-1.5">
-      <StickerZipPicker
-        disabled={!!progress}
-        onScanning={setChecking}
-        onPreview={(next) => {
-          setPreview(next);
-          setReport(null);
-          setFailed([]);
-          setRemaining(0);
-          uploaded.current.clear();
-        }}
-      />
+      <div className="flex flex-wrap items-center gap-2">
+        <StickerZipPicker
+          disabled={!!progress || making}
+          onScanning={setChecking}
+          onPreview={(next) => {
+            setPreview(next);
+            setReport(null);
+            setFailed([]);
+            setRemaining(0);
+            uploaded.current.clear();
+          }}
+        />
+        <StickerDiyButton
+          disabled={!!progress || checking}
+          onSavingChange={setMaking}
+          onCreated={(item) => onCollected([item])}
+        />
+      </div>
       {preview && <StickerZipSummary preview={preview} />}
-      {preview && preview.items.length > 0 && !checking && !progress && !report && (
+      {preview && preview.items.length > 0 && !checking && !progress && !report && !making && (
         <button
           type="button"
           onClick={() => void collect(preview.items)}
@@ -183,7 +192,7 @@ export function StickerZipFavorites({
         <div role="status" className="text-body-sm text-on-surface-variant">
           <p>{t("sticker.zip.result", { ...report })}</p>
           {remaining > 0 && <p>{t("sticker.zip.cancelled", { count: remaining })}</p>}
-          {failed.length > 0 && !checking && (
+          {failed.length > 0 && !checking && !making && (
             <button
               type="button"
               onClick={() => void collect(failed)}

@@ -94,6 +94,52 @@ test.describe("表情商城", () => {
     await expect(page.getByRole("link").filter({ hasText: "测试贴纸包" })).toBeVisible();
   });
 
+  test("制作透明贴纸后可以直接发布", async ({ page }) => {
+    await openMarket(page);
+    await page.getByRole("button", { name: TXT.publishBtn, exact: true }).click();
+    const input = page.getByLabel("贴纸原图");
+    const source = {
+      name: "sticker.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAHElEQVR4nGN8ZhD3nwEJSF1YxIjMZ2IgAChXAADv0wQINwisOwAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    };
+    let writes = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/v1/stickers")) writes++;
+    });
+    await input.setInputFiles(source);
+    const editor = page.getByRole("dialog", { name: "制作贴纸" });
+    await editor.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(editor).toBeHidden();
+    expect(writes).toBe(0);
+    await input.setInputFiles(source);
+    await expect(editor).toBeVisible();
+    const canvas = editor.locator("canvas");
+    const alpha = () =>
+      canvas.evaluate(
+        (element) =>
+          (element as HTMLCanvasElement).getContext("2d")?.getImageData(64, 64, 1, 1).data[3],
+      );
+    await expect.poll(alpha).toBe(255);
+    await editor.getByRole("slider", { name: "横向裁剪" }).press("End");
+    await expect.poll(alpha).toBe(0);
+    await editor.getByRole("textbox", { name: "贴纸文字" }).fill("元聊");
+    const collected = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v1/stickers") && response.request().method() === "POST",
+    );
+    await editor.getByRole("button", { name: "保存到收藏" }).click();
+    expect((await collected).ok()).toBe(true);
+    await expect(editor).toBeHidden();
+
+    await page.getByLabel(TXT.nameLabel).fill("我的 DIY 贴纸包");
+    await page.getByRole("button", { name: TXT.submitPublish, exact: true }).click();
+    await expect(page.getByRole("heading", { name: "我的 DIY 贴纸包", level: 1 })).toBeVisible();
+  });
+
   test("商城页可达，页头提供发布与我发布的入口", async ({ page }) => {
     await openMarket(page);
     await expect(page.getByRole("heading", { name: TXT.marketTitle })).toBeVisible();
