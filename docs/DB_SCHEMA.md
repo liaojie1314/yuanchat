@@ -2,7 +2,7 @@
 
 > **前置阅读**：[ARCHITECTURE.md](./ARCHITECTURE.md)
 >
-> 本文按 `server/internal/database/migrations/` 的实际迁移序（001 → 023）重建，
+> 本文按 `server/internal/database/migrations/` 的实际迁移序（001 → 024）重建，
 > 与代码严格同步；旧文档中的 Elasticsearch / MinIO 章节已过时，不在此保留。
 
 ---
@@ -27,7 +27,7 @@
 
 ---
 
-## 二、迁移明细（001 → 023）
+## 二、迁移明细（001 → 024）
 
 ### 001_baseline — 基准 Schema 快照
 
@@ -255,6 +255,15 @@
 另有查询热路径索引 `idx_app_releases_lookup(platform, arch, channel, status, published_at DESC)`：
 对外更新检查就是「按平台+架构+渠道找最新的 published」这一种形态。
 
+### 024_conversation_drafts — 个人会话草稿
+
+`conversation_members` 增加 `draft_text TEXT`、`draft_revision BIGINT` 和可空的
+`draft_mutation_id UUID`。原成员初始化为空正文和版本 0。写入以成员行 ID 和
+预期版本做条件更新，清空同样推进版本。退群重加会产生新的成员行 ID。
+
+单聊草稿写入和加密身份登记共享用户行锁。首次登记在同一事务清除相关单聊两边的
+云草稿及写入标识，并推进版本。回退迁移删除三个草稿列。
+
 ---
 
 ## 三、最终态关键表结构
@@ -280,7 +289,8 @@ conversations          id, type(1单聊/2群聊/3系统), name, avatar_url, anno
                        announcement_updated_at, last_message_id, last_seq, deleted_at
 conversation_members   conversation_id, user_id, role(0/1/2), last_read_seq,
                        is_muted, is_pinned, pinned_at, mention_unread,
-                       cleared_before_seq, alias   UNIQUE(conversation_id, user_id)
+                       cleared_before_seq, alias, draft_text, draft_revision,
+                       draft_mutation_id   UNIQUE(conversation_id, user_id)
 messages               conversation_id, sender_id, seq, message_type, content JSONB,
                        status(1/2/3), reply_to_id, mentions UUID[], client_msg_id,
                        flagged, edited_at, edit_count, deleted_at

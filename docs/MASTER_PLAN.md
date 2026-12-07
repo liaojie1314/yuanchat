@@ -59,18 +59,19 @@ iOS 打包与分发见未做清单。
 - [x] 表情回应
 - [x] 消息转发、@ 提及与收藏
 - [x] 贴纸与收藏表情
+- [x] ZIP 批量导入个人收藏与发布商城
 - [x] 消息就地编辑与编辑历史
 - [ ] 定时发送与稍后提醒
 - [ ] 消息翻译
 - [x] 视频文件消息
 - [x] 会话媒体相册与类型筛选
 - [x] 语音消息倍速播放
-- [ ] 贴纸 DIY
+- [x] 贴纸 DIY
 - [ ] 群投票与接龙
 - [x] 个人状态
 - [x] 朋友圈
 - [ ] 阅后即焚
-- [ ] 草稿云同步
+- [x] 草稿云同步
 - [x] 桌面托盘与系统未读角标
 - [x] 命令面板与搜索快捷键自定义
 - [x] 应用内文件下载、进度、取消与重试
@@ -129,15 +130,13 @@ iOS 打包与分发见未做清单。
 
 #### 8. 产品扩展
 
-| 范围         | 待实现事项与依赖                                                                                                                             |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 账号与隐私   | 设备管理、逐设备登出、新设备登录通知和多账号切换共用设备会话与数据隔离。群聊端到端加密需单独设计，阅后即焚需厘清端到端删除、对象回收和审计。 |
-| 聊天与媒体   | 定时发送与稍后提醒、消息翻译、语音转文字、草稿云同步、视频消息录制与转码、聊天记录导出与备份、群投票与接龙。                                 |
-| 贴纸与自动化 | 贴纸 DIY、聊天机器人、开放 API 与 Webhook。                                                                                                  |
-| 团队与运营   | 组织架构与企业通讯录、企业审批和独立的数据统计面板。管理端已有运营概览。                                                                     |
-| 部署         | 有多集群编排需求时再评估 Kubernetes 部署。                                                                                                   |
-
-贴纸 DIY、草稿云同步和 ZIP 导入由 `feature/sticker-tools-and-drafts` 实施，范围和验收条件见[执行计划](superpowers/plans/2026-12-07-sticker-tools-and-drafts.md)。
+| 范围       | 待实现事项与依赖                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 账号与隐私 | 设备管理、逐设备登出、新设备登录通知和多账号切换共用设备会话与数据隔离。群聊端到端加密需单独设计，阅后即焚需厘清端到端删除、对象回收和审计。 |
+| 聊天与媒体 | 定时发送与稍后提醒、消息翻译、语音转文字、视频消息录制与转码、聊天记录导出与备份、群投票与接龙。                                             |
+| 自动化     | 聊天机器人、开放 API 与 Webhook。                                                                                                            |
+| 团队与运营 | 组织架构与企业通讯录、企业审批和独立的数据统计面板。管理端已有运营概览。                                                                     |
+| 部署       | 有多集群编排需求时再评估 Kubernetes 部署。                                                                                                   |
 
 #### 分级技术债
 
@@ -153,7 +152,6 @@ iOS 打包与分发见未做清单。
 | ⚪   | 贴纸商城           | 发布上限 20 / 单包贴纸上限 500 的校验是「先 COUNT 后 INSERT」两步，同一用户并发连发可少量越过上限（TOCTOU）。上限是防滥用软护栏、越界量以并发度为界、且全是用户自伤面，收紧需事务内 advisory lock（`pg_advisory_xact_lock(owner_id)`）或 serializable 重试，待有真实滥用再上 |
 | ⚪   | 贴纸商城           | 商城分类 / 搜索 / 热度排序未做（H1b-i 有意不做，需要时再加）                                                                                                                                                                                                                 |
 | ⚪   | 贴纸商城           | H1c 付费贴纸为候选，未立项（数据模型未预留 price 字段）                                                                                                                                                                                                                      |
-| ⚪   | 贴纸商城           | H1d 贴纸 DIY（裁剪 + 加字直通商城）为候选，见 K 泳道 K9；商城入口已收敛为设置页 + 表情选择器两处                                                                                                                                                                             |
 | ⚪   | 媒体与相册         | 视频消息**不支持录制**（裁决 M1 仅文件选择）；也不做服务端转码/多码率，等真实出现「大视频发不动」再上                                                                                                                                                                        |
 | ⚪   | 媒体与相册         | 相册无搜索 / 时间范围过滤 / 按大小排序（seq 游标够用；spec §7 明确不做）                                                                                                                                                                                                     |
 | ⚪   | 媒体与相册         | 相册 `has_more = len(items)==limit`，当页若有脏 content 被跳过会偏保守报 `false`，可能提前截断分页。脏 content 属病态数据，且「单条坏数据不使整页失败」是有意取舍                                                                                                            |
@@ -161,8 +159,6 @@ iOS 打包与分发见未做清单。
 | ⚪   | 媒体与相册         | 相册组件测试用 `vi.mock("@yuanchat/shared")` 而非 MSW（`packages/ui` 未引 msw 依赖）；MSW 四态由 shared 包单测与 E2E 覆盖                                                                                                                                                    |
 | ⚪   | 媒体与相册         | 视频消息不进全文检索、不进内容审核（与 image/file/voice/sticker 现状一致，审核仅对文本生效）                                                                                                                                                                                 |
 | ⚪   | 媒体与相册         | `content->>'thumb_key'` 无表达式索引：`CanRead` 的 `key OR thumb_key` 与 GC 的 `IN` 都走不到 `idx_messages_content_key`。两处均为低频路径，等实测慢查询再补索引                                                                                                              |
-| ⚪   | 消息编辑与通用附件 | **超长文本无专用提示**：编辑走 REST 被 `binding:"max=4000"` 拦成通用 `400 invalid text`（服务层的 `ErrEditTextTooLong` 因此在 REST 路径上不可达，仅作纵深防御），前端落到通用错误 toast；发送路径同样只有通用提示。Composer 也没有 `maxLength` 前置约束                      |
-| ⚪   | 消息编辑与通用附件 | **同一对象 key 的 `download-url` 不去重**：单页实测同一 key 连发 8 次请求。属既有行为，加一层 key→URL 的短期缓存即可                                                                                                                                                         |
 | ⚪   | 消息编辑与通用附件 | **`mockServiceWorker.js` 进了生产 dist**：它是 `public/` 静态资源原样复制，未经 vite 转译（内含 `?.`），但 MSW 启动被 `import.meta.env.DEV` 静态门禁掉、生产从不注册它，故只是 ~8KB 死重量，不构成 es2019 违规                                                               |
 | ⚪   | 消息编辑与通用附件 | **编辑不改 `seq`、不重排消息位置**（有意：编辑不是新消息），故编辑一条旧消息不会把它顶到会话底部；会话列表预览仅当被编辑的是最后一条时才变                                                                                                                                   |
 | ⚪   | 消息编辑与通用附件 | **编辑历史无分页**：`MaxEditCount=20` 已是天然上限，一次全量返回                                                                                                                                                                                                             |
@@ -172,6 +168,8 @@ iOS 打包与分发见未做清单。
 | ⚪   | 通话               | **助手进程崩溃不自动重启**：`ensure_helper` 只在下次命令时重建，当前通话不会自愈（表现为这一通电话没有声音/画面，挂断重拨即恢复）                                                                                                                                            |
 | ⚪   | 通话               | **`native_rtc_available` 每次都真的 make 一次元件**：四个元件各实例化一遍，仅在装载与探测时调用，未做缓存                                                                                                                                                                    |
 | ⚪   | 群头像             | `GroupAvatar` 三列布局（5 人及以上）的空头像格只出色块不写字：格子仅外框 1/3 宽，写字必糊。两列及以内才取昵称首字                                                                                                                                                            |
+| 🔴   | 媒体对象权限       | 明文媒体消息写入对象引用前缺少上传归属或读取授权校验。需覆盖历史对象、转发与跨端待发，再复核消息引用与下载签名的授权链。                                                                                                                                                     |
+| 🟡   | Android 本地保险库 | 模拟器换账号后在商城选文件时出现一次保险库会话失效提示，点「重试」后恢复。需隔离复现触发条件并核对从系统选择器返回的会话恢复。                                                                                                                                               |
 | ⚪   | 对象存储与桌面集成 | `downloadCache` 的 key 改成了 `key + "\n" + name`，附件与内联各占一条缓存。同一对象既内联渲染又点下载时会签两次 URL —— 两条签名的查询串不同，本就不能复用，属必要代价                                                                                                        |
 | ⚪   | 对象存储与桌面集成 | `tauri-plugin-shell` 的 JS `open` 已被上游标记废弃、推荐 `tauri-plugin-opener`。换过去后 `open_external` 命令与 `openExternal` 的注入点可一起删掉，前端无需改动                                                                                                              |
 | ⚪   | 离线消息           | **离线发送仅限文本**：图片/文件/语音依赖预签名 URL（需联网），outbox 暂不入队非文本消息                                                                                                                                                                                      |
@@ -203,6 +201,9 @@ iOS 打包与分发见未做清单。
 #### 消息、媒体与通话
 
 - 同一消息版本的并发编辑仅提交一次正文与历史。编辑重新审核，实时和历史时间统一到 UTC 微秒。已修复刷新后引用内容丢失、编辑光标错位、编辑角标触控区域过小、Mock 菜单缺项及退页时的 WebSocket 误报。[消息编辑回归](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L516-L555)
+- 修复普通文本发送与编辑超长时缺少明确提示。三端验证 4,001 个 Unicode 码点被拦截并保留输入，4,000 个可提交。[长度边界验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md#草稿长文本与下载签名)
+- 核实已有的同对象下载签名去重。Web 同签名用途的八次并发读取只产生一次真实请求，单测验证失败后可重试。[下载签名验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md#草稿长文本与下载签名)
+- 修复贴纸直传缺少上传账号校验与换选坏 ZIP 后旧候选仍可提交。服务端绑定图片票据，收藏保留已有授权路径。客户端撤销旧 ZIP 选择，同时保留商城手选项。[贴纸双入口验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md#zip-到收藏与商城)
 - 群聊双勾以其他当前成员的最低已读水位为准，实时回执与重载一致。本人消息从本人未读中扣除。会话列表已批量查询对端和最后一条可见消息，250 会话的 PostgreSQL 样本由 452 次 SQL 降至 4 次。[已读实测](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L713-L720) · [群聊与查询验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1335-L1339)
 - 贴纸目录、商城与收藏使用稳定复合游标，表情选择器可续页及重试，发送时校验使用权限。贴纸封面已纳入回收引用并修复缓存命中后的占位。视频封面已补对象授权与回收引用，视频抽帧黑屏和演示语音加载已修复。[贴纸与媒体历史记录](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L401-L475) · [分页验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1336)
 - 修复生产 TURN 配置和 Linux 首次 Opus 协商失败。摄像头关闭时切黑帧并释放设备，重开后等待首帧，丢包时调整码率。Linux AppImage 通话助手已在同一 AppRun 环境通过宿主 GStreamer 能力探测。[通话历史验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L562-L588) · [Linux 通话回归](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L1340-L1341)
@@ -263,6 +264,10 @@ iOS 打包与分发见未做清单。
 #### 15. 技术债集中复核
 
 本轮完成本地保险库、Android 启动屏、Linux 通话摄像头选择，以及认证、媒体、公开资料、移动端布局和后台相关回归。格式与平台边界分别见相应记录。[保险库](superpowers/research/2026-12-04-local-vault-acceptance.md) · [移动端冷启动](FEATURE_MECHANISMS.md#163-移动端冷启动画面) · [移动端布局与贴纸](superpowers/research/2026-11-24-mobile-layout-and-sticker-scroll.md) · [公开资料](superpowers/research/2026-11-24-profile-debt-closure.md)
+
+#### 16. 贴纸工具与草稿同步
+
+贴纸 ZIP 可批量加入个人收藏或直接发布到商城，保留 GIF 和 WebP 动画。贴纸 DIY 支持裁剪、加字与透明 PNG。个人草稿在符合条件的会话按版本跨设备续写，端到端加密单聊留在设备本地。[执行计划](superpowers/plans/2026-12-07-sticker-tools-and-drafts.md) · [三端验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md)
 
 其他已交付能力的细节见[认证设计](superpowers/specs/2026-08-23-auth-completion-design.md)、[贴纸商城记录](superpowers/plans/2026-08-09-h1b-sticker-market.md)、[会话媒体设计](superpowers/specs/2026-09-02-media-album-video-design.md)、[消息编辑设计](superpowers/specs/2026-09-05-message-edit-design.md)、[通话设计](superpowers/specs/2026-09-06-voice-video-call-design.md)和[朋友圈设计](superpowers/specs/2026-09-13-moments-design.md)。
 
