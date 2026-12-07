@@ -547,6 +547,7 @@
   "contacts.blockedToast": "Blocked. Their messages will be rejected",
   "contacts.unblockedToast": "Unblocked",
   "chat.message.blockedRejected": "Message rejected: you are blocked or you have blocked this user",
+  "chat.error.textTooLong": "Messages can contain at most %{limit} characters. Shorten your message and try again.",
   "chat.error.invalidFrame": "Invalid message format. Please update the app and retry.",
   "chat.error.rejected": "Message rejected by the server",
   "chat.error.serverError": "Server is busy, please retry later",

@@ -39,12 +39,15 @@ import {
   fetchMembers,
   isMockEnabled,
   quoteExcerptOf,
+  showToast,
   useConversationStore,
   useMessageStore,
 } from "@yuanchat/shared";
 import type { ConversationMember, MentionRef } from "@yuanchat/shared";
 import {
   cn,
+  isMessageTextTooLong,
+  MESSAGE_TEXT_LIMIT,
   mentionSpanAfter,
   mentionSpanBefore,
   mentionTokenAfter,
@@ -255,6 +258,11 @@ export function Composer({
   const send = () => {
     const text = value.trim();
     if (!text) return;
+    // 在提交和清理输入之前拦截，原文、光标、引用与提及可继续修改。
+    if (isMessageTextTooLong(text)) {
+      showToast("error", t("chat.error.textTooLong", { limit: MESSAGE_TEXT_LIMIT }));
+      return;
+    }
     // 编辑态：回车与发送按钮共用这一个出口，必须整条改走保存，
     // 否则会出现「按钮能保存、回车却发出一条新消息」。清空输入框交给父层
     // （保存成功与失败都要退出编辑态，由父层统一收口）

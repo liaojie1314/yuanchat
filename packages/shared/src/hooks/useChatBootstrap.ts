@@ -55,6 +55,7 @@ import { chatSocket } from "../ws/chatSocket";
 interface ImportMetaEnv {
   VITE_ENABLE_MOCK?: string;
 }
+import { MESSAGE_TEXT_LIMIT, MESSAGE_TEXT_TOO_LONG } from "../utils";
 
 /** 构建环境只控制网络演示模式，不能绕过本地解锁 Gate。 */
 export function isMockEnabled(): boolean {
@@ -81,6 +82,8 @@ export function applyErrorFrame(p: { code: number; message: string; client_msg_i
   }
   if (p.message === "BLOCKED") {
     showToast("error", i18n.t("chat.message.blockedRejected"));
+  } else if (p.message === MESSAGE_TEXT_TOO_LONG) {
+    showToast("error", i18n.t("chat.error.textTooLong", { limit: MESSAGE_TEXT_LIMIT }));
   } else if (p.code === 400) {
     showToast("error", i18n.t("chat.error.invalidFrame"));
   } else if (p.code === 403) {

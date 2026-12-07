@@ -202,7 +202,7 @@ func (h *MessageHandler) Recall(c *gin.Context) {
 // max 与 service.MaxEditTextLen 同值（validator 对字符串按 rune 计数，口径一致）；
 // 前置拦截省掉一次库往返，服务层仍独立校验，两道都在。
 type EditBody struct {
-	Text string `json:"text" binding:"required,max=4000"`
+	Text string `json:"text" binding:"required"`
 }
 
 // Edit 编辑一条文本消息（发送者本人、EditWindow 内、累计不超 MaxEditCount 次），
@@ -244,9 +244,7 @@ func (h *MessageHandler) Edit(c *gin.Context) {
 			Error(c, http.StatusForbidden, 4032, "edit window expired")
 		case errors.Is(err, service.ErrEditLimitExceeded):
 			Error(c, http.StatusBadRequest, 4033, "edit limit exceeded")
-		// 以下四类共用 4004（前端一律提示「无法保存」），message 各自区分便于排查。
-		// ErrEditTextTooLong 必须显式列出：落进 default 会返 500，
-		// 把「文本太长」误报成服务器故障。
+		// 保留 4004 分类，用稳定标识区分无法提交的超长正文。
 		case errors.Is(err, service.ErrNotEditable):
 			Error(c, http.StatusBadRequest, 4004, "message not editable")
 		case errors.Is(err, service.ErrEditNoChange):
@@ -254,7 +252,7 @@ func (h *MessageHandler) Edit(c *gin.Context) {
 		case errors.Is(err, service.ErrEditEmptyText):
 			Error(c, http.StatusBadRequest, 4004, "text must not be empty")
 		case errors.Is(err, service.ErrEditTextTooLong):
-			Error(c, http.StatusBadRequest, 4004, "text too long")
+			Error(c, http.StatusBadRequest, 4004, service.TextTooLongReason)
 		default:
 			h.logger.Error("edit failed", zap.Error(err))
 			InternalError(c, "edit failed")

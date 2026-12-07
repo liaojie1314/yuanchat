@@ -54,7 +54,7 @@ import {
   useConversationStore,
   useMessageStore,
 } from "@yuanchat/shared";
-import { cn } from "@yuanchat/shared/utils";
+import { cn, MESSAGE_TEXT_LIMIT, MESSAGE_TEXT_TOO_LONG } from "@yuanchat/shared/utils";
 import type { ChatMessage, MentionRef } from "@yuanchat/shared";
 import { Avatar } from "../primitives/Avatar";
 import { GroupAvatar } from "../primitives/GroupAvatar";
@@ -358,7 +358,13 @@ export function ChatWindow({
           exitEditing();
           showToast("error", t("chat.message.editExpired"));
         } else if (code === 4033) showToast("error", t("chat.message.editLimitReached"));
-        else if (code === 4004) showToast("error", t("chat.message.editEmpty"));
+        else if (
+          code === 4004 &&
+          err instanceof ApiError &&
+          err.message === MESSAGE_TEXT_TOO_LONG
+        ) {
+          showToast("error", t("chat.error.textTooLong", { limit: MESSAGE_TEXT_LIMIT }));
+        } else if (code === 4004) showToast("error", t("chat.message.editEmpty"));
         else showToast("error", t("common.error"));
       });
   };

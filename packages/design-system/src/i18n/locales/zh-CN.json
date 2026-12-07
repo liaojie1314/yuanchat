@@ -547,6 +547,7 @@
   "contacts.blockedToast": "已拉黑，对方消息将被拒收",
   "contacts.unblockedToast": "已解除拉黑",
   "chat.message.blockedRejected": "消息被拒收：你已被对方拉黑或已拉黑对方",
+  "chat.error.textTooLong": "消息最多可输入 %{limit} 个字符，请缩短后重试",
   "chat.error.invalidFrame": "消息格式错误，请更新客户端后重试",
   "chat.error.rejected": "消息被服务器拒绝",
   "chat.error.serverError": "服务器繁忙，请稍后重试",
