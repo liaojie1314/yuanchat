@@ -4,11 +4,11 @@
 
 **正式安装包**：[GitHub Releases](https://github.com/liaojie1314/yuanchat/releases/latest)（Web、Desktop 三平台，以及 Android 的 arm64 / arm / x86 / x86_64 四种分架构 APK 和通用 APK，由 GitHub Actions 自动打包）。
 
-功能清单见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)，功能验证、正式发行与安装结果见[实施计划的执行记录](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)。
+功能范围见 [MASTER_PLAN](docs/MASTER_PLAN.md#五核心功能清单)。[发版记录](docs/MASTER_PLAN.md#十二交付节奏) · [分平台安装验收](docs/superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)
 
 ## 在线体验
 
-官方实例已部署，可用邮箱验证码注册，再以邮箱或元聊号和密码登录：
+官方服务待迁移。下表列出既有域名和用途。
 
 | 入口        | 地址                                                     | 说明                                                |
 | ----------- | -------------------------------------------------------- | --------------------------------------------------- |
@@ -19,9 +19,7 @@
 | 对象存储    | `https://storage.yuanyuan.blog`                          | 图片/文件/语音/视频/头像，预签名读写                |
 | TURN / STUN | `turn:chat.yuanyuan.blog:3478`                           | 通话穿透，HMAC 临时凭据由 `/calls/ice-servers` 下发 |
 
-> 这是单实例部署（消息分发走进程内 Hub），仅供体验与验证，不承诺可用性与数据留存。
-> 自建部署见 [`docs/deploy/self-hosted.md`](docs/deploy/self-hosted.md)，
-> 域名与环境变量清单见 [`docs/deploy/env.md`](docs/deploy/env.md)。
+自托管所需的域名与环境变量见项目文档。[部署指南](docs/deploy/self-hosted.md) · [环境变量](docs/deploy/env.md)
 
 ## 平台支持（Tauri 2 统一桌面 + 移动端）
 

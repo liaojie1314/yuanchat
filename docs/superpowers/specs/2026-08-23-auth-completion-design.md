@@ -1,7 +1,7 @@
 # 设计文档：auth 补全与安全加固（批次 A8）
 
 > 日期：2026-08-23
-> 批次：**A8**（见 [ROADMAP](../../ROADMAP.md#a8--auth-补全与安全加固1-15-周-进行中)）
+> 批次：**A8**（见[认证完善执行记录](../plans/2026-08-23-auth-completion.md)）
 > 迁移号：**014**（012/013 已被 H1 与对象 ACL 占用，H1b 顺延到 015）
 
 ### 分支与基线
@@ -99,8 +99,9 @@
 
 ### 明确不做
 
-以下均已登记进 [MASTER_PLAN 未做清单总览](../../MASTER_PLAN.md#未做清单总览单一真源)「auth 与安全类未做」，
-本设计不再重复列举：2FA/TOTP、Passkey/WebAuthn、第三方 SSO、CSRF Token、
+以下为 A8 当时的范围边界。[当前待办](../../MASTER_PLAN.md#未做清单总览单一真源)
+
+2FA/TOTP、Passkey/WebAuthn、第三方 SSO、CSRF Token、
 陌生 IP 二次验证、多设备管理与单设备踢下线、国际区号、「记住我」、两步式注册、
 注册头像上传、密码强度条可视化、6 格 OTP 输入框、登录页三 Tab、
 blur 即时校验与动效（归 J2）、注册成功引导页（归 J1）、Android `FLAG_SECURE`。
