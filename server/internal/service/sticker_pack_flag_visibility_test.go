@@ -31,7 +31,7 @@ func seedFlaggedPack(t *testing.T, db *gorm.DB, ownerID uuid.UUID, name string) 
 	detail, err := svc.Publish(context.Background(), ownerID, PublishInput{
 		Name: name,
 		StickerSources: []StickerSource{
-			{Source: "upload", ObjectKey: "images/2026/08/1f0e6d2a-3b9c-4d8e-9f21-7c5a4b6e0d11.png", Width: 64, Height: 64, ContentHash: hash},
+			{Source: "upload", ObjectKey: imageUploadFixture(ownerID), Width: 64, Height: 64, ContentHash: hash},
 		},
 	})
 	if err != nil {
