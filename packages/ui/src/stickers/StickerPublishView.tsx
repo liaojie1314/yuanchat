@@ -12,8 +12,8 @@
  * 4. 提交发布：成功跳转新包详情；达每用户 20 个上限时服务端回 400 + 业务码
  *    4003（按 code 识别）转专属文案
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useBackTo } from "../util/useBackTo";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Check } from "lucide-react";
@@ -23,15 +23,24 @@ import {
   listMyStickers,
   publishStickerPack,
   showToast,
+  useAuthStore,
 } from "@yuanchat/shared";
 import type { PublishPackInput, StickerItem, StickerSourceInput } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
 import { StickerThumb } from "./StickerThumb";
 import { StickerSourcePicker } from "./StickerSourcePicker";
-import { uploadStickerCover } from "./stickerUpload";
+import {
+  captureStickerUploadSession,
+  uploadRawStickerImage,
+  uploadStickerCover,
+} from "./stickerUpload";
+import { StickerZipPicker, StickerZipSummary } from "./StickerZipPicker";
+import { StickerZipCoverPreview } from "./StickerZipCoverPreview";
+import type { StickerZipPreview } from "./stickerZip";
 
 /** 包名最大长度（与服务端 VARCHAR(64) 对齐） */
 const NAME_MAX = 64;
+const PACK_CAPACITY = 500;
 
 /**
  * 识别「每用户发布数达上限」：服务端映射为 400 + 业务码 4003（同 4001/4002
@@ -41,7 +50,13 @@ function isPublishLimitError(err: unknown): boolean {
   return err instanceof ApiError && err.code === 4003;
 }
 
+/** 切换登录账号时丢弃未发布的临时选择和上传结果。 */
 export function StickerPublishView() {
+  const identity = useAuthStore((state) => state.sessionId ?? state.user?.id);
+  return <StickerPublishForm key={identity} />;
+}
+
+function StickerPublishForm() {
   const { t } = useTranslation();
   const navigate = useNavigate();
 
@@ -57,6 +72,20 @@ export function StickerPublishView() {
   const [coverStickerId, setCoverStickerId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [zip, setZip] = useState<StickerZipPreview | null>(null);
+  const [excludedZip, setExcludedZip] = useState<Set<string>>(new Set());
+  const [checkingZip, setCheckingZip] = useState(false);
+  const [zipProgress, setZipProgress] = useState<{ done: number; total: number } | null>(null);
+  const [publishUnknown, setPublishUnknown] = useState(false);
+  const operation = useRef<AbortController | null>(null);
+  const uploadedZip = useRef(new Map<string, Extract<StickerSourceInput, { source: "upload" }>>());
+  const uploadedCovers = useRef(new Map<string, string>());
+  useEffect(() => () => operation.current?.abort(), []);
+  const pickedZip = useMemo(
+    () => (zip?.items ?? []).filter((item) => !excludedZip.has(item.hash)),
+    [zip, excludedZip],
+  );
+  const zipCover = pickedZip.find((item) => item.hash === coverStickerId);
   // 表单校验错误（提交时触发，就地显示）
   const [formError, setFormError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
@@ -97,16 +126,16 @@ export function StickerPublishView() {
     setSelectedIds((prev) => (prev.indexOf(sticker.id) >= 0 ? prev : prev.concat([sticker.id])));
   };
 
-  // 封面默认跟随第一张勾选；被取消勾选时回退
+  // ZIP 和已有收藏共用封面选择，取消当前封面时回退到首张。
   useEffect(() => {
-    if (selectedIds.length === 0) {
-      if (coverStickerId !== null) setCoverStickerId(null);
+    if (
+      coverStickerId &&
+      (selectedIds.includes(coverStickerId) ||
+        pickedZip.some((item) => item.hash === coverStickerId))
+    )
       return;
-    }
-    if (!coverStickerId || selectedIds.indexOf(coverStickerId) < 0) {
-      setCoverStickerId(selectedIds[0]);
-    }
-  }, [selectedIds, coverStickerId]);
+    setCoverStickerId(selectedIds[0] ?? pickedZip[0]?.hash ?? null);
+  }, [selectedIds, pickedZip, coverStickerId]);
 
   const selectedStickers = useMemo(() => {
     const byId = new Map(myStickers.map((s) => [s.id, s] as const));
@@ -124,25 +153,66 @@ export function StickerPublishView() {
       setFormError(t("sticker.market.nameRequired"));
       return;
     }
-    if (selectedIds.length === 0) {
+    const count = selectedIds.length + pickedZip.length;
+    if (!count) {
       setFormError(t("sticker.market.pickRequired"));
       return;
     }
-    if (submitting || uploading) return;
+    if (count > PACK_CAPACITY) {
+      setFormError(t("sticker.zip.packFull", { count: PACK_CAPACITY }));
+      return;
+    }
+    if (operation.current || uploading || checkingZip || publishUnknown) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    const guard = captureStickerUploadSession(controller.signal);
     setSubmitting(true);
     setFormError(null);
+    let publishing = false;
     try {
       const sources: StickerSourceInput[] = selectedIds.map((id) => ({
         source: "collection" as const,
         sticker_id: id,
       }));
+      if (pickedZip.length) {
+        setZipProgress({ done: 0, total: pickedZip.length });
+        for (const item of pickedZip) {
+          guard();
+          let source = uploadedZip.current.get(item.hash);
+          if (!source) {
+            const blob = await item.read(controller.signal);
+            const objectKey = await uploadRawStickerImage(blob, item.name, "images", guard);
+            source = {
+              source: "upload",
+              object_key: objectKey,
+              width: item.width,
+              height: item.height,
+              content_hash: item.hash,
+            };
+            uploadedZip.current.set(item.hash, source);
+          }
+          sources.push(source);
+          setZipProgress({ done: sources.length - selectedIds.length, total: pickedZip.length });
+        }
+      }
       const input: PublishPackInput = { name: trimmed, sticker_sources: sources };
-      // 封面：以勾选贴纸为源复制到 sticker-covers/；上传失败不阻塞发布（封面可后补）
-      if (coverStickerId) {
-        const src = selectedStickers.find((s) => s.id === coverStickerId);
+      if (zipCover) {
+        let key = uploadedCovers.current.get(zipCover.hash);
+        if (!key) {
+          // 未发布的贴纸暂时无法获得下载权限，封面直接复用本地原图。
+          const blob = await zipCover.read(controller.signal);
+          key = await uploadRawStickerImage(blob, zipCover.name, "sticker-covers", guard);
+          uploadedCovers.current.set(zipCover.hash, key);
+        }
+        input.cover_object_key = key;
+        input.cover_width = zipCover.width;
+        input.cover_height = zipCover.height;
+      } else {
+        const src = selectedStickers.find((sticker) => sticker.id === coverStickerId);
         if (src) {
           try {
-            const cover = await uploadStickerCover(src.object_key, src.width, src.height);
+            guard();
+            const cover = await uploadStickerCover(src.object_key, src.width, src.height, guard);
             input.cover_object_key = cover.objectKey;
             input.cover_width = cover.width;
             input.cover_height = cover.height;
@@ -151,22 +221,37 @@ export function StickerPublishView() {
           }
         }
       }
+      guard();
+      publishing = true;
       const detail = await publishStickerPack(input);
+      guard();
       showToast("info", t("sticker.market.publishSuccess"));
       navigate("/stickers/" + detail.pack.id, { replace: true });
     } catch (err) {
-      captureException(err, { context: "StickerPublishView.submit" });
-      showToast(
-        "error",
-        isPublishLimitError(err)
-          ? t("sticker.market.publishLimitExceeded")
-          : t("sticker.market.publishFailed"),
-      );
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (!publishing && pickedZip.length) {
+        setFormError(t("sticker.zip.uploadFailed"));
+      } else {
+        captureException(err, { context: "StickerPublishView.submit" });
+        if (pickedZip.length && publishing && (!(err instanceof ApiError) || err.code >= 500)) {
+          setPublishUnknown(true);
+        } else {
+          showToast(
+            "error",
+            isPublishLimitError(err)
+              ? t("sticker.market.publishLimitExceeded")
+              : t("sticker.market.publishFailed"),
+          );
+        }
+      }
     } finally {
-      setSubmitting(false);
+      operation.current = null;
+      if (!controller.signal.aborted) {
+        setSubmitting(false);
+        setZipProgress(null);
+      }
     }
   };
-
   return (
     <div className="flex h-full flex-col">
       {/* 页头：返回 + 标题 */}
@@ -210,6 +295,65 @@ export function StickerPublishView() {
           <h2 className="text-title-sm text-on-surface mt-5 mb-2 font-medium">
             {t("sticker.market.pickStickers")}
           </h2>
+          <div className="mb-3">
+            <StickerZipPicker
+              disabled={submitting || uploading || publishUnknown}
+              onScanning={setCheckingZip}
+              onPreview={(preview) => {
+                setZip(preview);
+                setExcludedZip(new Set());
+                setFormError(null);
+                uploadedZip.current.clear();
+                uploadedCovers.current.clear();
+                if (preview.items.length)
+                  setName(
+                    (current) => current || Array.from(preview.name).slice(0, NAME_MAX).join(""),
+                  );
+              }}
+            />
+            {zip && <StickerZipSummary preview={zip} />}
+            {zip && zip.items.length > 0 && (
+              <ul className="border-outline-variant max-h-48 overflow-y-auto rounded-lg border px-2">
+                {zip.items.map((item) => {
+                  const checked = !excludedZip.has(item.hash);
+                  return (
+                    <li key={item.hash} className="flex min-w-0 items-center gap-2 py-1">
+                      <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={submitting || publishUnknown}
+                          onChange={() =>
+                            setExcludedZip((previous) => {
+                              const next = new Set(previous);
+                              if (next.has(item.hash)) next.delete(item.hash);
+                              else next.add(item.hash);
+                              return next;
+                            })
+                          }
+                        />
+                        <span className="truncate" title={item.name}>
+                          {item.name}
+                        </span>
+                      </label>
+                      {checked && (
+                        <button
+                          type="button"
+                          disabled={submitting || publishUnknown}
+                          aria-pressed={coverStickerId === item.hash}
+                          onClick={() => setCoverStickerId(item.hash)}
+                          className="text-primary aria-pressed:bg-surface-container-high shrink-0 rounded px-2 py-1 text-sm"
+                        >
+                          {t("sticker.market.setAsCover")}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {zipCover && <StickerZipCoverPreview key={zipCover.hash} item={zipCover} />}
+          </div>
           {favoritesState === "error" ? (
             <div className="flex flex-col items-start gap-2">
               <p className="text-body-sm text-on-surface-variant">{t("sticker.listFailed")}</p>
@@ -225,7 +369,7 @@ export function StickerPublishView() {
             <StickerSourcePicker
               stickers={myStickers}
               selectedIds={selectedIds}
-              onToggle={toggle}
+              onToggle={submitting || publishUnknown ? () => {} : toggle}
               onUploaded={handleUploaded}
               onUploadStart={() => setUploading(true)}
               onUploadEnd={() => setUploading(false)}
@@ -272,14 +416,31 @@ export function StickerPublishView() {
           )}
 
           {/* 校验错误就地显示 */}
-          {formError && <p className="text-error text-body-sm mt-3">{formError}</p>}
+          {formError && (
+            <p role="alert" className="text-error text-body-sm mt-3">
+              {formError}
+            </p>
+          )}
+          {zipProgress && (
+            <p role="status" className="text-body-sm mt-3">
+              {t("sticker.zip.progress", zipProgress)}
+            </p>
+          )}
+          {publishUnknown && (
+            <div role="alert" className="text-body-sm mt-3">
+              <p>{t("sticker.zip.publishUnknown")}</p>
+              <Link to="/stickers/mine" className="text-primary">
+                {t("sticker.market.myPacks")}
+              </Link>
+            </div>
+          )}
 
           {/* 提交 */}
           <div className="mt-5 pb-4">
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={submitting || uploading}
+              disabled={submitting || uploading || checkingZip || publishUnknown}
               className="bg-primary text-on-primary text-label-lg w-full rounded-lg py-2.5 font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {t("sticker.market.submitPublish")}

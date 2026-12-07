@@ -17,8 +17,9 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
+import { setAuth } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
+import { stickerZipFixture } from "./fixtures/sticker-zip.fixture";
 
 /** locale 固定为 zh-CN（见 playwright.config.ts），故直接用中文文案定位。 */
 const TXT = {
@@ -33,7 +34,7 @@ const TXT = {
 
 /** 打开第一个会话（demo 数据的「产品研发群」，内含图片消息）。 */
 async function openFirstConversation(page: Page) {
-  await gotoAuthenticated(page, "/chat");
+  await expect(page).toHaveURL(/\/chat(?:[/?#]|$)/);
   const conv = page.getByText("产品研发群").first();
   await conv.click();
   // 图片气泡出现即说明消息流已渲染
@@ -54,6 +55,29 @@ test.describe("贴纸功能", () => {
     await setAuth(page);
     await waitForMSW(page);
     await openFirstConversation(page);
+  });
+
+  test("ZIP 预检、收藏与重导报告逐项结果", async ({ page }) => {
+    const picker = await openStickerTab(page, "收藏");
+    const input = picker.getByLabel("ZIP 文件");
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/files/upload-url")) requests.push(request.url());
+    });
+    await input.setInputFiles(stickerZipFixture);
+    await expect(picker.getByText("2 张图片可导入")).toBeVisible();
+    await expect(picker.getByText("包内重复 1 张")).toBeVisible();
+    await expect(picker.getByText("不支持的文件 1 个")).toBeVisible();
+    expect(requests).toHaveLength(0);
+    await picker.getByRole("button", { name: "加入收藏" }).click();
+    await expect(picker.getByText("新增 2 · 已收藏 0 · 容量不足 0 · 失败 0")).toBeVisible();
+    await expect(picker.locator("[data-sticker-id]")).toHaveCount(4);
+    expect(requests).toHaveLength(2);
+
+    await input.setInputFiles(stickerZipFixture);
+    await picker.getByRole("button", { name: "加入收藏" }).click();
+    await expect(picker.getByText("新增 0 · 已收藏 2 · 容量不足 0 · 失败 0")).toBeVisible();
+    expect(requests).toHaveLength(2);
   });
 
   test("表情面板同时提供收藏与官方两个贴纸 tab", async ({ page }) => {

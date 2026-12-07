@@ -94,7 +94,7 @@ interface MockSticker {
   object_key: string;
   width: number;
   height: number;
-  /** 去重键，仅 mock 内部使用（真实接口不返回） */
+  /** 去重键，GET /stickers/mine 随收藏项返回。 */
   content_hash?: string;
 }
 
@@ -1139,7 +1139,13 @@ export const handlers = [
   // --------------------------------------------------
   http.get("http://localhost:8085/api/v1/stickers/mine", async () => {
     await delay(150);
-    return apiOk({ stickers: mockMyStickers.map(toStickerDTO), has_more: false });
+    return apiOk({
+      stickers: mockMyStickers.map((sticker) => ({
+        ...toStickerDTO(sticker),
+        content_hash: sticker.content_hash,
+      })),
+      has_more: false,
+    });
   }),
 
   // --------------------------------------------------
@@ -1168,6 +1174,7 @@ export const handlers = [
     }
     const existing = mockMyStickers.find((s) => s.content_hash === body.content_hash);
     if (existing) return apiOk(toStickerDTO(existing));
+    if (mockMyStickers.length >= 500) return apiError(409, "too many favorited stickers");
 
     const created: MockSticker = {
       id: "fav_sticker_" + (mockMyStickers.length + 1) + "_" + Date.now(),
