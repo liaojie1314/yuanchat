@@ -21,14 +21,18 @@ const skipLabels = {
   duplicate: "sticker.zip.skipDuplicate",
 } as const;
 
-/** 共享系统 ZIP 选择与预检入口，离开入口时取消读取。 */
+/**
+ * 共享系统 ZIP 选择与预检入口，离开入口时取消读取。
+ *
+ * @param onPreview - 替换失败时传入 null，撤销上一次选择的 ZIP 候选。
+ */
 export function StickerZipPicker({
   disabled,
   onPreview,
   onScanning,
 }: {
   disabled?: boolean;
-  onPreview: (preview: StickerZipPreview) => void;
+  onPreview: (preview: StickerZipPreview | null) => void;
   onScanning?: (scanning: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -51,6 +55,7 @@ export function StickerZipPicker({
       if (!controller.signal.aborted) onPreview(preview);
     } catch (error) {
       if (!controller.signal.aborted) {
+        onPreview(null);
         setError(error instanceof StickerZipError ? error.reason : "invalid");
       }
     } finally {

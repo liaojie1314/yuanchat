@@ -300,4 +300,26 @@ describe("EmojiPicker ZIP import", () => {
     expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
     expect(shared.getUploadUrl).not.toHaveBeenCalled();
   });
+
+  it("removes the previous ZIP confirmation if a replacement ZIP is invalid", async () => {
+    vi.clearAllMocks();
+    stubStickerImageDecoder();
+    vi.mocked(shared.listMyStickers).mockResolvedValue(FAV);
+    vi.mocked(shared.getDownloadUrl).mockResolvedValue("https://cdn.example.com/x.png");
+    const zip = await stickerZipFixture();
+    renderPicker({ onPick: vi.fn(), onClose: vi.fn(), onPickSticker: vi.fn() });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Favorites" }));
+    });
+    const input = screen.getByLabelText("ZIP file");
+    fireEvent.change(input, { target: { files: [zip] } });
+    expect(await screen.findByRole("button", { name: "Add to Favorites" })).toBeEnabled();
+
+    fireEvent.change(input, { target: { files: [new File(["x"], "bad.zip")] } });
+    expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add to Favorites" })).not.toBeInTheDocument();
+    expect(screen.queryByText("2 images ready")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send sticker" })).toBeInTheDocument();
+    expect(shared.getUploadUrl).not.toHaveBeenCalled();
+  });
 });

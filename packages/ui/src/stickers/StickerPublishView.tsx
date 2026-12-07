@@ -305,7 +305,7 @@ function StickerPublishForm() {
                 setFormError(null);
                 uploadedZip.current.clear();
                 uploadedCovers.current.clear();
-                if (preview.items.length)
+                if (preview?.items.length)
                   setName(
                     (current) => current || Array.from(preview.name).slice(0, NAME_MAX).join(""),
                   );

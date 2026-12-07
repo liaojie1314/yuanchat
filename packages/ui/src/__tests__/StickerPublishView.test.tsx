@@ -199,4 +199,28 @@ describe("StickerPublishView", () => {
     expect(shared.addSticker).not.toHaveBeenCalled();
     expect(shared.getDownloadUrl).not.toHaveBeenCalledWith("images/2026/08/beef0001.gif");
   });
+
+  it("discards an invalid replacement ZIP while preserving manually selected stickers", async () => {
+    stubStickerImageDecoder();
+    const zip = await stickerZipFixture();
+    renderPublish();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add to Stickers" }))[0]);
+    const name = screen.getByLabelText("Pack name");
+    fireEvent.change(name, { target: { value: "Manual pack" } });
+    const input = screen.getByLabelText("ZIP file");
+    fireEvent.change(input, { target: { files: [zip] } });
+    expect(await screen.findByRole("checkbox", { name: "跳.webp" })).toBeChecked();
+
+    fireEvent.change(input, { target: { files: [new File(["x"], "bad.zip")] } });
+    expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "跳.webp" })).not.toBeInTheDocument();
+    expect(name).toHaveValue("Manual pack");
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() => expect(shared.publishStickerPack).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(shared.publishStickerPack).mock.calls[0][0].sticker_sources).toEqual([
+      { source: "collection", sticker_id: "s1" },
+    ]);
+    expect(shared.getUploadUrl).toHaveBeenCalledTimes(1);
+  });
 });
