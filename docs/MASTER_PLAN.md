@@ -137,6 +137,8 @@ iOS 打包与分发见未做清单。
 | 团队与运营   | 组织架构与企业通讯录、企业审批和独立的数据统计面板。管理端已有运营概览。                                                                     |
 | 部署         | 有多集群编排需求时再评估 Kubernetes 部署。                                                                                                   |
 
+贴纸 DIY、草稿云同步和 ZIP 导入由 `feature/sticker-tools-and-drafts` 实施，范围和验收条件见[执行计划](superpowers/plans/2026-12-07-sticker-tools-and-drafts.md)。
+
 #### 分级技术债
 
 🔴 数据或安全风险，优先处理。🟡 体验或可维护性问题。⚪ 增强项或当前设计边界。
