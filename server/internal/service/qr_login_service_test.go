@@ -39,6 +39,7 @@ func newQRFixture(t *testing.T) *qrFixture {
 		repository.NewUserRepository(db),
 		repository.NewVerificationCodeRepository(db),
 		rdb, &fakeSender{}, gen, zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	return &qrFixture{svc: svc, rdb: rdb, mr: mr, db: db, gen: gen}
 }

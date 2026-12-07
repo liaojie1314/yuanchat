@@ -1,13 +1,20 @@
 package com.yuanchat.desktop
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Intent
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * 本地文件打开插件：Rust 侧 `local_file.rs` 的 `open_local_file` 命令经
@@ -24,6 +31,70 @@ import java.io.File
  */
 @TauriPlugin
 class LocalFilePlugin(private val activity: Activity) : Plugin(activity) {
+  private val exporting = AtomicBoolean(false)
+
+  /** 保留系统报告的 ABI 兼容顺序，包括系统支持的次选架构。 */
+  @Command
+  fun supportedAbis(invoke: Invoke) {
+    invoke.resolveObject(Build.SUPPORTED_ABIS.toList())
+  }
+
+  /** 用户显式选择公共位置；系统创建新文件并处理同名冲突。 */
+  @Command
+  fun exportDownload(invoke: Invoke) {
+    if (!exporting.compareAndSet(false, true)) {
+      invoke.reject("an export is already active")
+      return
+    }
+    try {
+      val source = File(invoke.getArgs().getString("path"))
+      val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", source)
+      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = activity.contentResolver.getType(uri) ?: "application/octet-stream"
+        putExtra(Intent.EXTRA_TITLE, source.name)
+      }
+      startActivityForResult(invoke, intent, "exportDownloadResult")
+    } catch (ex: Exception) {
+      exporting.set(false)
+      invoke.reject(ex.message ?: "could not open document picker")
+    }
+  }
+
+  /** 选择器取消不写数据；流关闭后才报告导出完成。 */
+  @ActivityCallback
+  fun exportDownloadResult(invoke: Invoke, result: ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri?.scheme != ContentResolver.SCHEME_CONTENT) {
+      exporting.set(false)
+      if (result.resultCode == Activity.RESULT_CANCELED) invoke.resolveObject(false)
+      else invoke.reject("document picker did not return a destination")
+      return
+    }
+    // 写入由 Android ContentResolver 流式完成，不经 WebView 或主线程。
+    thread(name = "yuanchat-download-export") {
+      val resolver = activity.contentResolver
+      var failure: Exception? = null
+      try {
+        check(DocumentsContract.isDocumentUri(activity, uri)) { "invalid export destination" }
+        File(invoke.getArgs().getString("path")).inputStream().use { input ->
+          resolver.openOutputStream(uri, "w")?.use { output -> input.copyTo(output) }
+            ?: error("could not open export destination")
+        }
+      } catch (ex: Exception) {
+        failure = ex
+        // SAF 创建的是新文档，尽力清掉本次失败的副本，始终保留私有源文件。
+        runCatching {
+          if (DocumentsContract.isDocumentUri(activity, uri)) DocumentsContract.deleteDocument(resolver, uri)
+        }
+      } finally {
+        exporting.set(false)
+      }
+      if (failure == null) invoke.resolveObject(true)
+      else invoke.reject(failure.message ?: "could not export file")
+    }
+  }
+
   /** 普通附件由 FileProvider 识别类型，APK 安装保留调用者指定的类型。 */
   @Command
   fun openLocalFile(invoke: Invoke) {

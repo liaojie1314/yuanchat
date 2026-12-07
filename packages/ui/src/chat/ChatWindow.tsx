@@ -46,8 +46,10 @@ import {
   showToast,
   toggleReaction,
   useAuthStore,
-  fetchPublicProfile,
+  useContactStore,
   pruneOnLeave,
+  reportVaultFailure,
+  useVaultStore,
   useCallStore,
   useConversationStore,
   useMessageStore,
@@ -139,7 +141,9 @@ export function ChatWindow({
       return;
     }
     let alive = true;
-    void fetchPublicProfile(peerId)
+    void useContactStore
+      .getState()
+      .loadProfile(peerId)
       .then((p) => {
         if (alive) setPeerStatus({ emoji: p.statusEmoji, text: p.statusText });
       })
@@ -166,9 +170,15 @@ export function ChatWindow({
   // 否则用户正往上翻历史就会把刚渲染出来的旧消息删掉，列表在手里跳。
   useEffect(() => {
     if (!activeId) return;
-    void loadHistory(activeId);
+    const snapshot = useVaultStore.getState().snapshot;
+    if (snapshot.phase !== "ready" || !snapshot.context) return;
+    const context = snapshot.context;
+    void loadHistory(activeId).catch((error) => reportVaultFailure(error, context));
     const leaving = activeId;
-    return () => pruneOnLeave(leaving);
+    return () => {
+      // 离开后只能清理进入时的会话；迟到失败不得锁住另一解锁上下文。
+      void pruneOnLeave(context, leaving).catch((error) => reportVaultFailure(error, context));
+    };
   }, [activeId, loadHistory]);
 
   // 新消息到达时自动滚动到底部（loadMore 预置不触发，避免跳动）
@@ -399,7 +409,7 @@ export function ChatWindow({
   return (
     <div className="flex h-full min-w-0 flex-col">
       {/* 顶部标题栏 */}
-      <header className="border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-3 border-b pr-2 pl-3">
+      <header className="mobile-safe-area-header border-outline-variant bg-surface-container-low flex h-[60px] shrink-0 items-center gap-3 border-b pr-2 pl-3">
         {onBack && (
           <button
             onClick={onBack}

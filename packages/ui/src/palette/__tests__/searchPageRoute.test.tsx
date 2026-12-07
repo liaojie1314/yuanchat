@@ -3,18 +3,20 @@ import { beforeAll, afterAll, beforeEach, afterEach, expect, it, vi } from "vite
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import {
+  apiGet,
+  fetchFriends,
   runBackInterceptors,
   searchMessages,
   useAuthStore,
   useContactStore,
   useConversationStore,
   useMessageStore,
+  useVaultStore,
 } from "@yuanchat/shared";
 import { server } from "@yuanchat/shared/mocks/server";
 import i18n from "@yuanchat/design-system/i18n";
-import { fetchFriends } from "../../../../shared/src/api/contacts";
-import { apiGet } from "../../../../shared/src/api/client";
 import WebApp from "../../../../../apps/web/src/App";
+import { readyUiVault, seedUiConversations, closeUiVault } from "../../__tests__/vaultFixture";
 
 vi.mock("@yuanchat/shared", async (original) => ({
   ...(await original<typeof import("@yuanchat/shared")>()),
@@ -28,7 +30,9 @@ vi.mock("../../../../../apps/web/src/pages/ChatPage", () => ({ ChatPage: () => <
 
 beforeAll(() => server.listen({ onUnhandledRequest: "bypass" }));
 afterAll(() => server.close());
-beforeEach(() => {
+beforeEach(async () => {
+  const context = await readyUiVault("self", "search-route-session");
+  vi.spyOn(useVaultStore.getState(), "prepare").mockResolvedValue(undefined);
   window.innerWidth = 400;
   useAuthStore.setState({ isAuthenticated: true, user: { id: "self", nickname: "Me" } });
   useConversationStore.setState({
@@ -38,9 +42,11 @@ beforeEach(() => {
     ],
   });
   useContactStore.setState({ friends: [], loadFriends: async () => {} });
+  await seedUiConversations(context, useConversationStore.getState().conversations);
 });
 afterEach(() => {
   cleanup();
+  closeUiVault();
   server.resetHandlers();
   vi.restoreAllMocks();
 });

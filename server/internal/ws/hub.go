@@ -218,18 +218,20 @@ func (h *Hub) OnlineCount(userID uuid.UUID) int {
 	return len(h.clients[userID])
 }
 
-// DisconnectUser 强制断开某用户的全部在线连接（管理员封禁时踢线）。
+// DisconnectUserBeforeVersion 关闭指定版本之前的连接，保留提交后重新登录的新连接。
 // 关闭底层 conn 触发 readPump 退出 → Unregister 自然摘除，无需在此改 map。
-func (h *Hub) DisconnectUser(userID uuid.UUID) int {
+func (h *Hub) DisconnectUserBeforeVersion(userID uuid.UUID, version int) int {
 	h.mu.RLock()
 	conns := make([]*Client, 0, len(h.clients[userID]))
 	for c := range h.clients[userID] {
-		conns = append(conns, c)
+		if c.tokenVersion < version {
+			conns = append(conns, c)
+		}
 	}
 	h.mu.RUnlock()
 
 	for _, c := range conns {
-		_ = c.conn.Close()
+		c.closeRevoked()
 	}
 	if len(conns) > 0 {
 		h.logger.Info("user force disconnected",

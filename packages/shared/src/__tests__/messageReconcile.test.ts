@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   initLocalStore,
-  purgeLocalStore,
+  closeLocalStore,
   localDb,
   putConversations,
   getConversation,
@@ -17,11 +17,16 @@ import {
   RECONCILE_PAGE,
   RECONCILE_MAX_ROUNDS,
 } from "../store/messageLocalSync";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import { defaultVaultRuntime } from "../vault/runtime";
+import { readRawRow } from "../vault/__tests__/fixtures";
+import type { VaultContext } from "../vault/types";
 import type { ChatMessage } from "../store/messageStore";
 import { useMessageStore } from "../store/messageStore";
 
 const CONV = "c1";
 const SELF = "me";
+let ctx: VaultContext;
 
 const fetchAfter = vi.hoisted(() => vi.fn());
 const fetchHistory = vi.hoisted(() => vi.fn());
@@ -36,6 +41,7 @@ function msg(seq: number): ChatMessage {
     conversationId: CONV,
     kind: "text",
     isSelf: false,
+    senderId: "peer",
     text: "t" + seq,
     time: "10:00",
     seq,
@@ -45,8 +51,14 @@ function msg(seq: number): ChatMessage {
 
 /** 落一行会话投影，水位为 maxSeq */
 async function seedConv(maxSeq: number): Promise<void> {
-  await putConversations(localDb()!, [
-    { id: CONV, dto: {}, maxSeq, clearedBeforeSeq: 0, updatedAt: 1 },
+  await putConversations(ctx, [
+    {
+      id: CONV,
+      dto: { id: CONV, type: "private", name: "test", unreadCount: 0, isMuted: false },
+      maxSeq,
+      clearedBeforeSeq: 0,
+      updatedAt: 1,
+    },
   ]);
 }
 
@@ -55,11 +67,14 @@ beforeEach(async () => {
   fetchHistory.mockReset();
   fetchHistory.mockResolvedValue({ messages: [], hasMore: false });
   useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {} });
-  await initLocalStore("reconcile-test");
+  ctx = await openStoreFixture([CONV], SELF);
+  await initLocalStore(ctx);
 });
 
 afterEach(async () => {
-  await purgeLocalStore();
+  vi.restoreAllMocks();
+  closeLocalStore();
+  closeStoreFixture();
 });
 
 describe("闸门常量", () => {
@@ -71,55 +86,64 @@ describe("闸门常量", () => {
 
 describe("persistMessages / hydrateMessages", () => {
   it("落盘后能水合回来，按 seq 升序", async () => {
-    persistMessages(CONV, [msg(2), msg(1), msg(3)]);
+    await persistMessages(ctx, CONV, [msg(2), msg(1), msg(3)]);
     await vi.waitFor(async () => {
-      expect((await hydrateMessages(CONV)).map((m) => m.seq)).toEqual([1, 2, 3]);
+      expect((await hydrateMessages(ctx, CONV)).map((m) => m.seq)).toEqual([1, 2, 3]);
     });
   });
 
   it("无 seq 的乐观条目不落盘（它属 outbox 职责）", async () => {
-    persistMessages(CONV, [{ ...msg(1), seq: undefined } as ChatMessage]);
+    await persistMessages(ctx, CONV, [{ ...msg(1), seq: undefined } as ChatMessage]);
     await vi.waitFor(async () => {
-      expect(await hydrateMessages(CONV)).toHaveLength(0);
+      expect(await hydrateMessages(ctx, CONV)).toHaveLength(0);
     });
   });
 
-  it("降级模式（无库）下落盘与水合都不抛错", async () => {
-    await purgeLocalStore();
-    expect(() => persistMessages(CONV, [msg(1)])).not.toThrow();
-    await expect(hydrateMessages(CONV)).resolves.toEqual([]);
-    await initLocalStore("reconcile-test");
+  it("关闭保险库后落盘与水合都拒绝，已有记录保留", async () => {
+    await persistMessages(ctx, CONV, [msg(1)]);
+    const before = await readRawRow(ctx, "messages", "m1");
+    defaultVaultRuntime.close();
+    await expect(persistMessages(ctx, CONV, [msg(2)])).rejects.toMatchObject({ code: "stale" });
+    await expect(hydrateMessages(ctx, CONV)).rejects.toMatchObject({ code: "stale" });
+    expect(await readRawRow(ctx, "messages", "m1")).toEqual(before);
+    expect(await readRawRow(ctx, "messages", "m2")).toBeUndefined();
   });
 
-  it("落盘失败被吞掉，不向上抛", async () => {
-    vi.spyOn(localDb()!, "transaction").mockImplementation((() => {
+  it("落盘失败向上报告，已有消息不覆盖", async () => {
+    await persistMessages(ctx, CONV, [msg(1)]);
+    const before = await readRawRow(ctx, "messages", "m1");
+    const broken = vi.spyOn(localDb()!, "transaction").mockImplementation(() => {
       throw new DOMException("boom", "UnknownError");
-    }) as IDBDatabase["transaction"]);
-    expect(() => persistMessages(CONV, [msg(1)])).not.toThrow();
+    });
+    await expect(
+      persistMessages(ctx, CONV, [{ ...msg(1), text: "不得覆盖" }]),
+    ).rejects.toMatchObject({ code: "unavailable" });
+    broken.mockRestore();
+    expect(await readRawRow(ctx, "messages", "m1")).toEqual(before);
   });
 });
 
 describe("noteIncoming —— 水位推进与空洞判定", () => {
   it("连续到达推进水位、不报空洞", async () => {
     await seedConv(10);
-    expect(await noteIncoming(CONV, 11)).toBe(false);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(11);
+    expect(await noteIncoming(ctx, CONV, 11)).toBe(false);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(11);
   });
 
   it("跳号报空洞且水位不动（这条钉住永久丢空洞的缺陷）", async () => {
     await seedConv(10);
-    expect(await noteIncoming(CONV, 15)).toBe(true);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(10);
+    expect(await noteIncoming(ctx, CONV, 15)).toBe(true);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(10);
   });
 
   it("重复帧不报空洞、水位不动", async () => {
     await seedConv(10);
-    expect(await noteIncoming(CONV, 10)).toBe(false);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(10);
+    expect(await noteIncoming(ctx, CONV, 10)).toBe(false);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(10);
   });
 
   it("会话行不存在时不报空洞（还没拉过列表，不该触发补齐）", async () => {
-    expect(await noteIncoming("unknown-conv", 5)).toBe(false);
+    expect(await noteIncoming(ctx, "unknown-conv", 5)).toBe(false);
   });
 });
 
@@ -128,25 +152,25 @@ describe("reconcileConversation —— 三道闸门", () => {
     await seedConv(10);
     fetchAfter.mockResolvedValueOnce({ messages: [msg(11), msg(12)], hasMore: false });
 
-    const got = await reconcileConversation(CONV, SELF);
+    const got = await reconcileConversation(ctx, CONV, SELF);
 
     expect(fetchAfter).toHaveBeenCalledTimes(1);
-    expect(fetchAfter).toHaveBeenCalledWith(CONV, 10, RECONCILE_PAGE, SELF);
+    expect(fetchAfter).toHaveBeenCalledWith(ctx, CONV, 10, RECONCILE_PAGE, SELF);
     expect(got.map((m) => m.seq)).toEqual([11, 12]);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(12);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(12);
   });
 
   // 空结果不能清空已渲染的消息
   it("服务端回空数组时不动本地已有消息，也不动水位", async () => {
     await seedConv(3);
-    await putMessages(localDb()!, [msg(1), msg(2), msg(3)].map(localRowOf));
+    await putMessages(ctx, [msg(1), msg(2), msg(3)].map(localRowOf));
     fetchAfter.mockResolvedValueOnce({ messages: [], hasMore: false });
 
-    const got = await reconcileConversation(CONV, SELF);
+    const got = await reconcileConversation(ctx, CONV, SELF);
 
     expect(got).toEqual([]);
-    expect((await hydrateMessages(CONV)).map((m) => m.seq)).toEqual([1, 2, 3]);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(3);
+    expect((await hydrateMessages(ctx, CONV)).map((m) => m.seq)).toEqual([1, 2, 3]);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(3);
   });
 
   it("has_more=true 时按游标续拉，游标取上一页最大 seq", async () => {
@@ -155,10 +179,10 @@ describe("reconcileConversation —— 三道闸门", () => {
       .mockResolvedValueOnce({ messages: [msg(1), msg(2)], hasMore: true })
       .mockResolvedValueOnce({ messages: [msg(3)], hasMore: false });
 
-    await reconcileConversation(CONV, SELF);
+    await reconcileConversation(ctx, CONV, SELF);
 
-    expect(fetchAfter).toHaveBeenNthCalledWith(1, CONV, 0, RECONCILE_PAGE, SELF);
-    expect(fetchAfter).toHaveBeenNthCalledWith(2, CONV, 2, RECONCILE_PAGE, SELF);
+    expect(fetchAfter).toHaveBeenNthCalledWith(1, ctx, CONV, 0, RECONCILE_PAGE, SELF);
+    expect(fetchAfter).toHaveBeenNthCalledWith(2, ctx, CONV, 2, RECONCILE_PAGE, SELF);
   });
 
   it("循环轮数达上限即停（防长期离线账号把本地库撑爆）", async () => {
@@ -170,7 +194,7 @@ describe("reconcileConversation —— 三道闸门", () => {
       return Promise.resolve({ messages: [msg(n)], hasMore: true });
     });
 
-    await reconcileConversation(CONV, SELF);
+    await reconcileConversation(ctx, CONV, SELF);
 
     expect(fetchAfter).toHaveBeenCalledTimes(RECONCILE_MAX_ROUNDS);
   });
@@ -184,7 +208,7 @@ describe("reconcileConversation —— 三道闸门", () => {
       return Promise.resolve({ messages: page, hasMore: true });
     });
 
-    await reconcileConversation(CONV, SELF);
+    await reconcileConversation(ctx, CONV, SELF);
 
     // 500 / 50 = 10 轮就该停，远小于 20 轮上限
     expect(fetchAfter).toHaveBeenCalledTimes(10);
@@ -196,23 +220,22 @@ describe("reconcileConversation —— 三道闸门", () => {
       .mockResolvedValueOnce({ messages: [msg(1)], hasMore: true })
       .mockRejectedValueOnce(new Error("offline"));
 
-    const got = await reconcileConversation(CONV, SELF);
+    const got = await reconcileConversation(ctx, CONV, SELF);
 
     expect(got.map((m) => m.seq)).toEqual([1]);
-    expect((await getConversation(localDb()!, CONV))!.maxSeq).toBe(1);
+    expect((await getConversation(ctx, CONV))!.maxSeq).toBe(1);
   });
 
-  it("降级模式下直接返回空，不打网络", async () => {
-    await purgeLocalStore();
-    expect(await reconcileConversation(CONV, SELF)).toEqual([]);
+  it("关闭保险库后拒绝对账且不打网络", async () => {
+    defaultVaultRuntime.close();
+    await expect(reconcileConversation(ctx, CONV, SELF)).rejects.toMatchObject({ code: "stale" });
     expect(fetchAfter).not.toHaveBeenCalled();
-    await initLocalStore("reconcile-test");
   });
 });
 
 describe("loadHistory —— 先水合再打网络", () => {
   it("冷启动先渲染本地，随后仍会拉网络刷新", async () => {
-    await putMessages(localDb()!, [msg(1), msg(2)].map(localRowOf));
+    await putMessages(ctx, [msg(1), msg(2)].map(localRowOf));
     fetchHistory.mockResolvedValueOnce({ messages: [msg(1), msg(2), msg(3)], hasMore: false });
 
     await useMessageStore.getState().loadHistory(CONV);

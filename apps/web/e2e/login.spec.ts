@@ -9,7 +9,7 @@
 import { test, expect } from "@playwright/test";
 import { LoginPage } from "./pages/LoginPage";
 import { waitForMSW } from "./utils/msw";
-import { clearAuth } from "./fixtures/auth.fixture";
+import { clearAuth, unlockVault } from "./fixtures/auth.fixture";
 
 test.describe("Login Flow", () => {
   let loginPage: LoginPage;
@@ -23,6 +23,7 @@ test.describe("Login Flow", () => {
 
   test("successful login redirects to /chat", async ({ page }) => {
     await loginPage.login("testuser", "Abc1234!");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
   });
@@ -45,11 +46,13 @@ test.describe("Login Flow", () => {
     );
     await loginPage.login("testuser", " legacy password ");
     expect((await submitted).postDataJSON().password).toBe(" legacy password ");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
   });
 
   test("existing long password without digits can log in", async ({ page }) => {
     await loginPage.login("testuser", "LegacyPasswordABCxyz");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
   });
 
@@ -64,6 +67,7 @@ test.describe("Login Flow", () => {
   // 而登录接口本来就接受邮箱 —— 所以这条用例守的是「邮箱能走到服务端」。
   test("邮箱账号不被前端校验拦截", async ({ page }) => {
     await loginPage.login("user@example.com", "Abc1234!");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
   });
@@ -72,6 +76,7 @@ test.describe("Login Flow", () => {
     await loginPage.yuanchatIdInput.fill("testuser");
     await loginPage.passwordInput.fill("Abc1234!");
     await loginPage.passwordInput.press("Enter");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
   });

@@ -5,9 +5,16 @@
 
 ## 一、认证方式
 
-- **REST**：`Authorization: Bearer <access_token>`（15 分钟有效期）。
+- **REST**：`Authorization: Bearer <access_token>`（15 分钟有效期）。验签后读取账号的权威
+  `token_version`；账号不可登录、版本不匹配或读取失败均拒绝进入业务处理。
 - **WebSocket**：浏览器 WS API 无法携带 Header，改用 query 参数：
-  `ws://<host>:8081/ws?token=<access_token>`。token 无效返回 HTTP 401，不升级连接。
+  `ws://<host>:8086/ws?token=<access_token>`。token 无效返回 HTTP 401，不升级连接。
+  注册连接后再复核账号版本，防止首次鉴权与注册之间发生吊销。
+
+改密、找回重置及封禁同时递增令牌版本；封禁后解封不恢复旧令牌。提交成功后，进程内
+Hub 只关闭低于新版本的连接，并发送控制关闭码 `4401`。客户端收到后停止重连、清理
+仍属于该次登录的状态；普通网络断线继续退避重连。主动断开目前只覆盖本实例连接，
+没有跨实例会话吊销广播。提交前已经通过鉴权的在途业务请求不被追溯撤销。
 
 ### POST /api/v1/auth/register/otp
 
@@ -24,6 +31,8 @@
 > 两条链路的枚举面方向不同，不能照搬。
 
 限流：邮箱维度 60 秒冷却（429 `auth.otpCooldown`）+ IP 维度 3/5。
+冷却预留、验证码与本轮归属在同一 Redis 原子操作中写入；并发请求只有一个取得发送权。
+发送失败与建号成功后的清理只作用于匹配归属的验证码，旧请求不会删除下一轮新码。
 
 ### POST /api/v1/auth/register / POST /api/v1/auth/login
 
@@ -72,6 +81,9 @@
 
 **账号未注册时第 1 步同样返回 204 且不下发**，响应与已注册完全一致 ——
 否则这个端点退化成「这个号注册过没有」的枚举器。
+未知账号也占用相同冷却；找回邮件发送失败仍对外返回 204 并保留冷却。正确验证码在
+同一原子操作中换出一次性票据并消费，同码并发校验至多成功一次。弱密码不消费票据；
+票据消费后若数据库改密失败，需重新走找回流程。
 
 > 入参原先叫 `phone`，只认手机号，邮箱注册的用户彻底锁死在门外（登录早就认邮箱），
 > 后改为 `account` 并短暂兼容过 `phone` 字段回落。迁移 021 删掉 `users.phone` 后
@@ -80,6 +92,17 @@
 校验步骤是唯一的爆破入口：IP 限流 10/20 之外，还有账号维度的失败计数
 （错 5 次锁 15 分钟，429 `auth.accountLocked`）。锁定判断排在比对之前 ——
 达到上限后即使输对也不放行。
+
+### POST /api/v1/auth/password/change（已登录改密）
+
+需要有效 access token 与当前密码，成功返回 **204 无响应体**。
+
+```json
+{ "old_password": "CurrentPass123", "new_password": "NewPass456" }
+```
+
+新密码按注册同等强度校验；错误当前密码、弱密码或数据库更新失败均不吊销连接。
+成功后包括发起端在内的旧版本令牌失效，旧连接按上文 `4401` 规则关闭。
 
 ### POST /api/v1/auth/refresh（无需 Authorization）
 
@@ -103,6 +126,11 @@ access/refresh 各自重置 TTL（15min / 7 天），持续活跃的用户永不
 - 前端策略（`packages/shared/src/api/tokenManager.ts`）：
   - **主动**：REST 请求发出前与 WS 拨号前，access 距过期 < 60s 即先刷新（单飞行去重并发）；
   - **被动**：REST 收到 401 时兜底刷新并重试原请求一次。
+  - 每次登录生成独立的本机会话身份，刷新保持不变；请求的成功、失败、刷新与重试完成时
+    都校验原身份，换号后的迟到结果按取消处理，不使用新账号令牌重试旧请求。
+  - 旧窗口发现共享登录已被另一登录替换时，立即停用自身 REST/WS，并保留新共享凭据和
+    本地库。主页面完整重载，原生通话/搜索等子窗关闭；通话先释放原生媒体，关闭期间的
+    迟到媒体准备或房间查询不能重放旧拨号参数。
 
 ## 二、REST 端点
 
@@ -149,6 +177,7 @@ access/refresh 各自重置 TTL（15min / 7 天），持续活跃的用户永不
 
 - `type`：1=单聊 2=群聊 3=系统。
 - `unread_count` = `last_seq - my_last_read_seq`（服务端计算）。
+- `others_min_read_seq` 为排除当前请求者后其他当前成员的最低已读水位，无其他成员为 0。发送者用它判定消息是否显示双勾。
 - `peer` 仅单聊返回；单聊 `name`/`avatar_url` 为空时前端用 `peer` 填充。
 - `mention_unread`（v0.2）：群消息 @ 我未读标记；进入会话调用 `message.read` 时后端顺带清零（配合 `last_read_seq` 推进）。前端据此在会话列表条目显示 `[@我]` 高亮前缀。
 - `is_pinned` / `pinned_at`（v0.4 A6）：本人置顶态；列表排序置顶优先、组内按 pinned_at 倒序（前端实现）。
@@ -669,11 +698,17 @@ E2EE 密文服务端无法解读其对象键。
 
 修改当前登录用户的资料（昵称 / 头像 / 个性签名 / 性别），落库持久化。
 成功后返回**完整的用户对象**（含更新后的字段），前端据此刷新本地登录态。
+昵称或头像保存成功后，另向本人所有在线设备、有效好友及未解散共同会话的现有成员
+推送 `user.profile_updated`，只含公开的 `id/nickname/avatar_url`，不包含邮箱、令牌或权限。
+客户端按用户 ID 更新本人、联系人、单聊投影和消息头像；群内消息署名仍保留群昵称。
+既有好友、申请、单聊列表和公开资料请求共用当前头像投影：请求开始之后收到的资料更新
+优先于该请求的迟到响应；先前的推送则可由后来发起并成功取得的 HTTP 资料替换。
+换登录会话后，旧连接推送和旧请求响应均不能写入新会话；不新增轮询或额外请求。
 
 ```json
 // 请求（字段均选填，仅更新传入项）
-// nickname 1~50 字，bio ≤500 字，avatar_url 须为合法 URL，gender ∈ {0,1,2}
-{ "nickname": "Alice", "avatar_url": null, "bio": "介绍一下自己…", "gender": 1 }
+// nickname 1~50 字，bio ≤500 字，avatar_url 为合法 URL 或空串（清空），gender ∈ {0,1,2}
+{ "nickname": "Alice", "avatar_url": "", "bio": "介绍一下自己…", "gender": 1 }
 
 // 响应
 {
@@ -861,6 +896,7 @@ E2EE 密文服务端无法解读其对象键。
 - **头像专用**：`?category=avatars` 时对象落在 `avatars/` 前缀（匿名公共读），响应额外返回
   `public_url`（形如 `http://<endpoint>/<bucket>/avatars/…`），前端直接存库，**无需再签下载**。
 - `object_key` 形如 `{category}/{yyyy}/{mm}/{uuid}.{ext}`：uuid 防碰撞、隐藏原始文件名，扩展名统一小写。
+- 录音上传支持 `audio/webm`、`audio/mp4`、`audio/ogg` 容器；客户端去除 MIME 的 codec 参数、去除首尾空白并转小写，申请票据和 PUT 的 `Content-Type` 使用同一值。原始 Blob 和待发草稿保留实际 MIME，MP4 录音使用 `.m4a` 扩展名。白名单仍精确匹配，其他音频类型及未规范化的参数值会被拒绝；此接口不做转码。
 - 错误码：类型非白名单（含空串）→ **`400 code=4001`**（`unsupported file type`）；
   超大 → **`400 code=4002`**（`file too large`）；文件名扩展名脏（含空格/缺失/非小写字母数字，
   会生成下载正则拒收的键）→ **`400 code=4001`**（`invalid file extension`，提前拦截避免对象永久取不回）；
@@ -930,11 +966,10 @@ E2EE 密文服务端无法解读其对象键。
 返回**表情包列表**（商城上线后为**官方包 + 当前用户已添加的包**）及各包全部贴纸
 （一次性下发，避免逐包再请求）。个人收藏不在本端点，走 `GET /api/v1/stickers/mine`。
 
-分页为可选（照抄 `/sticker-packs/market` 的游标范式）：
-
-- **不传 `limit`：返回全量**（向后兼容，`sort ASC, created_at ASC` 排序，`next_cursor` 为 `null`）；
-- 传 `limit`（上限 50）：按 `created_at ASC` 游标分页，`?cursor=<上一页 next_cursor>&limit=<n>`，
-  `next_cursor` 为最后一条的 `created_at`（RFC3339Nano），无下一页为 `null`；非法游标 → `400`。
+不传 `limit` 时返回全量，`next_cursor` 为 `null`。新分页按
+`sort ASC, created_at ASC, id ASC` 排序，`limit` 上限 50。调用方把上一页的
+`next_cursor` 原样传入 `?cursor=...&limit=...`，无需解析；无下一页为 `null`。
+已开始翻页的 RFC3339 时间游标继续沿用旧排序和游标格式。非法游标返回 `400`。
 
 每个贴纸携带 `object_key`，前端用 `POST /api/v1/files/download-url` 换预签名 GET 渲染
 （同 key 的下载 URL 在前端有进程内缓存，见上文）。
@@ -981,10 +1016,10 @@ E2EE 密文服务端无法解读其对象键。
 「该字段不是数组」视为响应损坏并抛错走错误态 + 重试，真实空列表不能撞进那条路径。
 `GET /api/v1/sticker-packs` 的 `packs` 同此约定。
 
-支持游标分页：`?before=<RFC3339>&limit=<n>`。页大小默认与上限均为 500，
-即**一页足以装下一个用户可能拥有的全部收藏**（收藏上限亦为 500），
-故前端单次请求即可拿全、无需翻页；`has_more` 恒为 `false`，
-除非将来放宽收藏上限。`before` 非法 → `400`（`invalid before cursor`）。
+支持 `?before=<上一页 next_cursor>&limit=<n>`，按 `created_at DESC, id DESC` 翻页。
+页大小默认与上限均为 500，保持现有全量读取习惯。主动使用较小页时，
+`has_more=true` 表示应原样传回 `next_cursor`。没有后续页时游标为 `null`。
+已开始翻页的 RFC3339 时间游标保持兼容。非法游标返回 `400`。
 
 ```json
 {
@@ -1002,7 +1037,8 @@ E2EE 密文服务端无法解读其对象键。
         "created_at": "2026-08-09T10:00:00+08:00"
       }
     ],
-    "has_more": false
+    "has_more": false,
+    "next_cursor": null
   }
 }
 ```
@@ -1076,18 +1112,17 @@ E2EE 密文服务端无法解读其对象键。
 **关系表非快照**（发布者编辑包内容对所有已添加者实时生效）。迁移号 015。
 
 `GET /sticker-packs`（H1 端点）语义扩展为「**官方包 + 已添加的包**」，响应结构不变——
-EmojiPicker 无需改动即可展示已添加的包。官方包与发布包贴纸行 `owner_id` 均可为 `NULL`。
-分页可选：不传 `limit` 返回全量（向后兼容）；传 `limit` 走 `created_at ASC` 游标分页
-（响应多一个 `next_cursor`，无下一页为 `null`），见上文端点说明。
+表情选择器按页加载官方与已添加的包，续页失败时保留已展示页，可重试同一游标。
+官方包与发布包贴纸行 `owner_id` 均可为 `NULL`。分页与兼容行为见上文端点说明。
 
 #### 商城浏览
 
-| 方法   | 路径                                          | 说明                                                                                                                                       |
-| ------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/api/v1/sticker-packs/market?cursor=&limit=` | 商城列表：`is_public=true AND taken_down=false`，`created_at DESC` 游标分页（`cursor`=上一页 `next_cursor`，RFC3339），每页默认/上限 20/50 |
-| GET    | `/api/v1/sticker-packs/:id`                   | 包详情（含 `owner_name`、`is_owner`、`first_sticker_key`、全部贴纸、`added`）；下架包仅对已添加者保留可见                                  |
-| POST   | `/api/v1/sticker-packs/:id/add`               | 添加到我的列表（幂等，`UNIQUE(user_id, pack_id)`）；下架/未公开包按 404 拒绝                                                               |
-| DELETE | `/api/v1/sticker-packs/:id/add`               | 从我的列表移除（不影响包本身）                                                                                                             |
+| 方法   | 路径                                          | 说明                                                                                                                     |
+| ------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/v1/sticker-packs/market?cursor=&limit=` | 商城列表，按 `created_at DESC, id DESC` 分页，原样传入上一页 `next_cursor`，旧 RFC3339 游标保持兼容，每页默认/上限 20/50 |
+| GET    | `/api/v1/sticker-packs/:id`                   | 包详情（含 `owner_name`、`is_owner`、`first_sticker_key`、全部贴纸、`added`）；下架包仅对已添加者保留可见                |
+| POST   | `/api/v1/sticker-packs/:id/add`               | 添加到我的列表（幂等，`UNIQUE(user_id, pack_id)`）；下架/未公开包按 404 拒绝                                             |
+| DELETE | `/api/v1/sticker-packs/:id/add`               | 从我的列表移除（不影响包本身）                                                                                           |
 
 商城列表项形状（`added` 为当前用户是否已添加，批量查询防 N+1）：
 
@@ -1182,25 +1217,29 @@ data 为数组本体，分页字段平级在外：`{code, message, data, total, 
   用户不存在 → `404`。审计 action=`reset_avatar`。
 - `GET /api/v1/admin/messages/:id/media` — 消息媒体预签名下载 URL（管理端专用读通道，
   授权完全由路由层的 JWT + RequireAdmin 承担，不依赖举报人上下文）。响应
-  `{"url", "expires_in": 600, "message_type", "object_key", "file_name?", "width?", "height?", "duration?"}`。
+  `{"url", "expires_in": 600, "message_type", "object_key", "file_name?", "width?", "height?", "duration?", "thumb_url?"}`。
+  视频封面可选，封面不可用时仍返回视频地址。附件使用带下载文件名的地址。
   消息不存在 → `404`；该类型无可预览媒体（text / system / e2ee / 坏数据）→ `404`
   （`message has no media object`）；对象存储不可用 → `503`。只读，不写审计。
 
-**UGC 审核队列（flagged_ugc：昵称 / bio / 群名 / 群公告 / 朋友圈动态与评论命中敏感词，内容照常落库不阻塞）**
+**UGC 审核队列（flagged_ugc：昵称 / bio / 个人状态文本 / 群名 / 群公告 / 朋友圈动态与评论命中敏感词，内容照常落库不阻塞）**
 
 - `GET /api/v1/admin/flagged-ugc?type=&handled=&page=&size=` — 分页检索命中记录。
-  `type` ∈ `nickname|bio|group_name|announcement|moment_post|moment_comment`（缺省全部）；
+  `type` ∈ `nickname|bio|status|group_name|announcement|moment_post|moment_comment`（缺省全部）；
   `handled` 三态：缺省 / `false`=待处理、`true`=已处置、`all`=全部。只读。
-  记录含 `target_id`：命中内容所在那一行的主键。前四类改的是 users / conversations
+  记录含 `target_id`：命中内容所在那一行的主键。资料与群属性类改的是 users / conversations
   上的一个字段，靠 `user_id` / `conversation_id` 即可定位；朋友圈动态与评论各自成行，
   同一个人可以有很多条，必须靠 `target_id` 才知道处置哪条。
 - `POST /api/v1/admin/flagged-ugc/:id/reset` — 按类型处置并关闭记录：
-  nickname → 重置为默认昵称「用户{短号}」；bio / 群名 → 清空；公告 → 清空；
+  nickname → 重置为默认昵称「用户{短号}」；bio / 群名 → 清空；公告 → 清空。
+  status → 仅清除仍与命中记录一致的 `status_text`，保留表情与有效期。用户已改文或已删除时
+  只关闭记录。`reset_status` 审计的 detail 包含 `record_id` 与 `applied`，与记录关闭和文本清除同事务提交。
+  个人状态的重复处置为成功且不新增审计，记录不存在返回 `404`。
   moment_post / moment_comment → **删除那一条**（朋友圈没有「默认值」可退回，整条就是
   命中内容；软删走与 `DELETE /admin/moments/:id` 同一条路径，审计 action 也同为
   `delete_moment_post` / `delete_moment_comment`）。作者已自删时记录照常收尾，
   不留一条永远处置不掉的待办。其余类型审计 detail 带原内容与命中词。
-  记录不存在（或已处置）→ `404`。
+  其余类型的记录不存在或已处置时返回 `404`。
 - `DELETE /api/v1/admin/flagged-ugc/:id` — 放行（审核通过，内容维持原样），
   记录置 `handled_at`，幂等（并发重复处置不重复记审计）。响应 `{"dismissed": true}`；
   不存在 → `404`。审计 action=`clear_ugc_flag`。
@@ -1288,10 +1327,10 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 | `message.send` | `{conversation_id, content: {type:"text", text}, client_msg_id, reply_to_id?, mentions?}`                                      | 发送文本（≤4000 字符）。`client_msg_id` 客户端生成，幂等/回执匹配用。`mentions[]`（v0.2）=被 @ 的用户 UUID 列表：仅群聊有效，全部须为群成员且不含自己，命中的成员 `mention_unread` 置 true                                                                                                                                                                                                                                                |
 | `message.send` | `{conversation_id, content: {type:"image", key, width, height, size}, client_msg_id, reply_to_id?}`                            | 发送图片。`content` 走图片分支：`key`=`upload-url` 返回的 object_key，`width`/`height`=像素宽高（气泡等比占位防 CLS），`size`=字节；四者缺一或非正 → `400`（`image content requires key/width/height/size`）                                                                                                                                                                                                                              |
 | `message.send` | `{conversation_id, content: {type:"file", key, name, size}, client_msg_id, reply_to_id?}`                                      | 发送文件。`name`=原始文件名（展示用，≤255 rune），三者缺一 → `400`；MIME 须在 `upload.allowed_types` 白名单内（upload-url 阶段拦截 `4001`）                                                                                                                                                                                                                                                                                               |
-| `message.send` | `{conversation_id, content: {type:"voice", key, duration, size}, client_msg_id, reply_to_id?}`                                 | 发送语音（webm/opus）。`duration`=秒数，**1-60s** 之外 → `400`（`voice content requires key/duration(1-60s)/size`）                                                                                                                                                                                                                                                                                                                       |
+| `message.send` | `{conversation_id, content: {type:"voice", key, duration, size}, client_msg_id, reply_to_id?}`                                 | 发送语音（WebM、MP4 或 OGG，实际编码由录音平台决定）。`duration`=秒数，**1-60s** 之外 → `400`（`voice content requires key/duration(1-60s)/size`）                                                                                                                                                                                                                                                                                        |
 | `message.send` | `{conversation_id, content: {type:"video", key, thumb_key, name, size, duration, width, height}, client_msg_id, reply_to_id?}` | 发送视频（K6）。`key`=视频对象键（`files/` 前缀），`thumb_key`=**客户端** canvas 抽帧生成的 JPEG 缩略图对象键（`images/` 前缀，作 poster）；`duration`=秒数，**1-120s** 之外 → `400`；`name` ≤255 rune；任一字段缺失/非正 → `400`（`video content requires key/thumb_key/name/size(1-120s)/width/height`）。服务端不转码、不生成缩略图，`thumb_key` 仅透传落库；对象授权与 GC 均已把 `thumb_key` 计入引用（撤回消息即同时收回两者可读性） |
 | `message.send` | `{conversation_id, content: {type:"sticker", sticker_id, key, width, height}, client_msg_id, reply_to_id?}`                    | 发送贴纸（v0.4 H1）。`sticker_id` 须为合法 UUID 且**属于发送者收藏，或属于一个可用表情包**（未下架、未被打标，且为官方包或发送者已添加的包；未添加的非官方包贴纸拒绝），否则 `403`（`sticker not available to sender`）；非 UUID → `400`。服务端按 `sticker_id` 查库并用库中的 `object_key`/`width`/`height` **覆盖**客户端传值，客户端传来的 `key`/宽高一律不采信                                                                        |
-| `message.read` | `{conversation_id, seq}`                                                                                                       | 上报已读进度（已读到的最大 seq，只前进不后退）                                                                                                                                                                                                                                                                                                                                                                                            |
+| `message.read` | `{conversation_id, seq}`                                                                                                       | 上报有效会话序号，已读水位单调推进。负数或超过服务端最新序号返回 `error` 400。                                                                                                                                                                                                                                                                                                                                                            |
 | `typing`       | `{conversation_id}`                                                                                                            | 正在输入（客户端节流 ~3s/次）                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `call.invite`  | `{conversation_id, media, invitee_ids?}`                                                                                       | 发起通话。`media` ∈ `audio`/`video`，其它值 → `400`。单聊可省略 `invitee_ids`（取会话另一方）；群聊必须显式勾选，且 **≤3 人**（mesh 房间上限 4），超出 → `400`；被邀请者须全是会话成员，否则 `403`。发起者本人忙线 → `409`。全部被邀请者忙线时房间立即终结并回 `call.ended{reason:"busy"}`                                                                                                                                                |
 | `call.answer`  | `{call_id, accept}`                                                                                                            | 接听（`accept=true`）或拒绝（`false`）。**群通话的「主动加入」复用 `accept=true`** —— 会话成员即使未被邀请也可加入，但非成员 `403`、房间满员 `409`（`call is full`）、房间不存在 `404`                                                                                                                                                                                                                                                    |
@@ -1318,28 +1357,29 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 
 ### 服务端 → 客户端
 
-| type                        | payload                                                                                                                       | 推送对象                                                                                                                                                                                                                                                   |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `presence`                  | `{user_id, online}`                                                                                                           | 好友上下线广播（推给上下线用户的**在线好友**）。前端 `applyPresence` 按 `peerId` 匹配单聊会话，`presence` 从 `online`→`offline` 切换                                                                                                                       |
-| `message.ack`               | `{client_msg_id, message_id, conversation_id, seq, timestamp}`                                                                | 发送者的所有设备。乐观 UI 收到后：sending → sent，补服务端 seq                                                                                                                                                                                             |
-| `message.receive`           | `{message_id, conversation_id, sender_id, sender_nickname, content, seq, timestamp, reply_to_id?, mentions?, client_msg_id?}` | 会话全部成员（含发送者其他设备；本设备按 `client_msg_id` 去重）。`mentions?`（v0.2）=被 @ 的用户 UUID 数组                                                                                                                                                 |
-| `message.read`              | `{conversation_id, user_id, seq}`                                                                                             | 会话全部成员。`user_id`=自己 → 多端未读同步清零；`user_id`=他人 → 把自己 `seq ≤` 该值的已送达消息翻为已读                                                                                                                                                  |
-| `typing`                    | `{conversation_id, user_id, nickname}`                                                                                        | 会话中除输入者外的成员（前端显示 4s 后自动消失）                                                                                                                                                                                                           |
-| `contact.request`           | `{request_id, requester: {id, nickname, avatar_url, short_id}, message, created_at}`                                          | 被申请方全部设备。前端置顶插入"新的朋友"列表 + 角标 +1                                                                                                                                                                                                     |
-| `contact.accepted`          | `{request_id, friend: {id, nickname, avatar_url, short_id}, conversation_id}`                                                 | 申请方全部设备。前端翻转申请状态 + 加好友 + 拉会话列表（随后收到打招呼 `message.receive`）                                                                                                                                                                 |
-| `conversation.created`      | `{conversation: ConversationDTO}`                                                                                             | 新建群会话的全部成员（含发起者，前端按会话 id 去重）。帧内 DTO 取成员视角（`unread_count`=1、`my_last_read_seq`=0）；被邀请入群时也推给新成员                                                                                                              |
-| `conversation.updated`      | `{conversation_id, name?, member_count?, is_pinned?, pinned_at?, is_muted?, announcement?, announcement_updated_at?}`         | 群改名/成员数变更后推给全体在群成员，前端 patch 会话列表条目；置顶/免打扰变更仅推本人多端（其他成员不感知）；群公告变更推群内全员，**该帧 `announcement` 恒存在**（清除公告时为空串 `""`），前端直接覆盖本地值即可                                         |
-| `conversation.removed`      | `{conversation_id, reason}`                                                                                                   | `reason`：`kicked`（被踢者）/ `left`（退群者本人多端同步）/ `dissolved`（解散全员）。前端把会话移出列表，kicked/dissolved 弹提示                                                                                                                           |
-| `message.edited`            | `{message_id, conversation_id, seq, text, edited_at, edit_count}`                                                             | 会话全部成员（含编辑者多端）。前端 `applyEdited` 原地替换气泡正文并显示「已编辑」角标，**不做乐观翻转**（等帧到达才改，保证各端一致，同 `message.recalled` 姿态）；编辑最后一条时刷新会话列表预览。字段集由 `contracts/server-frames.golden.json` 双端钉住 |
-| `message.recalled`          | `{message_id, conversation_id, seq, operator_id, operator_nickname}`                                                          | 会话全部成员。前端把对应气泡翻成撤回占位（本人「你撤回了一条消息」/ 他人「X 撤回了一条消息」）；撤回最后一条时刷新列表预览                                                                                                                                 |
-| `message.reaction`          | `{message_id, conversation_id, user_id, emoji, count, reacted}`                                                               | 会话全员（含操作者多端）。`count`=该 emoji 最新总数；`reacted`=操作者动作是加是删。前端 `user_id`=自己时按 reacted 更新 mine，他人操作保持原 mine                                                                                                          |
-| `friend.removed`            | `{friend_id}`                                                                                                                 | 删好友后推给**双方**所有设备（各自视角的 `friend_id` 是对方）。前端移除好友 + 隐藏关联单聊会话（历史保留）                                                                                                                                                 |
-| `conversation.role_changed` | `{conversation_id, user_id, new_role, changed_by}`                                                                            | 任命/免除/转让后推给全体在群成员（转让连发两帧）。前端递增会话 memberVersion 触发成员列表重拉；`user_id`=自己且 `changed_by`≠自己时 toast 提示                                                                                                             |
-| `error`                     | `{code, message, client_msg_id?}`                                                                                             | 当前连接。`client_msg_id` 非空表示对应那次发送失败。`code=403, message=BLOCKED`：单聊被拉黑拒发，前端翻 failed + toast                                                                                                                                     |
-| `call.incoming`             | `{call_id, conversation_id, media, caller, participants}`                                                                     | 被邀请者的**全部设备**（全设备振铃）。`caller` 为 `UserBrief`；忙线者已在建房时被跳过，不在 `participants` 里                                                                                                                                              |
-| `call.state`                | `{call_id, conversation_id, media, state, self_conn, participants}`                                                           | 房间内**每条已接听的连接各一帧**（`self_conn` 逐条不同，是收帧方自己的 conn_id），外加会话内其余成员一帧（`self_conn=""`，供渲染「通话中」横幅）。`state` ∈ `ringing`/`active`                                                                             |
-| `call.signal`               | `{call_id, to_conn, from_conn, from_user, data}`                                                                              | 目标连接（`SendToConn`）。目标不在本实例时退回按用户扇出，客户端凭 `from_conn` 与自己的 participants 自行过滤                                                                                                                                              |
-| `call.ended`                | `{call_id, reason, duration}`                                                                                                 | 终结前快照里的全部参与者。`reason` ∈ `completed`/`rejected`/`canceled`/`timeout`/`busy`/`failed`，由**服务端按房间状态推导**（客户端只说「我离开了」）；`duration` 单位秒，未接通为 0                                                                      |
+| type                        | payload                                                                                                                                           | 推送对象                                                                                                                                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `presence`                  | `{user_id, online}`                                                                                                                               | 好友上下线广播（推给上下线用户的**在线好友**）。前端 `applyPresence` 按 `peerId` 匹配单聊会话，`presence` 从 `online`→`offline` 切换                                                                                                                       |
+| `message.ack`               | `{client_msg_id, message_id, conversation_id, seq, timestamp}`                                                                                    | 发送者的所有设备。乐观 UI 收到后：sending → sent，补服务端 seq                                                                                                                                                                                             |
+| `message.receive`           | `{message_id, conversation_id, sender_id, sender_nickname, content, seq, timestamp, reply_to_id?, mentions?, client_msg_id?, sender_avatar_url?}` | 会话全部成员（含发送者其他设备；本设备按 `client_msg_id` 去重）。`mentions?`（v0.2）=被 @ 的用户 UUID 数组                                                                                                                                                 |
+| `message.read`              | `{conversation_id, user_id, seq, others_min_read_seq?}`                                                                                           | 当前会话成员的全部连接。本人据 `seq` 推进多端已读进度。单聊以对端的 `seq` 更新双勾。群聊的可选字段发送给各接收者，值为排除该接收者后其他当前成员的最低水位，无其他成员为 0。缺字段的旧群帧仅可同步本人进度。                                               |
+| `typing`                    | `{conversation_id, user_id, nickname}`                                                                                                            | 会话中除输入者外的成员（前端显示 4s 后自动消失）                                                                                                                                                                                                           |
+| `contact.request`           | `{request_id, requester: {id, nickname, avatar_url, short_id}, message, created_at}`                                                              | 被申请方全部设备。前端置顶插入"新的朋友"列表 + 角标 +1                                                                                                                                                                                                     |
+| `contact.accepted`          | `{request_id, friend: {id, nickname, avatar_url, short_id}, conversation_id}`                                                                     | 申请方全部设备。前端翻转申请状态 + 加好友 + 拉会话列表（随后收到打招呼 `message.receive`）                                                                                                                                                                 |
+| `conversation.created`      | `{conversation: ConversationDTO}`                                                                                                                 | 新建群会话的全部成员（含发起者，前端按会话 id 去重）。帧内 DTO 取成员视角（`unread_count`=1、`my_last_read_seq`=0）；被邀请入群时也推给新成员                                                                                                              |
+| `conversation.updated`      | `{conversation_id, name?, member_count?, is_pinned?, pinned_at?, is_muted?, announcement?, announcement_updated_at?}`                             | 群改名/成员数变更后推给全体在群成员，前端 patch 会话列表条目；置顶/免打扰变更仅推本人多端（其他成员不感知）；群公告变更推群内全员，**该帧 `announcement` 恒存在**（清除公告时为空串 `""`），前端直接覆盖本地值即可                                         |
+| `conversation.removed`      | `{conversation_id, reason}`                                                                                                                       | `reason`：`kicked`（被踢者）/ `left`（退群者本人多端同步）/ `dissolved`（解散全员）。前端把会话移出列表，kicked/dissolved 弹提示                                                                                                                           |
+| `message.edited`            | `{message_id, conversation_id, seq, text, edited_at, edit_count}`                                                                                 | 会话全部成员（含编辑者多端）。前端 `applyEdited` 原地替换气泡正文并显示「已编辑」角标，**不做乐观翻转**（等帧到达才改，保证各端一致，同 `message.recalled` 姿态）；编辑最后一条时刷新会话列表预览。字段集由 `contracts/server-frames.golden.json` 双端钉住 |
+| `message.recalled`          | `{message_id, conversation_id, seq, operator_id, operator_nickname}`                                                                              | 会话全部成员。前端把对应气泡翻成撤回占位（本人「你撤回了一条消息」/ 他人「X 撤回了一条消息」）；撤回最后一条时刷新列表预览                                                                                                                                 |
+| `message.reaction`          | `{message_id, conversation_id, user_id, emoji, count, reacted}`                                                                                   | 会话全员（含操作者多端）。`count`=该 emoji 最新总数；`reacted`=操作者动作是加是删。前端 `user_id`=自己时按 reacted 更新 mine，他人操作保持原 mine                                                                                                          |
+| `user.profile_updated`      | `{id, nickname, avatar_url}`                                                                                                                      | 昵称或头像落库后推给本人全部在线设备、有效好友及共同会话现有成员；`avatar_url` 为 null 或空串时立即清除旧图。客户端只接受当前登录会话连接的帧。旧客户端可忽略该新帧。                                                                                      |
+| `friend.removed`            | `{friend_id}`                                                                                                                                     | 删好友后推给**双方**所有设备（各自视角的 `friend_id` 是对方）。前端移除好友 + 隐藏关联单聊会话（历史保留）                                                                                                                                                 |
+| `conversation.role_changed` | `{conversation_id, user_id, new_role, changed_by}`                                                                                                | 任命/免除/转让后推给全体在群成员（转让连发两帧）。前端递增会话 memberVersion 触发成员列表重拉；`user_id`=自己且 `changed_by`≠自己时 toast 提示                                                                                                             |
+| `error`                     | `{code, message, client_msg_id?}`                                                                                                                 | 当前连接。`client_msg_id` 非空表示对应那次发送失败。`code=403, message=BLOCKED`：单聊被拉黑拒发，前端翻 failed + toast                                                                                                                                     |
+| `call.incoming`             | `{call_id, conversation_id, media, caller, participants}`                                                                                         | 被邀请者的**全部设备**（全设备振铃）。`caller` 为 `UserBrief`；忙线者已在建房时被跳过，不在 `participants` 里                                                                                                                                              |
+| `call.state`                | `{call_id, conversation_id, media, state, self_conn, participants}`                                                                               | 房间内**每条已接听的连接各一帧**（`self_conn` 逐条不同，是收帧方自己的 conn_id），外加会话内其余成员一帧（`self_conn=""`，供渲染「通话中」横幅）。`state` ∈ `ringing`/`active`                                                                             |
+| `call.signal`               | `{call_id, to_conn, from_conn, from_user, data}`                                                                                                  | 目标连接（`SendToConn`）。目标不在本实例时退回按用户扇出，客户端凭 `from_conn` 与自己的 participants 自行过滤                                                                                                                                              |
+| `call.ended`                | `{call_id, reason, duration}`                                                                                                                     | 终结前快照里的全部参与者。`reason` ∈ `completed`/`rejected`/`canceled`/`timeout`/`busy`/`failed`，由**服务端按房间状态推导**（客户端只说「我离开了」）；`duration` 单位秒，未接通为 0                                                                      |
 
 > **系统消息**：群管理操作（改名/邀请/踢人/退群）产生的系统消息复用 `message.receive` 帧下发，
 > `content.type = "system"`、`content.text` 为文案（如「Alice 修改群名为「X」」）。
@@ -1432,15 +1472,16 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 
 检查更新（桌面 Tauri updater 与安卓自建更新链路共用）。
 
-| 参数                       | 位置   | 说明                                                                |
-| -------------------------- | ------ | ------------------------------------------------------------------- |
-| `platform`                 | path   | `darwin` / `linux` / `windows` / `android`                          |
-| `arch`                     | path   | `x86_64` / `aarch64` / `universal` / …                              |
-| `bundle_type`              | query  | 可选桌面安装器：`deb` / `rpm` / `appimage` / `msi` / `nsis` / `app` |
-| `version`                  | query  | 客户端当前版本（必填）                                              |
-| `channel`                  | query  | `stable`（默认）/ `beta`                                            |
-| `device`                   | query  | 显式设备标识，优先于匿名桶头；按 FNV-1a 32 位哈希取模 100 判定灰度  |
-| `X-YuanChat-Update-Cohort` | header | 可选匿名灰度桶，十进制整数 `0..99`；仅无显式 `device` 时使用        |
+| 参数                       | 位置   | 说明                                                                 |
+| -------------------------- | ------ | -------------------------------------------------------------------- |
+| `platform`                 | path   | `darwin` / `linux` / `windows` / `android`                           |
+| `arch`                     | path   | `x86_64` / `aarch64` / `universal` / …                               |
+| `abis`                     | query  | 可选 Android ABI 列表，按设备优先顺序以逗号分隔。详见 Android 规则。 |
+| `bundle_type`              | query  | 可选桌面安装器：`deb` / `rpm` / `appimage` / `msi` / `nsis` / `app`  |
+| `version`                  | query  | 客户端当前版本（必填）                                               |
+| `channel`                  | query  | `stable`（默认）/ `beta`                                             |
+| `device`                   | query  | 显式设备标识，优先于匿名桶头；按 FNV-1a 32 位哈希取模 100 判定灰度   |
+| `X-YuanChat-Update-Cohort` | header | 可选匿名灰度桶，十进制整数 `0..99`；仅无显式 `device` 时使用         |
 
 - 灰度优先级：非空 `device` 查询参数 → 有效匿名桶头 → ClientIP 的 FNV-1a 哈希桶。
   匿名桶以 `bucket < rollout` 放量，换网不改变结果；客户端同样使用 UTF-8 编码后的
@@ -1466,12 +1507,17 @@ friend_requests_week, otp_today, otp_week}, "runtime": {online_connections}}`。
 桌面安装器登记使用现有 `app_releases`，不另建表。基础记录的 `object_key` 供 Web 手动下载，
 可以指向 DMG、AppImage 等；自动更新只使用同版本、同渠道的独立变体：
 
-| 平台    | 基础 `arch` 示例                   | 变体 `arch`                                         | 安装器对象                                       |
-| ------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------ |
-| Linux   | `x86_64`                           | `x86_64-deb` / `x86_64-rpm` / `x86_64-appimage`     | 对应 `.deb` / `.rpm` / `.AppImage` 及各自 `.sig` |
-| Windows | `x86_64`                           | `x86_64-msi` / `x86_64-nsis`                        | 对应 `.msi` / NSIS `.exe` 及各自 `.sig`          |
-| macOS   | `x86_64` / `aarch64` / `universal` | 对应 `x86_64-app` / `aarch64-app` / `universal-app` | `.app.tar.gz` 及对应 `.sig`，不能使用 DMG        |
-| Android | `aarch64`                          | 无变体                                              | 基础记录的 APK 与 SHA-256                        |
+| 平台    | 基础 `arch` 示例                   | 变体 `arch`                                                    | 安装器对象                                       |
+| ------- | ---------------------------------- | -------------------------------------------------------------- | ------------------------------------------------ |
+| Linux   | `x86_64`                           | `x86_64-deb` / `x86_64-rpm` / `x86_64-appimage`                | 对应 `.deb` / `.rpm` / `.AppImage` 及各自 `.sig` |
+| Windows | `x86_64`                           | `x86_64-msi` / `x86_64-nsis`                                   | 对应 `.msi` / NSIS `.exe` 及各自 `.sig`          |
+| macOS   | `x86_64` / `aarch64` / `universal` | 对应 `x86_64-app` / `aarch64-app` / `universal-app`            | `.app.tar.gz` 及对应 `.sig`，不能使用 DMG        |
+| Android | `aarch64`（通用 APK）              | `apk-arm64-v8a` / `apk-armeabi-v7a` / `apk-x86` / `apk-x86_64` | APK 对象、字节数与 SHA-256                       |
+
+- Android 仍请求 `/updates/android/aarch64`。省略 `abis` 时仍返回基础记录的通用 APK。
+  新请求按 ABI 优先顺序选择同版本、同渠道的已发布分包。基础记录先决定版本、灰度和
+  回滚，已发布的匹配分包有自己的灰度限制。缺少兼容分包时使用该版本的通用 APK。
+  响应保留平面字段，客户端按返回值校验落盘字节数与 SHA-256。
 
 - 变体的 `version` 必须与基础记录完全相同，`object_key` 与 `signature` 必须对应同一真实产物。
   不能从文件名拼出未登记 URL，也不能用旧版或新版变体填补缺项。

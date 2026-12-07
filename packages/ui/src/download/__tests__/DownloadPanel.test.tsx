@@ -134,6 +134,26 @@ describe("DownloadPanel", () => {
     expect(screen.queryByRole("button", { name: /其他平台|Other platforms/i })).toBeNull();
   });
 
+  it("推荐与其他安装包都展示版本、文件后缀和独立的大小", async () => {
+    vi.stubGlobal("navigator", { userAgent: UA.win, userAgentData: undefined });
+    const stem = "yuanchat-long-installer-name-".repeat(8);
+    fetchCatalog.mockResolvedValue([
+      { ...CATALOG[0], url: `http://localhost:9002/releases/${stem}.exe` },
+      { ...CATALOG[1], url: `http://localhost:9002/releases/${stem}.AppImage` },
+    ]);
+    render(<DownloadPanel />);
+    for (const [name, suffix] of [
+      [/Windows/i, ".exe"],
+      [/Linux/i, ".AppImage"],
+    ] as const) {
+      const row = within(await screen.findByRole("link", { name }));
+      expect(row.getByText("v0.8.0")).toBeInTheDocument();
+      expect(row.getByText(stem)).toHaveClass("truncate");
+      expect(row.getByText(suffix)).toHaveClass("shrink-0");
+      expect(row.getByText(/MB/)).toHaveClass("shrink-0");
+    }
+  });
+
   it("加载中渲染骨架屏（固定高度，零 CLS）", () => {
     vi.stubGlobal("navigator", { ...navigator, userAgent: UA.win, userAgentData: undefined });
     // 永不 resolve 的承诺：钉住 loading 态不被竞态冲掉

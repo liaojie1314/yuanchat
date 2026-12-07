@@ -16,6 +16,7 @@ const fsCalls: Array<{ cmd: string; path: string; opts?: unknown }> = [];
 /** invoke（自定义命令）的调用记录 */
 const invoked: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
 let directory = { path: "/home/u/Downloads", custom: false };
+let devicePlatform = "linux";
 /** 模拟原生文件系统：创建立刻占用名字，写入留下可断言的真实字节。 */
 const existing = new Set<string>();
 const disk = new Map<string, Uint8Array>();
@@ -106,16 +107,18 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     invoked.push({ cmd, args });
     if (cmd === "get_download_directory") return { ...directory };
+    if (cmd === "export_android_download") return false;
   }),
 }));
 
-vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "linux" }));
+vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => devicePlatform }));
 
 const { installFileSink } = await import("../fileSink");
 const { getFileSink, __resetFileSink } = await import("@yuanchat/shared");
 
 beforeEach(() => {
   directory = { path: "/home/u/Downloads", custom: false };
+  devicePlatform = "linux";
   fsCalls.length = 0;
   invoked.length = 0;
   existing.clear();
@@ -267,6 +270,21 @@ describe("注入本身", () => {
     expect(typeof sink.read).toBe("function");
     expect(typeof sink.remove).toBe("function");
     expect(typeof sink.reveal).toBe("function");
+  });
+
+  it("Android 使用只读默认目录并调用系统导出，取消时返回 false", async () => {
+    devicePlatform = "android";
+    installFileSink();
+    const sink = getFileSink();
+    expect(sink.downloadDirectory?.choose).toBeUndefined();
+    await expect(sink.downloadDirectory?.get()).resolves.toEqual({
+      path: "/home/u/Downloads",
+      custom: false,
+    });
+    await expect(sink.exportDownload?.("/home/u/Downloads/a.pdf")).resolves.toBe(false);
+    expect(invoked).toEqual([
+      { cmd: "export_android_download", args: { path: "/home/u/Downloads/a.pdf" } },
+    ]);
   });
 });
 

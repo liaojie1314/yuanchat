@@ -115,7 +115,7 @@ func TestStickerMarketCursorAndAdded(t *testing.T) {
 	if idx(walked, p2.ID) == -1 || idx(walked, p1.ID) == -1 || idx(walked, p2.ID) > idx(walked, p1.ID) {
 		t.Fatalf("paged walk should visit p2 before p1, got %v", walked)
 	}
-	// 游标遍历不允许重复访问同一个包（无 id tie-break 时的时间精度保证）
+	// 游标遍历不允许重复访问同一个包。
 	seen := map[uuid.UUID]bool{}
 	for _, id := range walked {
 		if seen[id] {
@@ -741,7 +741,7 @@ func TestStickerListMinePacks(t *testing.T) {
 
 // TestStickerListPacksPagination GET /sticker-packs 游标分页：
 // 不传 limit 返回全量（向后兼容，next_cursor 为空串）；
-// 传 limit 时按 created_at 升序取一页、next_cursor 为最后一条的 created_at，
+// 传 limit 时按配置顺序取一页，
 // 用游标续页能取到剩余全部且不重不漏；非法游标报 ErrInvalidCursor。
 func TestStickerListPacksPagination(t *testing.T) {
 	db := testDB(t)
@@ -778,10 +778,7 @@ func TestStickerListPacksPagination(t *testing.T) {
 	if len(page1) != 2 || next1 == "" {
 		t.Fatalf("want 2 packs + next_cursor, got %d next=%q", len(page1), next1)
 	}
-	if _, err := time.Parse(time.RFC3339, next1); err != nil {
-		t.Fatalf("next_cursor should be RFC3339: %v", err)
-	}
-	// 升序：首页应为最早创建的两个包
+	// 同 sort 时按创建时间升序。
 	if page1[0].Pack.CreatedAt.After(page1[1].Pack.CreatedAt) {
 		t.Fatalf("page should be ascending by created_at, got %+v", page1)
 	}

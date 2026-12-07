@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lightScheme, darkScheme, fontScale, shapes } from "../tokens";
+import { lightScheme, darkScheme, shapes } from "../tokens";
 
 describe("M3 Color Tokens", () => {
   it("light scheme has required colors", () => {
@@ -23,14 +23,6 @@ describe("M3 Color Tokens", () => {
   it("light and dark schemes have different backgrounds", () => {
     expect(lightScheme.background).not.toBe(darkScheme.background);
     expect(lightScheme.onBackground).not.toBe(darkScheme.onBackground);
-  });
-});
-
-describe("Typography", () => {
-  it("font scales are defined", () => {
-    expect(fontScale.small).toBeGreaterThan(0);
-    expect(fontScale.normal).toBe(1);
-    expect(fontScale.large).toBeGreaterThan(1);
   });
 });
 

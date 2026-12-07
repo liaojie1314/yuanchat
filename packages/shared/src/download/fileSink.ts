@@ -1,8 +1,14 @@
 import { captureException } from "../observability/sentry";
 import { loadBrowserDownloadDirectory, type BrowserDownloadDirectory } from "./browserDirectory";
 import { API_BASE } from "../api/client";
-import { localDb } from "../localdb/session";
-import { reqDone, txDone, STORE_META } from "../localdb/db";
+import { assertVaultCurrent, currentVault, getVaultSnapshot } from "../vault/runtime";
+import { VaultError, type VaultContext } from "../vault/types";
+import {
+  readDirectoryCapability,
+  readVaultMetadata,
+  saveDirectoryCapability,
+  updateVaultMetadata,
+} from "../vault/metadata";
 
 /** 落盘目标目录：下载产物或应用数据。 */
 export type SinkDir = "downloads" | "appdata";
@@ -38,13 +44,15 @@ export interface FileSink {
   describe?(path: string): string | undefined;
   /** 桌面显示文件夹、移动端打开文件；Web 返回可读保存位置供界面展示。 */
   reveal?(path: string): Promise<void | string>;
+  /** Android 通过系统保存器导出新副本；用户取消时返回 false。 */
+  exportDownload?(path: string): Promise<boolean>;
   /** 打开操作的目标，用于区分文件夹、文件与 Web 保存位置的提示。 */
   revealTarget?: "folder" | "file" | "location";
-  /** 桌面目录设置由原生层保存和授权；移动端不提供此能力。 */
+  /** 读取原生目录；仅桌面可选择其他目录并恢复默认。 */
   downloadDirectory?: {
     get(): Promise<DownloadDirectory>;
-    choose(): Promise<DownloadDirectory | null>;
-    reset(): Promise<DownloadDirectory>;
+    choose?(): Promise<DownloadDirectory | null>;
+    reset?(): Promise<DownloadDirectory>;
   };
 }
 
@@ -56,39 +64,85 @@ interface BrowserSavedFile {
   scope: string;
 }
 
-// 内存只是句柄缓存；磁盘记录在账号本地库中，服务器键避免不同后端串位。
+// 文件句柄只在内存中；磁盘仅保留加密名称/版本与独立目录能力引用。
 const browserSavedFiles = new Map<string, BrowserSavedFile>();
-const savedFileKey = (path: string) => `download-file:${JSON.stringify(API_BASE)}:${path}`;
-const savedFileScope = () => `${localDb()?.name ?? "session"}:${API_BASE}`;
-
-/** 从当前账号、服务器的本地库恢复句柄；不改动当前下载目录偏好。 */
-async function loadBrowserSavedFile(path: string): Promise<BrowserSavedFile | undefined> {
-  const cached = browserSavedFiles.get(path);
-  if (cached?.scope === savedFileScope()) return cached;
-  const db = localDb();
-  if (!db) return undefined;
-  const row = await reqDone<{ value: BrowserSavedFile } | undefined>(
-    db.transaction(STORE_META).objectStore(STORE_META).get(savedFileKey(path)),
-  );
-  if (!row?.value || row.value.scope !== savedFileScope()) return undefined;
-  browserSavedFiles.set(path, row.value);
-  return row.value;
+const savedFileKey = (path: string) => `saved-file:${path}`;
+const legacySavedFileKey = (path: string) => `download-file:${JSON.stringify(API_BASE)}:${path}`;
+const scopeOf = (ctx: VaultContext) =>
+  `${ctx.serverScope}:${ctx.userId}:${ctx.vaultId}:${ctx.sessionId}:${ctx.runtimeEpoch}`;
+const savedFileScope = () => {
+  const ctx = getVaultSnapshot().context;
+  return ctx && getVaultSnapshot().phase === "ready" ? scopeOf(ctx) : undefined;
+};
+interface SavedDescriptor {
+  directoryRef?: string;
+  directory?: { capability?: string };
+  name: string;
+  snapshot: Pick<File, "size" | "lastModified">;
 }
 
-/** 只保存句柄和文件版本信息，不在本地库里再复制一份附件字节。 */
+/** 原目录与原名均有效才恢复；同名替换文件不继承应用的旧保存记录。 */
+async function loadBrowserSavedFile(path: string): Promise<BrowserSavedFile | undefined> {
+  const ctx = currentVault();
+  const cached = browserSavedFiles.get(path);
+  if (cached?.scope === scopeOf(ctx)) return cached;
+  const row =
+    (await readVaultMetadata<SavedDescriptor>(ctx, savedFileKey(path))) ??
+    (await readVaultMetadata<SavedDescriptor>(ctx, legacySavedFileKey(path)));
+  if (!row) return undefined;
+  const ref = row.directoryRef ?? row.directory?.capability;
+  if (
+    !ref ||
+    typeof row.name !== "string" ||
+    /[\\/]/.test(row.name) ||
+    !row.snapshot ||
+    !Number.isFinite(row.snapshot.size) ||
+    !Number.isFinite(row.snapshot.lastModified)
+  )
+    throw new VaultError("corrupt");
+  const directory = (await readDirectoryCapability(ctx, ref)) as
+    | BrowserDownloadDirectory
+    | undefined;
+  if (!directory) return undefined;
+  try {
+    const file = await directory.getFileHandle(row.name);
+    const snapshot = await file.getFile();
+    assertVaultCurrent(ctx);
+    if (snapshot.size !== row.snapshot.size || snapshot.lastModified !== row.snapshot.lastModified)
+      return undefined;
+    const saved: BrowserSavedFile = {
+      directory,
+      file,
+      name: row.name,
+      snapshot: row.snapshot,
+      scope: scopeOf(ctx),
+    };
+    browserSavedFiles.set(path, saved);
+    return saved;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return undefined;
+    throw error;
+  }
+}
+
+/** 文件名/版本写密文，目录引用走受 fence 保护的专用能力表。 */
 async function persistBrowserSavedFile(
-  db: IDBDatabase | null,
+  ctx: VaultContext,
   path: string,
   saved: BrowserSavedFile,
 ): Promise<void> {
-  if (!db) return;
-  try {
-    const tx = db.transaction(STORE_META, "readwrite");
-    tx.objectStore(STORE_META).put({ key: savedFileKey(path), value: saved });
-    await txDone(tx);
-  } catch (error) {
-    captureException(error, { context: "browserFileSink.persist" });
-  }
+  const directoryRef = await saveDirectoryCapability(ctx, saved.directory);
+  await updateVaultMetadata<SavedDescriptor>(ctx, savedFileKey(path), () => ({
+    directoryRef,
+    name: saved.name,
+    snapshot: saved.snapshot,
+  }));
+  assertVaultCurrent(ctx);
+}
+
+/** 锁定和换号释放文件句柄，注入的原生 sink 继续使用。 */
+export function clearSavedFileCache(): void {
+  browserSavedFiles.clear();
 }
 
 /** 查询既有授权；下载与查看位置均不主动唤起浏览器权限气泡。 */
@@ -142,7 +196,7 @@ const webSink: FileSink = {
   },
   describe(path) {
     const saved = browserSavedFiles.get(path);
-    return saved?.scope === savedFileScope()
+    return saved && saved.scope === savedFileScope()
       ? `${saved.directory.name} / ${saved.name}`
       : undefined;
   },
@@ -174,18 +228,15 @@ const webSink: FileSink = {
     if (!saved) return;
     await removeBrowserSavedFile(saved);
     browserSavedFiles.delete(path);
-    const db = localDb();
-    if (db && saved.scope === savedFileScope()) {
-      const tx = db.transaction(STORE_META, "readwrite");
-      tx.objectStore(STORE_META).delete(savedFileKey(path));
-      await txDone(tx);
-    }
+    const ctx = currentVault();
+    if (saved.scope === scopeOf(ctx))
+      await updateVaultMetadata(ctx, savedFileKey(path), () => undefined);
   },
   async save(bytes, fileName, mime, dir = "downloads", signal) {
     // Web 只支持读取用户授权的下载结果，发送队列仍由原有浏览器缓存管理。
     if (dir === "appdata") return null;
-    const db = localDb();
-    const scope = savedFileScope();
+    const ctx = currentVault();
+    const scope = scopeOf(ctx);
     const directory = dir === "downloads" ? await loadBrowserDownloadDirectory() : null;
     // 读取目录偏好时也可能取消，默认浏览器保存必须同样尊重取消结果。
     if (signal?.aborted) throw new DOMException("canceled", "AbortError");
@@ -244,9 +295,21 @@ const webSink: FileSink = {
             signal?.removeEventListener("abort", abort);
           }
           const reference = `browser-download:${crypto.getRandomValues(new Uint32Array(4)).join("-")}`;
-          browserSavedFiles.set(reference, saved);
-          await persistBrowserSavedFile(db, reference, saved);
-          return reference;
+          try {
+            await persistBrowserSavedFile(ctx, reference, saved);
+            if (signal?.aborted) throw new DOMException("canceled", "AbortError");
+            browserSavedFiles.set(reference, saved);
+            return reference;
+          } catch (error) {
+            if (signal?.aborted) {
+              // 仅移除本次占名且仍匹配快照的产物；旧上下文不能删新账号的元数据。
+              await removeBrowserSavedFile(saved);
+              await updateVaultMetadata(ctx, savedFileKey(reference), () => undefined).catch(
+                () => undefined,
+              );
+            }
+            throw error;
+          }
         })
         .catch((error) => {
           if (error instanceof DOMException && error.name === "NotAllowedError") {

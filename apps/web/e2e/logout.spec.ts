@@ -10,7 +10,7 @@
 import { test, expect } from "@playwright/test";
 import { LoginPage } from "./pages/LoginPage";
 import { waitForMSW } from "./utils/msw";
-import { clearAuth } from "./fixtures/auth.fixture";
+import { clearAuth, unlockVault } from "./fixtures/auth.fixture";
 
 test.describe("Logout Flow", () => {
   test("logout button clears auth and redirects to /login", async ({ page }) => {
@@ -19,6 +19,7 @@ test.describe("Logout Flow", () => {
     await waitForMSW(page);
     const loginPage = new LoginPage(page);
     await loginPage.login("testuser", "Abc1234!");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
 
@@ -42,6 +43,7 @@ test.describe("Logout Flow", () => {
     await waitForMSW(page);
     const loginPage = new LoginPage(page);
     await loginPage.login("testuser", "Abc1234!");
+    await unlockVault(page);
     await page.waitForURL("**/chat");
 
     // 登出

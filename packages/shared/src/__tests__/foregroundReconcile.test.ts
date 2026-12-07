@@ -9,6 +9,10 @@ vi.mock("../store/messageLocalSync", async (importOriginal) => {
 import { reconcileOnForeground, __resetForegroundReconcile } from "../store/localStoreLifecycle";
 import { useAuthStore } from "../store/authStore";
 import { useConversationStore } from "../store/conversationStore";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
+import type { VaultContext } from "../vault/types";
+
+let ctx: VaultContext;
 
 /** 登录态 + 打开某个会话 */
 function signedInWith(convId: string | null) {
@@ -16,21 +20,24 @@ function signedInWith(convId: string | null) {
   useConversationStore.setState({ activeId: convId });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  ctx = await openStoreFixture(["c1"], "u1");
   reconcile.mockClear();
   __resetForegroundReconcile();
   vi.useFakeTimers();
+  useAuthStore.setState({ sessionId: ctx.sessionId, isAuthenticated: true });
   signedInWith("c1");
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  closeStoreFixture();
 });
 
 describe("reconcileOnForeground", () => {
   it("回前台给当前会话对一次账", () => {
     reconcileOnForeground();
-    expect(reconcile).toHaveBeenCalledWith("c1", "u1");
+    expect(reconcile).toHaveBeenCalledWith(ctx, "c1", "u1");
   });
 
   it("30 秒内重复回前台只对一次账，切 tab 来回弹不该打服务端", () => {

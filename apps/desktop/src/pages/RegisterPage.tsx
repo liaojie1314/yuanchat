@@ -4,13 +4,15 @@
  * @description
  * 邮箱验证码注册：邮箱 → 获取验证码（60 秒冷却）→ 填码 + 密码 + 昵称 → 建号即登录。
  * 注册只收邮箱 —— 验证码通道是 SMTP，手机号拿不到码，填了也无从验证归属。
- * 交互与 Web 端注册页保持一致，这里只多出自绘标题栏与窗口级返回。
+ * 交互与 Web 端注册页保持一致；桌面子窗提供窗口级返回，移动端使用同页路由。
  *
  * 「获取验证码」按钮在倒计时与非倒计时两种态下宽度固定，避免文案长短不一导致布局抖动。
  */
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
+import { isTauri } from "@tauri-apps/api/core";
+import { platform } from "@tauri-apps/plugin-os";
 import { Button, Input } from "@yuanchat/ui";
 import { useAuthStore, useIsDesktop, ApiError } from "@yuanchat/shared";
 import { cn, validatePassword, validateNickname, validateEmail } from "@yuanchat/shared/utils";
@@ -65,17 +67,24 @@ export function RegisterPage() {
 
   const goToLogin = async () => {
     try {
-      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      const mainWindow = await WebviewWindow.getByLabel("main");
-      if (mainWindow) {
-        await mainWindow.setFocus();
-        await mainWindow.center();
+      if (isTauri() && !["android", "ios"].includes(platform())) {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        const authWindow = getCurrentWindow();
+        if (authWindow.label !== "main") {
+          const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+          const mainWindow = await WebviewWindow.getByLabel("main");
+          if (mainWindow) {
+            await mainWindow.setFocus();
+            await mainWindow.center();
+            await authWindow.close();
+            return;
+          }
+        }
       }
-      await getCurrentWindow().close();
     } catch {
-      navigate("/login", { replace: true });
+      /* 平台或窗口 API 不可用时保留当前窗口，回退同页登录。 */
     }
+    navigate("/login", { replace: true });
   };
 
   const [nickname, setNickname] = useState("");

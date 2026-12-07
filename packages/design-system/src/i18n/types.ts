@@ -31,11 +31,6 @@ export interface TranslationKeys {
   "settings.general": string;
   "settings.generalDesc": string;
   "settings.language": string;
-  "settings.fontSize": string;
-  "settings.fontSize.small": string;
-  "settings.fontSize.normal": string;
-  "settings.fontSize.large": string;
-  "settings.fontSize.xlarge": string;
   "settings.skin": string;
   "settings.notifications": string;
   "settings.privacy": string;

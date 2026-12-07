@@ -5,10 +5,13 @@
  * WS 增量（applyIncomingRequest 置顶去重 / applyAccepted 翻状态+加好友）。
  * REST 动作（accept/reject/sendRequest）走 MSW 在 E2E 验证，此处不重复。
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { groupFriends, indexLetterOf, useContactStore } from "../store/contactStore";
 import { useConversationStore } from "../store/conversationStore";
 import type { Friend, FriendRequestItem } from "../api/contacts";
+import { useAuthStore } from "../store/authStore";
+import * as chatApi from "../api/chat";
+import { closeStoreFixture, openStoreFixture } from "../vault/__tests__/storeFixtures";
 
 const friend = (id: string, nickname: string): Friend => ({
   id,
@@ -27,9 +30,21 @@ const request = (id: string, direction: "in" | "out", status: 0 | 1 | 2): Friend
   updatedAt: "2026-07-16T10:00:00Z",
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  const ctx = await openStoreFixture([], "contact-self");
+  useAuthStore.setState({
+    user: { id: ctx.userId, nickname: "Test" },
+    sessionId: ctx.sessionId,
+    accessToken: "contact-token",
+    isAuthenticated: true,
+  });
+  vi.spyOn(chatApi, "fetchConversations").mockResolvedValue([]);
   useContactStore.setState({ friends: [], requests: [], loading: false });
   useConversationStore.setState({ conversations: [], activeId: null, loading: false });
+});
+afterEach(() => {
+  closeStoreFixture();
+  vi.restoreAllMocks();
 });
 
 describe("indexLetterOf", () => {
@@ -107,10 +122,10 @@ describe("applyIncomingRequest", () => {
 });
 
 describe("applyAccepted", () => {
-  it("flips outgoing request status and adds friend with conversation", () => {
+  it("flips outgoing request status and adds friend with conversation", async () => {
     useContactStore.setState({ requests: [request("req1", "out", 0)] });
 
-    useContactStore
+    await useContactStore
       .getState()
       .applyAccepted(
         "req1",
@@ -124,13 +139,13 @@ describe("applyAccepted", () => {
     expect(s.friends[0].conversationId).toBe("conv9");
   });
 
-  it("does not duplicate an existing friend", () => {
+  it("does not duplicate an existing friend", async () => {
     useContactStore.setState({
       friends: [friend("u9", "Existing")],
       requests: [request("req1", "out", 0)],
     });
 
-    useContactStore
+    await useContactStore
       .getState()
       .applyAccepted(
         "req1",

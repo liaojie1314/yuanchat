@@ -9,12 +9,14 @@ import {
   useMessageStore,
   useShortcutStore,
   DEFAULT_SEARCH_SHORTCUT,
+  useVaultStore,
 } from "@yuanchat/shared";
 import i18n from "@yuanchat/design-system/i18n";
 import { MainLayout } from "../../layout/MainLayout";
 import { ChatWindow } from "../../chat/ChatWindow";
 import { ConversationList } from "../../chat/ConversationList";
 import { setSearchWindowLauncher } from "../searchWindowActions";
+import { readyUiVault, seedUiConversations, closeUiVault } from "../../__tests__/vaultFixture";
 
 vi.mock("@yuanchat/shared", async (original) => ({
   ...(await original<typeof import("@yuanchat/shared")>()),
@@ -22,7 +24,9 @@ vi.mock("@yuanchat/shared", async (original) => ({
   isMockEnabled: () => true,
 }));
 
-beforeEach(() => {
+beforeEach(async () => {
+  const context = await readyUiVault("self", "search-carrier-session");
+  vi.spyOn(useVaultStore.getState(), "prepare").mockResolvedValue(undefined);
   window.innerWidth = 1200;
   useShortcutStore.setState({ searchShortcut: DEFAULT_SEARCH_SHORTCUT });
   useAuthStore.setState({ user: { id: "self", nickname: "Me" } });
@@ -38,9 +42,11 @@ beforeEach(() => {
     replyingTo: null,
   });
   useContactStore.setState({ friends: [], loadFriends: async () => {} });
+  await seedUiConversations(context, useConversationStore.getState().conversations);
 });
 afterEach(() => {
   cleanup();
+  closeUiVault();
   setSearchWindowLauncher(null);
   vi.restoreAllMocks();
 });

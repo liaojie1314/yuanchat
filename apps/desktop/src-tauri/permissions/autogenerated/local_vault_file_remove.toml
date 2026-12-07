@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-vault-file-remove"
+description = "Enables the local_vault_file_remove command without any pre-configured scope."
+commands.allow = ["local_vault_file_remove"]
+
+[[permission]]
+identifier = "deny-local-vault-file-remove"
+description = "Denies the local_vault_file_remove command without any pre-configured scope."
+commands.deny = ["local_vault_file_remove"]

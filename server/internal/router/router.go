@@ -51,6 +51,7 @@ func Setup(
 	r.Use(middleware.Prometheus())
 
 	// --- 依赖接线 ---
+	hub := ws.NewHub(cfg.WebSocket.MaxConnectionsPerUser, logger)
 	jwtGen := jwt.NewGenerator(cfg.JWT.Secret, cfg.JWT.AccessTokenTTL, cfg.JWT.RefreshTokenTTL)
 	userRepo := repository.NewUserRepository(db)
 	convRepo := repository.NewConversationRepository(db)
@@ -61,7 +62,17 @@ func Setup(
 	sidGen := shortid.NewGenerator(db)
 
 	userSvc := service.NewUserService(userRepo, jwtGen, sidGen, rdb, logger)
-	authSvc := service.NewAuthService(userRepo, repository.NewVerificationCodeRepository(db), rdb, sender, jwtGen, logger)
+	userSvc.SetProfileNotifier(func(ids []uuid.UUID, user *model.User) {
+		frame, err := ws.Encode(ws.TypeUserProfileUpdated, ws.UserProfileUpdatedPayload{
+			ID: user.ID, Nickname: user.Nickname, AvatarURL: user.AvatarURL,
+		})
+		if err != nil {
+			logger.Warn("encode profile update failed", zap.Error(err))
+			return
+		}
+		hub.SendToUsers(ids, frame)
+	})
+	authSvc := service.NewAuthService(userRepo, repository.NewVerificationCodeRepository(db), rdb, sender, jwtGen, logger, hub.DisconnectUserBeforeVersion)
 	msgSvc := service.NewMessageService(msgRepo, convRepo, userRepo, reactionRepo, blocklistRepo, logger)
 	convSvc := service.NewConversationService(convRepo, msgRepo, contactRepo, userRepo, logger)
 	contactSvc := service.NewContactService(contactRepo, userRepo, logger)
@@ -85,7 +96,6 @@ func Setup(
 	userH := handler.NewUserHandler(userSvc, authSvc, logger)
 	authH := handler.NewAuthHandler(authSvc, logger)
 
-	hub := ws.NewHub(cfg.WebSocket.MaxConnectionsPerUser, logger)
 	wsH := ws.NewHandler(hub, msgSvc, jwtGen, cfg.WebSocket, cfg.Server.IsProduction(), logger, userRepo)
 	msgH := handler.NewMessageHandler(msgSvc, hub, logger)
 	contactH := handler.NewContactHandler(contactSvc, hub, logger)
@@ -116,7 +126,7 @@ func Setup(
 
 	adminRepo := repository.NewAdminRepository(db)
 	flaggedUGCRepo := repository.NewFlaggedUGCRepository(db)
-	adminSvc := service.NewAdminService(adminRepo, convRepo, userRepo, flaggedUGCRepo, logger)
+	adminSvc := service.NewAdminService(adminRepo, convRepo, userRepo, flaggedUGCRepo, logger, hub.DisconnectUserBeforeVersion)
 	adminH := handler.NewAdminHandler(adminSvc, hub, st, msgSvc, logger)
 	reportH := handler.NewReportHandler(adminSvc, logger)
 
@@ -340,7 +350,7 @@ func Setup(
 	}
 	api.POST("/auth/refresh", middleware.LimitByIP(20, 40), userH.Refresh)
 	// 登出只需鉴权（前端 authStore 一直在调，此前 404 被 try/catch 吞掉）
-	api.POST("/auth/logout", middleware.AuthRequired(cfg.JWT), userH.Logout)
+	api.POST("/auth/logout", middleware.AuthRequired(cfg.JWT, userRepo), userH.Logout)
 
 	// 注册发码：邮箱维度另有 60s 冷却，这里的 IP 额度只防跨邮箱刷发信额度
 	api.POST("/auth/register/otp", middleware.LimitByIP(3, 5), authH.SendRegisterCode)
@@ -354,7 +364,7 @@ func Setup(
 		password.POST("/verify", middleware.LimitByIP(10, 20), authH.VerifyResetCode)
 		password.POST("/reset", middleware.LimitByIP(5, 10), authH.ResetPassword)
 		// 登录态改密：凭当前密码而非短信验证码，因此只需鉴权 + 与 reset 同档的限流
-		password.POST("/change", middleware.AuthRequired(cfg.JWT), middleware.LimitByIP(5, 10), authH.ChangePassword)
+		password.POST("/change", middleware.AuthRequired(cfg.JWT, userRepo), middleware.LimitByIP(5, 10), authH.ChangePassword)
 	}
 
 	// 扫码登录：被扫端建会话并轮询，扫码端（已登录）标记已扫并确认授权
@@ -365,10 +375,10 @@ func Setup(
 		// 轮询频率高：前端 2 秒一次，120 秒的会话最多 60 次，额度留一倍余量
 		qr.GET("/:token", middleware.LimitByIP(30, 60), authH.PollQRSession)
 		// 扫码端必须已登录：它是用自己的身份为被扫端授权
-		qr.POST("/:token/scan", middleware.AuthRequired(cfg.JWT), authH.ScanQRSession)
-		qr.POST("/:token/confirm", middleware.AuthRequired(cfg.JWT), authH.ConfirmQRSession)
+		qr.POST("/:token/scan", middleware.AuthRequired(cfg.JWT, userRepo), authH.ScanQRSession)
+		qr.POST("/:token/confirm", middleware.AuthRequired(cfg.JWT, userRepo), authH.ConfirmQRSession)
 		// 取消同样限扫码端本人：它是把已扫的会话推进到终态，与确认是同一类写操作
-		qr.POST("/:token/cancel", middleware.AuthRequired(cfg.JWT), authH.CancelQRSession)
+		qr.POST("/:token/cancel", middleware.AuthRequired(cfg.JWT, userRepo), authH.CancelQRSession)
 	}
 
 	// 注册/登录统一收敛到 /auth 前缀，与 /auth/refresh、/auth/password、/auth/qr 对齐
@@ -377,7 +387,7 @@ func Setup(
 
 	users := api.Group("/users")
 	{
-		authUsers := users.Group("", middleware.AuthRequired(cfg.JWT))
+		authUsers := users.Group("", middleware.AuthRequired(cfg.JWT, userRepo))
 		{
 			authUsers.GET("/me", userH.GetProfile)
 			authUsers.PUT("/me", userH.UpdateProfile)
@@ -386,7 +396,7 @@ func Setup(
 		}
 	}
 
-	chat := api.Group("", middleware.AuthRequired(cfg.JWT))
+	chat := api.Group("", middleware.AuthRequired(cfg.JWT, userRepo))
 	{
 		chat.GET("/conversations", convH.List)
 		chat.POST("/conversations", convH.Create)
@@ -459,7 +469,7 @@ func Setup(
 	}
 
 	// 管理后台：JWT + role=admin 双重校验，所有写操作留审计日志
-	admin := api.Group("/admin", middleware.AuthRequired(cfg.JWT), middleware.RequireAdmin(db))
+	admin := api.Group("/admin", middleware.AuthRequired(cfg.JWT, userRepo), middleware.RequireAdmin(db))
 	{
 		admin.GET("/users", adminH.ListUsers)
 		admin.POST("/users/:id/ban", adminH.BanUser)

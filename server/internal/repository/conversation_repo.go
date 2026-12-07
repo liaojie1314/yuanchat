@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/yuanchat/server/internal/model"
 	"gorm.io/gorm"
 )
@@ -127,6 +128,19 @@ func (r *ConversationRepository) UpdateLastReadSeq(ctx context.Context, convID, 
 		Updates(map[string]any{"last_read_seq": seq, "mention_unread": false}).Error
 }
 
+// MemberReadSeqs 读取活跃会话当前成员的已读水位，按最小水位优先排序。
+func (r *ConversationRepository) MemberReadSeqs(ctx context.Context, convID uuid.UUID) ([]model.ConversationMember, error) {
+	var members []model.ConversationMember
+	err := r.db.WithContext(ctx).
+		Table("conversation_members cm").
+		Select("cm.user_id, cm.last_read_seq").
+		Joins("JOIN conversations c ON c.id = cm.conversation_id AND c.deleted_at IS NULL").
+		Where("cm.conversation_id = ?", convID).
+		Order("cm.last_read_seq ASC").
+		Scan(&members).Error
+	return members, err
+}
+
 // SetMentionUnread 将指定成员的 mention_unread 置为 true（仅当当前为 false 时更新，
 // 避免因群消息重复触发写热点）。
 func (r *ConversationRepository) SetMentionUnread(ctx context.Context, convID uuid.UUID, userIDs []uuid.UUID) error {
@@ -139,18 +153,54 @@ func (r *ConversationRepository) SetMentionUnread(ctx context.Context, convID uu
 		Update("mention_unread", true).Error
 }
 
+// peerUsersQuery 共用单聊对端的查找条件，由用户模型排除软删用户。
+func (r *ConversationRepository) peerUsersQuery(ctx context.Context, userID uuid.UUID) *gorm.DB {
+	// 不用表别名：First 会自动追加 ORDER BY users.id，别名会导致 SQL 引用失效
+	return r.db.WithContext(ctx).Model(&model.User{}).
+		Joins("JOIN conversation_members cm ON cm.user_id = users.id").
+		Where("cm.user_id <> ?", userID)
+}
+
 // GetPeerUser 查询单聊会话中除 userID 外的另一名成员。
 func (r *ConversationRepository) GetPeerUser(ctx context.Context, convID, userID uuid.UUID) (*model.User, error) {
 	var user model.User
-	// 不用表别名：First 会自动追加 ORDER BY users.id，别名会导致 SQL 引用失效
-	err := r.db.WithContext(ctx).
-		Joins("JOIN conversation_members cm ON cm.user_id = users.id").
-		Where("cm.conversation_id = ? AND cm.user_id <> ?", convID, userID).
+	err := r.peerUsersQuery(ctx, userID).
+		Where("cm.conversation_id = ?", convID).
 		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	return &user, err
+}
+
+// ConversationPeer 是会话列表所需的单聊对端资料。
+type ConversationPeer struct {
+	ID        uuid.UUID
+	Nickname  string
+	AvatarURL *string
+}
+
+// PeerUsersByConversation 批量查已取得的单聊会话对端，沿用 GetPeerUser 的用户 ID 顺序。
+func (r *ConversationRepository) PeerUsersByConversation(ctx context.Context, convIDs []uuid.UUID, userID uuid.UUID) (map[uuid.UUID]ConversationPeer, error) {
+	if len(convIDs) == 0 {
+		return nil, nil
+	}
+	var rows []struct {
+		ConversationID uuid.UUID
+		ConversationPeer
+	}
+	if err := r.peerUsersQuery(ctx, userID).
+		Select("DISTINCT ON (cm.conversation_id) cm.conversation_id, users.id, users.nickname, users.avatar_url").
+		Where("cm.conversation_id = ANY(?::uuid[])", pq.Array(convIDs)).
+		Order("cm.conversation_id, users.id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	peers := make(map[uuid.UUID]ConversationPeer, len(rows))
+	for _, row := range rows {
+		peers[row.ConversationID] = row.ConversationPeer
+	}
+	return peers, nil
 }
 
 // MemberWithUser 群成员投影：成员行 + 用户资料。

@@ -4,6 +4,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -18,17 +20,33 @@ class MainActivity : TauriActivity() {
   /** 最近一次量到的顶部安全区高度（CSS px），WebView 晚于 inset 回调创建时用它补发 */
   private var safeAreaTopCssPx = 0f
 
+  /** IME 上方的可用高度；只读桥从 WebView 的桥线程读取，不能访问 View。 */
+  @Volatile private var viewportHeightCssPx = 0f
+
+  /** 只暴露布局尺寸，不提供页面可调用的原生写操作。 */
+  private inner class ViewportBridge {
+    @JavascriptInterface
+    fun height(): Float = viewportHeightCssPx
+  }
+
   // TauriActivity 本身已把它设为 false，这里显式重申：返回语义完全由前端决定。
   override val handleBackNavigation: Boolean = false
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
+    // 自定义协议的首份 HTML 到达前，WebView 先沿用原生启动底色。
+    webView.setBackgroundColor(getColor(R.color.startup_background))
     // 通话保活桥，见 CallBridge 的说明（其它平台上前端拿到的是 undefined）
     webView.addJavascriptInterface(CallBridge(this), "__yuanchatCall__")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      webView.addJavascriptInterface(ViewportBridge(), "__yuanchatViewport__")
+    }
     pushSafeAreaTop()
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // 系统用 Manifest 里的启动主题，真实窗口由常规主题承载。
+    setTheme(R.style.Theme_yuanchat_desktop)
     // edge-to-edge 只在 Android 11（API 30）及以上启用。
     // IME 的 inset 是 Android 11 才有的能力，更早的系统上
     // WindowInsetsCompat.Type.ime() 恒为 0；而 edge-to-edge
@@ -43,12 +61,14 @@ class MainActivity : TauriActivity() {
     registerBackHandler()
     if (!edgeToEdge) return
 
+    // IME 已由只读桥接管，禁止系统再缩放或平移窗口，避免部分 WebView 重复顶起内容。
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+
     // 软键盘适配：targetSdk 35+ 的 Android 15 强制 edge-to-edge，旧的
     // windowSoftInputMode="adjustResize" 已失效，软键盘会以覆盖层浮在 WebView 上，
     // 导致 visualViewport 不收缩、底部输入框被遮挡。
-    // 这里监听 IME inset，把键盘高度作为底部 padding 应用到内容根视图，
-    // 内容区随之变矮 → WebView 的 visualViewport.height 收缩 →
-    // 前端 useKeyboardAwareViewport 据此把 --app-height 改小、内容上移。
+    // 逐帧改变 WebView 实体高度会重建合成表面，认证背景在 IME 动画中露出白块。
+    // 这里只保留系统栏 padding，IME 的可用高度交给前端布局，输入仍上移而非被覆盖。
     //
     // 顶部**刻意不再** padding：那样会在状态栏位置留出一条窗口底色的空白，与应用背景
     // 断开，就是「没有沉浸式状态栏」的观感。改为让 WebView 铺到状态栏之下，
@@ -59,18 +79,31 @@ class MainActivity : TauriActivity() {
     val content = findViewById<View>(android.R.id.content)
     val imeAnimations = mutableSetOf<WindowInsetsAnimationCompat>()
 
-    /** 动画帧与静态 inset 共用边距计算；值未变化时不触发布局。 */
+    /** 保持原生表面高度，只同步 IME 上方的 CSS 可用高度。 */
     fun applyContentPadding(insets: WindowInsetsCompat) {
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
       val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
       val left = maxOf(bars.left, cutout.left)
       val right = maxOf(bars.right, cutout.right)
-      val bottom = maxOf(ime, bars.bottom)
+      val bottom = bars.bottom
       if (content.paddingLeft != left || content.paddingTop != 0 ||
         content.paddingRight != right || content.paddingBottom != bottom
       ) {
         content.setPadding(left, 0, right, bottom)
+      }
+      val height = (content.height - maxOf(ime, bottom)).coerceAtLeast(0) /
+        resources.displayMetrics.density
+      if (height > 0 && viewportHeightCssPx != height) {
+        viewportHeightCssPx = height
+        webView?.evaluateJavascript("window.dispatchEvent(new Event('yuanchat:viewport'))", null)
+      }
+    }
+
+    content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+      // 首次布局及旋转重新测量；动画期间的 root inset 是终态，不能抢先套用。
+      if (imeAnimations.isEmpty()) {
+        ViewCompat.getRootWindowInsets(content)?.let { applyContentPadding(it) }
       }
     }
 

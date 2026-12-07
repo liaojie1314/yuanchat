@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // AdminRepository 管理后台数据访问：用户/会话/消息的分页检索、
@@ -42,11 +43,17 @@ func (r *AdminRepository) SearchUsers(ctx context.Context, q string, offset, lim
 	return users, total, err
 }
 
-// SetUserStatus 更新用户状态（封禁=2 / 恢复=1）。返回是否命中记录。
-func (r *AdminRepository) SetUserStatus(ctx context.Context, userID uuid.UUID, status int16) (bool, error) {
-	res := r.db.WithContext(ctx).Model(&model.User{}).
-		Where("id = ?", userID).Update("status", status)
-	return res.RowsAffected > 0, res.Error
+// SetUserStatus 返回命中状态与实际版本；封禁原子递增版本，解封不恢复旧令牌。
+func (r *AdminRepository) SetUserStatus(ctx context.Context, userID uuid.UUID, status int16) (bool, int, error) {
+	updates := map[string]any{"status": status}
+	if status == model.UserStatusDisabled {
+		updates["token_version"] = gorm.Expr("token_version + 1")
+	}
+	var user model.User
+	res := r.db.WithContext(ctx).Model(&user).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "token_version"}}}).
+		Where("id = ?", userID).Updates(updates)
+	return res.RowsAffected > 0, user.TokenVersion, res.Error
 }
 
 // ClearUserAvatar 清空用户的 avatar_url（管理端重置头像）。返回是否命中记录。

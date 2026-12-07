@@ -45,10 +45,7 @@ const (
 	maxStickerEdge = 4096
 	// defaultStickerPageSize / maxStickerPageSize 收藏列表分页尺寸。
 	//
-	// 不变量：默认页大小 == maxStickerFavorites，即**一页足以装下一个用户可能拥有的
-	// 全部收藏**。这样表情面板一次请求就能拿全，不需要翻页也不会静默少几张；
-	// 分页参数仍保留，供将来放宽收藏上限时使用。查询始终带 LIMIT，
-	// 内存占用有上界（原实现无 LIMIT，配合"换随机 hash 绕过去重"可刷到十万级）。
+	// 默认页大小等于收藏上限，只有历史超额数据通常需要续页。
 	defaultStickerPageSize = maxStickerFavorites
 	maxStickerPageSize     = maxStickerFavorites
 	// packStickerSoftCap ListPacks 一次下发贴纸的软上限：超过只记日志不截断
@@ -91,7 +88,7 @@ var ErrStickerObjectMissing = errors.New("sticker object does not exist")
 // ErrTooManyStickers 收藏数已达上限。
 var ErrTooManyStickers = errors.New("too many favorited stickers")
 
-// ErrInvalidCursor 分页游标格式非法（须为 RFC3339 时间串）。
+// ErrInvalidCursor 表示分页游标格式非法或用于不同的贴纸列表。
 var ErrInvalidCursor = errors.New("invalid cursor")
 
 // ErrPackNotFound 表情包不存在（已被删除或 ID 错误）。
@@ -256,29 +253,24 @@ func (s *StickerService) ResolveSendable(ctx context.Context, senderID, stickerI
 	return st, nil
 }
 
-// ListMine 分页列出当前用户的个人收藏贴纸（最新在前）。
-//
-// beforeStr 为 RFC3339 游标（空串表示从最新开始），limit <= 0 或超上限时钳制。
-// 返回 hasMore 供前端决定是否继续翻页（多取一条判断，照 FavoriteService.List 的形态）。
-func (s *StickerService) ListMine(ctx context.Context, userID uuid.UUID, beforeStr string, limit int) ([]model.Sticker, bool, error) {
+// ListMine 按创建时间和 ID 倒序列出个人收藏，返回下一页的游标。
+func (s *StickerService) ListMine(ctx context.Context, userID uuid.UUID, beforeStr string, limit int) ([]model.Sticker, string, error) {
 	if limit <= 0 || limit > maxStickerPageSize {
 		limit = defaultStickerPageSize
 	}
-	var before *time.Time
-	if beforeStr != "" {
-		t, err := time.Parse(time.RFC3339, beforeStr)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-		}
-		before = &t
+	before, err := parseStickerCursor(mineStickerCursor, beforeStr)
+	if err != nil {
+		return nil, "", err
 	}
 	rows, err := s.repo.ListMine(ctx, userID, before, limit+1)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
+	var nextCursor string
+	if len(rows) > limit {
 		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		nextCursor = nextStickerCursor(mineStickerCursor, before, repository.StickerCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 	}
 	// 无收藏时保证是空数组而非 nil：nil 会 marshal 成 `"stickers": null`，
 	// 而客户端把「字段不是数组」视为响应损坏并报错重试（原先客户端静默兜底成
@@ -286,7 +278,7 @@ func (s *StickerService) ListMine(ctx context.Context, userID uuid.UUID, beforeS
 	if rows == nil {
 		rows = []model.Sticker{}
 	}
-	return rows, hasMore, nil
+	return rows, nextCursor, nil
 }
 
 // PackDTO 一个表情包及其全部贴纸（列表页一次性下发，避免逐包再请求）。
@@ -300,18 +292,11 @@ type PackDTO struct {
 // EmojiPicker 无需改动即可展示已添加的包）。两次查询（包 + 批量取贴纸）
 // 后在内存分组，避免逐包查询的 N+1。
 //
-// 分页为可选（照抄 Market 的游标范式）：limit <= 0 时返回全量、nextCursor 为空串
-// （向后兼容）；limit > 0 时钳制到 maxVisiblePageSize，按 created_at 升序取一页，
-// 还有下一页时 nextCursor 为最后一条的 created_at（RFC3339Nano）。
-// cursor 为非法 RFC3339 时报 ErrInvalidCursor。
+// 全量和新分页按 sort、创建时间、ID 升序；旧时间游标沿用旧的时间顺序。
 func (s *StickerService) ListPacks(ctx context.Context, userID uuid.UUID, cursor string, limit int) ([]PackDTO, string, error) {
-	var after *time.Time
-	if cursor != "" {
-		t, err := time.Parse(time.RFC3339, cursor)
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-		}
-		after = &t
+	after, err := parseStickerCursor(visibleStickerCursor, cursor)
+	if err != nil {
+		return nil, "", err
 	}
 	// limit <= 0：不分页，返回全量（向后兼容）。limit > 0：钳制到上限并多取一条
 	// 判断 hasMore，避免为"还有没有下一页"单独发一次 COUNT。
@@ -365,8 +350,9 @@ func (s *StickerService) ListPacks(ctx context.Context, userID uuid.UUID, cursor
 		result[i] = PackDTO{Pack: p, Stickers: stickers}
 	}
 	var nextCursor string
-	if hasMore && len(packs) > 0 {
-		nextCursor = packs[len(packs)-1].CreatedAt.Format(time.RFC3339Nano)
+	if hasMore {
+		last := packs[len(packs)-1]
+		nextCursor = nextStickerCursor(visibleStickerCursor, after, repository.StickerCursor{CreatedAt: last.CreatedAt, ID: last.ID, Sort: last.Sort})
 	}
 	return result, nextCursor, nil
 }
@@ -407,11 +393,10 @@ func packSummaryOf(r repository.PackWithMeta) PackSummary {
 	}
 }
 
-// Market 商城列表：公开未下架的包按发布时间倒序游标分页，附带当前用户是否已添加
+// Market 商城列表：公开未下架的包按发布时间和 ID 倒序分页，附带当前用户是否已添加
 // （批量查询，防 N+1）。
 //
-// cursor 为上一页响应的 next_cursor（RFC3339；取 created_at < cursor）。
-// nextCursor 还有下一页时为最后一条的 created_at，否则为空串（handler 置 null）。
+// cursor 使用上一页响应的 next_cursor，旧版时间游标也可继续使用。
 func (s *StickerService) Market(ctx context.Context, userID uuid.UUID, cursor string, limit int) ([]MarketPackDTO, string, error) {
 	if limit <= 0 {
 		limit = defaultMarketPageSize
@@ -419,13 +404,9 @@ func (s *StickerService) Market(ctx context.Context, userID uuid.UUID, cursor st
 	if limit > maxMarketPageSize {
 		limit = maxMarketPageSize
 	}
-	var before *time.Time
-	if cursor != "" {
-		t, err := time.Parse(time.RFC3339, cursor)
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-		}
-		before = &t
+	before, err := parseStickerCursor(marketStickerCursor, cursor)
+	if err != nil {
+		return nil, "", err
 	}
 	// 多取一条判断 hasMore，避免为"还有没有下一页"单独发一次 COUNT
 	rows, err := s.repo.ListMarket(ctx, before, limit+1)
@@ -449,9 +430,9 @@ func (s *StickerService) Market(ctx context.Context, userID uuid.UUID, cursor st
 		items = append(items, MarketPackDTO{PackSummary: packSummaryOf(r), Added: added[r.ID]})
 	}
 	var nextCursor string
-	if hasMore && len(rows) > 0 {
-		// RFC3339Nano 保证微秒精度往返无损（Parse(time.RFC3339) 接受小数秒）
-		nextCursor = rows[len(rows)-1].CreatedAt.Format(time.RFC3339Nano)
+	if hasMore {
+		last := rows[len(rows)-1]
+		nextCursor = nextStickerCursor(marketStickerCursor, before, repository.StickerCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 	}
 	return items, nextCursor, nil
 }

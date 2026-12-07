@@ -14,11 +14,11 @@ function isEditable(el: Element | null): boolean {
  * 键盘感知视口 Hook —— 让移动端软键盘弹出时把内容顶起，而非遮挡输入框
  *
  * @description
- * 移动端（尤其 Tauri Android，MainActivity 启用了 `enableEdgeToEdge()`）软键盘默认
- * 以「覆盖层」形式叠加在 WebView 之上，不会压缩窗口，导致底部输入框被键盘挡住。
+ * Android 11+ 保持 WebView 绘制表面稳定，由原生只读桥提供 IME 上方的可用高度；
+ * 其他宿主使用 VisualViewport，避免逐帧缩放原生表面时出现白闪。
  *
- * 本 Hook 通过 W3C **VisualViewport API** 监听可见视口高度变化：
- * 1. 键盘弹出 → `visualViewport.height` 收缩 → 写入 CSS 变量 `--app-height`，
+ * 本 Hook 监听原生可用高度或 W3C **VisualViewport API**：
+ * 1. 键盘弹出 → 可用高度收缩 → 写入 CSS 变量 `--app-height`，
  *    配合 `.app-screen { height: var(--app-height) }`（见 design-system 的 global.css），
  *    所有 flex 列布局随之收缩，底部输入区/居中表单自然上移到键盘之上。
  * 2. 额外暴露 `--keyboard-inset`（键盘占据高度），供需要精确避让的组件使用。
@@ -43,14 +43,31 @@ export function useKeyboardAwareViewport(): void {
     if (!vv) return;
 
     const root = document.documentElement;
-    let raf = 0;
     let centerTimer = 0;
+
+    /** 原生动画统一驱动键盘高度；首帧未就绪或桥已退休时保留标准可见区。 */
+    const availableHeight = () => {
+      try {
+        const bridge = (window as Window & { __yuanchatViewport__?: { height(): number } })
+          .__yuanchatViewport__;
+        const height = bridge?.height();
+        if (typeof height === "number" && Number.isFinite(height) && height > 0) {
+          // 部分 WebView 提前报告 IME 终态，不能覆盖仍在进行的原生动画；页面缩放另换算可见区。
+          const scale = Number.isFinite(vv.scale) && vv.scale > 0 ? vv.scale : 1;
+          return scale === 1 ? height : Math.min(vv.height, height / scale);
+        }
+      } catch {
+        // 原生页面销毁期间桥可能已失效，不能中断视口与输入框清理。
+      }
+      return vv.height;
+    };
 
     /** 将当前可见视口高度与键盘高度写入 CSS 变量 */
     const apply = () => {
-      root.style.setProperty("--app-height", `${vv.height}px`);
+      const height = availableHeight();
+      root.style.setProperty("--app-height", `${height}px`);
       // 键盘高度 = 布局视口高度 − 可见视口高度 − 顶部偏移（去掉地址栏/状态栏影响）
-      const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      const inset = Math.max(0, window.innerHeight - height - vv.offsetTop);
       root.style.setProperty("--keyboard-inset", `${inset}px`);
     };
 
@@ -64,7 +81,7 @@ export function useKeyboardAwareViewport(): void {
     const isFullyVisible = (el: HTMLElement) => {
       const r = el.getBoundingClientRect();
       const top = vv.offsetTop;
-      return r.top >= top - 8 && r.bottom <= top + vv.height + 8;
+      return r.top >= top - 8 && r.bottom <= top + availableHeight() + 8;
     };
 
     /**
@@ -87,14 +104,11 @@ export function useKeyboardAwareViewport(): void {
       }, 160);
     };
 
-    /** 同步尺寸以免 WebView 绘制一帧旧高度，聚焦滚动仍用 rAF 合并。 */
+    /** 同步尺寸和防抖截止时间，避免旧计时在下一帧前用 IME 中间高度滚动。 */
     const onResize = () => {
       apply();
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const active = document.activeElement;
-        if (isEditable(active)) scheduleCenter(active as HTMLElement);
-      });
+      const active = document.activeElement;
+      if (isEditable(active)) scheduleCenter(active as HTMLElement);
     };
 
     /**
@@ -110,13 +124,14 @@ export function useKeyboardAwareViewport(): void {
     apply();
     vv.addEventListener("resize", onResize);
     vv.addEventListener("scroll", apply);
+    window.addEventListener("yuanchat:viewport", onResize);
     document.addEventListener("focusin", onFocusIn);
 
     return () => {
-      if (raf) cancelAnimationFrame(raf);
       if (centerTimer) clearTimeout(centerTimer);
       vv.removeEventListener("resize", onResize);
       vv.removeEventListener("scroll", apply);
+      window.removeEventListener("yuanchat:viewport", onResize);
       document.removeEventListener("focusin", onFocusIn);
       root.style.removeProperty("--app-height");
       root.style.removeProperty("--keyboard-inset");

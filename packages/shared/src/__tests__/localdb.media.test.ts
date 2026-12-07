@@ -1,8 +1,13 @@
 import "fake-indexeddb/auto";
+import { IDBObjectStore as FakeStore } from "fake-indexeddb";
+import type { VaultContext } from "../vault/types";
+import { makeTestVault, readRawRow, resetTestStorage } from "../vault/__tests__/fixtures";
+import { createVaultId } from "../vault/codec";
+import { VAULT_CHUNK_BYTES } from "../vault/chunks";
+import { commitVaultBatch, prepareVaultWrite, readVaultRow, withVaultWrite } from "../vault/writer";
+import type { MediaRow } from "../localdb/types";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
-  openLocalDb,
-  deleteLocalDb,
   putMedia,
   getMedia,
   mediaBytesTotal,
@@ -11,22 +16,23 @@ import {
   readMediaBlob,
   MEDIA_QUOTA_BYTES,
   MEDIA_EVICT_TARGET,
+  META_MEDIA_BYTES,
 } from "../localdb";
 
 const USER = "media-test";
-let db: IDBDatabase;
+let db: VaultContext;
 
 function buf(n: number): ArrayBuffer {
   return new ArrayBuffer(n);
 }
 
 beforeEach(async () => {
-  db = (await openLocalDb(USER))!;
+  resetTestStorage();
+  db = await makeTestVault({ userId: USER });
 });
 
 afterEach(async () => {
-  db.close();
-  await deleteLocalDb(USER);
+  resetTestStorage();
   vi.restoreAllMocks();
 });
 
@@ -132,40 +138,106 @@ describe("cacheMedia 三段降级", () => {
   });
 
   it("超配额时先主动淘汰再写，不等浏览器抛错", async () => {
-    // 塞满到配额，再写一份新的：老的应被淘汰、新的应写进去
-    await putMedia(db, "filler", buf(MEDIA_QUOTA_BYTES), "image/jpeg");
-    expect(await cacheMedia(db, "fresh", buf(1024), "image/jpeg")).toBe(true);
+    // 淘汰只读认证元数据；filler不落正文，完整200MiB分块另做大媒体验收。
+    const filler: MediaRow = {
+      objectKey: "filler",
+      manifest: {
+        fileId: createVaultId(),
+        generation: createVaultId(),
+        format: 1,
+        plainBytes: MEDIA_QUOTA_BYTES,
+        chunkBytes: VAULT_CHUNK_BYTES,
+        count: Math.ceil(MEDIA_QUOTA_BYTES / VAULT_CHUNK_BYTES),
+        // 200MiB零字节的预计算摘要；避免每次为配额夹具编码400个GCM块。
+        sha256: "72abf2ca8f36943ebe2e49ca3a51d409ca5f0bfcffab6c9d25643c17c32889da",
+      },
+      mimeType: "image/jpeg",
+      bytes: MEDIA_QUOTA_BYTES,
+      lastAccessAt: 1,
+    };
+    const fillerAddress = {
+      store: "media" as const,
+      key: filler.objectKey,
+      index: { bytes: filler.bytes, lastAccessAt: filler.lastAccessAt },
+    };
+    await withVaultWrite(db, async (lease) => {
+      await commitVaultBatch(lease, [
+        await prepareVaultWrite(db, fillerAddress, filler, null),
+        await prepareVaultWrite(
+          db,
+          { store: "meta", key: META_MEDIA_BYTES, index: {} },
+          { key: META_MEDIA_BYTES, value: filler.bytes },
+          null,
+        ),
+      ]);
+    });
+    expect((await readVaultRow<MediaRow>(db, fillerAddress))!.value).toEqual(filler);
+    expect(await mediaBytesTotal(db)).toBe(MEDIA_QUOTA_BYTES);
+
+    // fresh仍实际加密落盘，再通过完整manifest/块/摘要认证逐字节读回。
+    const fresh = Uint8Array.from({ length: 1024 }, (_, index) => index % 251);
+    expect(await cacheMedia(db, "fresh", fresh.buffer, "image/jpeg")).toBe(true);
     expect(await getMedia(db, "filler")).toBeNull();
-    expect(await getMedia(db, "fresh")).not.toBeNull();
-  });
+    expect(await getMedia(db, "fresh")).toMatchObject({
+      bytes: fresh.length,
+      manifest: { plainBytes: fresh.length },
+    });
+    const blob = await readMediaBlob(db, "fresh");
+    expect(blob!.type).toBe("image/jpeg");
+    expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(fresh);
+    expect(await mediaBytesTotal(db)).toBe(fresh.length);
+    expect(
+      await readRawRow(
+        db,
+        "meta",
+        `media-cleanup:${filler.manifest.fileId}:${filler.manifest.generation}`,
+      ),
+    ).toBeUndefined();
+  }, 20_000);
 
   it("QuotaExceededError 首次抛出后淘汰重试，第二次成功则返回 true", async () => {
     let calls = 0;
-    const realOpen = db.transaction.bind(db);
-    vi.spyOn(db, "transaction").mockImplementation(((...args: unknown[]) => {
-      calls++;
-      if (calls === 1) {
+    const original = FakeStore.prototype.put;
+    vi.spyOn(FakeStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      if (this.name === "media" && ++calls === 1)
         throw new DOMException("quota", "QuotaExceededError");
-      }
-      return (realOpen as (...a: unknown[]) => IDBTransaction)(...args);
-    }) as typeof db.transaction);
+      return original.call(this, value, key);
+    });
 
     expect(await cacheMedia(db, "retry", buf(10), "image/jpeg")).toBe(true);
   });
 
   it("重试后仍 QuotaExceededError 则返回 false 而不抛", async () => {
-    vi.spyOn(db, "transaction").mockImplementation((() => {
-      throw new DOMException("quota", "QuotaExceededError");
-    }) as typeof db.transaction);
+    const original = FakeStore.prototype.put;
+    vi.spyOn(FakeStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      if (this.name === "media") throw new DOMException("quota", "QuotaExceededError");
+      return original.call(this, value, key);
+    });
 
     await expect(cacheMedia(db, "hopeless", buf(10), "image/jpeg")).resolves.toBe(false);
   });
 
-  it("非配额类错误也返回 false，不向上抛（缓存失败不能升级成功能失败）", async () => {
-    vi.spyOn(db, "transaction").mockImplementation((() => {
-      throw new DOMException("boom", "UnknownError");
-    }) as typeof db.transaction);
+  it("非配额类错误向上传递，不伪装成普通未命中", async () => {
+    const original = FakeStore.prototype.put;
+    vi.spyOn(FakeStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      if (this.name === "media") throw new DOMException("boom", "UnknownError");
+      return original.call(this, value, key);
+    });
 
-    await expect(cacheMedia(db, "broken", buf(10), "image/jpeg")).resolves.toBe(false);
+    await expect(cacheMedia(db, "broken", buf(10), "image/jpeg")).rejects.toMatchObject({
+      code: "unavailable",
+    });
   });
 });

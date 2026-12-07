@@ -6,13 +6,14 @@ import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@yuanchat/ui";
 import { listMessages, deleteMessage, type AdminMessage } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { SearchBox, DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { SearchBox, DataTable, Pager } from "../components/Table";
 import { MessageMediaCell } from "../components/MessageMedia";
 
+/** 检索消息并提供授权的媒体预览和删除入口。 */
 export function MessageAuditPage() {
   const { t } = useTranslation();
-  const { q, search, page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminMessage>((query, p) => listMessages(query, p));
+  const query = usePagedQuery<AdminMessage>((query, p) => listMessages(query, p));
+  const { q, search, page, setPage, list, total, totalPages, loading, refresh } = query;
   const [deleteTarget, setDeleteTarget] = useState<AdminMessage | null>(null);
 
   const headers = [
@@ -33,9 +34,7 @@ export function MessageAuditPage() {
         />
       </div>
 
-      <DataTable headers={headers}>
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query} minContentHeight={48}>
         {list.map((m) => (
           <tr
             key={m.id}
@@ -60,7 +59,13 @@ export function MessageAuditPage() {
         ))}
       </DataTable>
 
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

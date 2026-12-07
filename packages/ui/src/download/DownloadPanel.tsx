@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { captureException, fetchCatalog, type CatalogEntry } from "@yuanchat/shared";
+import { captureException, fetchCatalog, splitFileName, type CatalogEntry } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
 import { detectPlatform, detectArchitecture, type DetectedArchitecture } from "./detectPlatform";
 
@@ -130,34 +130,48 @@ export function DownloadPanel({ onClose }: Props = {}) {
   const otherPlatforms = PLATFORMS.filter((p) => p !== currentPlatform);
 
   /** 同一下载行展示推荐包和其他包，推荐只用柔和边框标识，不做大型主按钮。 */
-  const packageLink = (item: CatalogEntry, promoted = false) => (
-    <a
-      href={item.url}
-      download
-      data-testid={promoted ? "recommended" : undefined}
-      className={cn(
-        "text-on-surface focus-visible:outline-primary flex h-[56px] items-center gap-3 rounded-lg px-3 py-3 focus-visible:outline focus-visible:outline-2",
-        promoted
-          ? "border-primary/30 bg-primary-container/20 border"
-          : "hover:bg-surface-container",
-      )}
-    >
-      <span className="bg-surface-container-high text-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-md">
-        <Download size={18} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="text-label-lg block truncate font-medium">
-          {labels[item.platform] ?? item.platform}{" "}
-          <span className="text-on-surface-variant text-label-sm font-normal">{item.arch}</span>
+  const packageLink = (item: CatalogEntry, promoted = false) => {
+    const fileName = fileNameOf(item.url);
+    const { stem, suffix } = splitFileName(fileName);
+    return (
+      <a
+        href={item.url}
+        download
+        data-testid={promoted ? "recommended" : undefined}
+        className={cn(
+          "text-on-surface focus-visible:outline-primary flex h-[56px] min-w-0 items-center gap-2 rounded-lg px-2 py-3 focus-visible:outline focus-visible:outline-2 sm:gap-3 sm:px-3",
+          promoted
+            ? "border-primary/30 bg-primary-container/20 border"
+            : "hover:bg-surface-container",
+        )}
+      >
+        <span className="bg-surface-container-high text-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-md">
+          <Download size={18} />
         </span>
-        <span className="text-label-sm text-on-surface-variant block truncate">
-          {promoted ? `v${item.version}` : fileNameOf(item.url)}
-          {item.size > 0 && <> · {t("download.sizeLabel", { size: humanSize(item.size) })}</>}
+        <span className="min-w-0 flex-1">
+          <span className="text-label-lg block truncate font-medium">
+            {labels[item.platform] ?? item.platform}{" "}
+            <span className="text-on-surface-variant text-label-sm font-normal">{item.arch}</span>{" "}
+            <span className="text-on-surface-variant text-label-sm font-normal">
+              v{item.version}
+            </span>
+          </span>
+          <span className="text-label-sm text-on-surface-variant flex min-w-0 items-center gap-1">
+            <span className="flex min-w-0" title={fileName}>
+              <span className="truncate">{stem}</span>
+              {suffix && <span className="max-w-[12ch] shrink-0 truncate">{suffix}</span>}
+            </span>
+            {item.size > 0 && (
+              <span className="shrink-0">
+                · {t("download.sizeLabel", { size: humanSize(item.size) })}
+              </span>
+            )}
+          </span>
         </span>
-      </span>
-      <span className="text-primary text-label-md shrink-0 font-medium">{t("download.get")}</span>
-    </a>
-  );
+        <span className="text-primary text-label-md shrink-0 font-medium">{t("download.get")}</span>
+      </a>
+    );
+  };
 
   /** 同系统的所有架构归同组；未发布安装包的平台保留明确禁用项。 */
   const platformRows = (p: (typeof PLATFORMS)[number]) => {

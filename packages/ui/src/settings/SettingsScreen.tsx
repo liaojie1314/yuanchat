@@ -134,9 +134,13 @@ export function SettingsScreen({ aboutExtra }: { aboutExtra?: ReactNode } = {}) 
   const isDesktopApp = useIsDesktop();
   const [showDownload, setShowDownload] = useState(false);
   // 首次提交就匹配断点与深链，避免先挂载个人资料再由 effect 换页。
-  const [view, setView] = useState<SettingsView>(() =>
-    requestedSection === "about" ? "about" : isMobile ? "index" : "profile",
-  );
+  const initialView =
+    requestedSection === "about" || requestedSection === "account"
+      ? requestedSection
+      : isMobile
+        ? "index"
+        : "profile";
+  const [view, setView] = useState<SettingsView>(initialView);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -177,8 +181,8 @@ export function SettingsScreen({ aboutExtra }: { aboutExtra?: ReactNode } = {}) 
 
   // 移动端首屏应落在 index；断点切回桌面时确保有选中项
   useEffect(() => {
-    setView(requestedSection === "about" ? "about" : isMobile ? "index" : "profile");
-  }, [isMobile, requestedSection]);
+    setView(initialView);
+  }, [initialView]);
 
   /** 右内容区：按 view 渲染对应子视图 */
   const renderContent = (onBack: () => void) => {
@@ -443,6 +447,7 @@ export function SettingsScreen({ aboutExtra }: { aboutExtra?: ReactNode } = {}) 
       <div className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-2xl px-8 py-8">{renderContent(() => setView("profile"))}</div>
       </div>
+      <ChangePasswordDialog open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
       <UserStatusEditor open={statusOpen} onClose={() => setStatusOpen(false)} />
     </div>
   );

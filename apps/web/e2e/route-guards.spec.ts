@@ -8,7 +8,7 @@
  */
 
 import { test, expect } from "@playwright/test";
-import { setAuth, clearAuth } from "./fixtures/auth.fixture";
+import { setAuth, clearAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.describe("Route Guards — Unauthenticated", () => {
@@ -69,19 +69,19 @@ test.describe("Route Guards — Authenticated", () => {
   });
 
   test("/login redirects to /chat", async ({ page }) => {
-    await page.goto("/login");
+    await gotoAuthenticated(page, "/login");
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
   });
 
   test("/register redirects to /chat", async ({ page }) => {
-    await page.goto("/register");
+    await gotoAuthenticated(page, "/register");
     await page.waitForURL("**/chat");
     expect(page.url()).toContain("/chat");
   });
 
   test("/chat is accessible", async ({ page }) => {
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
     expect(page.url()).toContain("/chat");
   });
 });

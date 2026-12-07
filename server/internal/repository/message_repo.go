@@ -3,11 +3,13 @@ package repository
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/lib/pq"
 	"github.com/yuanchat/server/internal/model"
 	"gorm.io/gorm"
 )
@@ -110,21 +112,21 @@ func (r *MessageRepository) FindByClientMsgID(
 	return &msg, nil
 }
 
-// historyQuery 历史翻页与增量补齐**共用**的查询构造。
+// messagesWithSender 统一读取历史和预览的署名与软删条件。
 //
-// 可见性口径只能有这一份：ListBefore 与 ListAfter 各写一份 Where 必然漂移，
-// 而漂移的方向就是越权。刻意**不过滤 status** —— 撤回消息要作为占位行回给
-// 客户端（相册的 ListMedia 才过滤 status=1）。
-//
-// minSeq 为调用方的 cleared_before_seq 水位（0 表示不过滤）；
-// 群会话署名用成员 alias 覆盖 nickname。
-func (r *MessageRepository) historyQuery(ctx context.Context, convID uuid.UUID, minSeq int64) *gorm.DB {
-	q := r.db.WithContext(ctx).
+// 撤回消息需要保留为占位行，因此保留所有 status。
+func (r *MessageRepository) messagesWithSender(ctx context.Context) *gorm.DB {
+	return r.db.WithContext(ctx).
 		Table("messages m").
 		Select(`m.*, COALESCE(NULLIF(cm.alias, ''), u.nickname) AS sender_nickname, u.avatar_url AS sender_avatar_url`).
 		Joins("JOIN users u ON u.id = m.sender_id").
 		Joins("LEFT JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = m.sender_id").
-		Where("m.conversation_id = ? AND m.deleted_at IS NULL", convID)
+		Where("m.deleted_at IS NULL")
+}
+
+// historyQuery 为历史翻页与增量补齐应用同一会话和成员清空水位。
+func (r *MessageRepository) historyQuery(ctx context.Context, convID uuid.UUID, minSeq int64) *gorm.DB {
+	q := r.messagesWithSender(ctx).Where("m.conversation_id = ?", convID)
 	if minSeq > 0 {
 		q = q.Where("m.seq > ?", minSeq)
 	}
@@ -301,14 +303,44 @@ func (r *MessageRepository) ListEdits(ctx context.Context, messageID uuid.UUID) 
 	return edits, err
 }
 
-// GetLastMessage 取会话最后一条消息（会话列表预览用）。
-// minSeq 为调用方的 cleared_before_seq 水位：清空后列表预览同步失效（0 表示不过滤）。
-func (r *MessageRepository) GetLastMessage(ctx context.Context, convID uuid.UUID, minSeq int64) (*MessageWithSender, error) {
-	rows, err := r.ListBefore(ctx, convID, 0, minSeq, 1)
-	if err != nil || len(rows) == 0 {
+// LastMessagesByConversation 批量取会话列表中各会话在本人清空水位之上的最新消息。
+func (r *MessageRepository) LastMessagesByConversation(ctx context.Context, items []ConversationListItem) (map[uuid.UUID]*MessageWithSender, error) {
+	convIDs := make([]uuid.UUID, 0, len(items))
+	minSeqs := make([]int64, 0, len(items))
+	for _, item := range items {
+		// 把清空水位转成可用于联合索引的闭合下界；非正数表示水位未设置。
+		if item.ClearedBeforeSeq == math.MaxInt64 {
+			continue
+		}
+		minSeq := int64(math.MinInt64)
+		if item.ClearedBeforeSeq > 0 {
+			minSeq = item.ClearedBeforeSeq + 1
+		}
+		convIDs = append(convIDs, item.ID)
+		minSeqs = append(minSeqs, minSeq)
+	}
+	if len(convIDs) == 0 {
+		return nil, nil
+	}
+
+	latest := r.messagesWithSender(ctx).
+		Where("m.conversation_id = member_scope.conversation_id AND m.seq >= member_scope.min_seq").
+		Order("m.seq DESC").Limit(1)
+	var rows []MessageWithSender
+	err := r.db.WithContext(ctx).
+		Table("unnest(?::uuid[], ?::bigint[]) AS member_scope(conversation_id, min_seq)", pq.Array(convIDs), pq.Array(minSeqs)).
+		Select("latest.*").
+		Joins("CROSS JOIN LATERAL (?) latest", latest).
+		Scan(&rows).Error
+	if err != nil {
 		return nil, err
 	}
-	return &rows[0], nil
+	lastMessages := make(map[uuid.UUID]*MessageWithSender, len(rows))
+	for i := range rows {
+		rows[i].EditedAt = utcTimePtr(rows[i].EditedAt)
+		lastMessages[rows[i].ConversationID] = &rows[i]
+	}
+	return lastMessages, nil
 }
 
 // SearchResult 全文搜索命中消息（含会话名）。

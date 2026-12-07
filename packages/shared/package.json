@@ -14,7 +14,8 @@
     "./types": "./src/types/index.ts",
     "./utils": "./src/utils/index.ts",
     "./ws": "./src/ws/client.ts",
-    "./mocks/*": "./src/mocks/*.ts"
+    "./mocks/*": "./src/mocks/*.ts",
+    "./vault/legacySources": "./src/vault/legacySources.ts"
   },
   "scripts": {
     "build": "echo 'shared: no build needed'",
@@ -22,7 +23,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "vitest run --coverage --maxWorkers=1 --minWorkers=1",
     "test:ui": "vitest --ui",
     "clean": "rm -rf dist coverage"
   },

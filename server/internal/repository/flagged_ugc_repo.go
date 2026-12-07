@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +17,7 @@ type FlaggedUGCRepository struct {
 	db *gorm.DB
 }
 
+// NewFlaggedUGCRepository 创建 UGC 命中记录仓库。
 func NewFlaggedUGCRepository(db *gorm.DB) *FlaggedUGCRepository {
 	return &FlaggedUGCRepository{db: db}
 }
@@ -64,4 +67,44 @@ func (r *FlaggedUGCRepository) MarkHandled(ctx context.Context, id uuid.UUID, at
 	res := r.db.WithContext(ctx).Model(&model.FlaggedUGC{}).
 		Where("id = ? AND handled_at IS NULL", id).Update("handled_at", at)
 	return res.RowsAffected > 0, res.Error
+}
+
+// ResolveStatus 原子关闭个人状态命中记录、按需清空仍匹配的文本并写入审计。
+func (r *FlaggedUGCRepository) ResolveStatus(ctx context.Context, rec *model.FlaggedUGC, actorID uuid.UUID, clear bool) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 先锁定并关闭待处理记录。竞争请求等到提交后再检查条件，已处置直接返回。
+		ok, err := NewFlaggedUGCRepository(tx).MarkHandled(ctx, rec.ID, time.Now())
+		if err != nil || !ok {
+			return err
+		}
+
+		log := model.AdminActionLog{
+			ActorID: actorID, Action: model.AdminActionClearUGCFlag,
+			TargetType: model.UGCTypeStatus, TargetID: rec.ID.String(),
+		}
+		detail := map[string]any{"content": rec.Content, "hit_word": rec.HitWord}
+		if clear {
+			log.Action = model.AdminActionResetStatus
+			applied := false
+			if rec.UserID != nil {
+				log.TargetType, log.TargetID = "user", rec.UserID.String()
+				// 在 UPDATE 中比较当前文本，等待并行资料写入后由数据库重新检查条件。
+				res := tx.Model(&model.User{}).
+					Where("id = ? AND status_text = ?", *rec.UserID, rec.Content).
+					UpdateColumn("status_text", "")
+				if res.Error != nil {
+					return fmt.Errorf("clear status text: %w", res.Error)
+				}
+				applied = res.RowsAffected > 0
+			}
+			detail = map[string]any{"record_id": rec.ID, "applied": applied}
+		}
+		raw, err := json.Marshal(detail)
+		if err != nil {
+			return err
+		}
+		log.Detail = string(raw)
+		// 审计失败时回滚记录关闭与文本清除，让管理员可以重试。
+		return NewAdminRepository(tx).CreateLog(ctx, &log)
+	})
 }

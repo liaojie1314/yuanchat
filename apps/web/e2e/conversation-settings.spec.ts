@@ -2,13 +2,13 @@
  * 会话置顶/免打扰 E2E（MSW mock 模式：applyConversationSetting 走纯本地分支）
  */
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.beforeEach(async ({ page }) => {
   await setAuth(page);
   await waitForMSW(page);
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
 });
 
 test("右键会话呼出菜单并取消置顶", async ({ page }) => {

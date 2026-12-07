@@ -460,6 +460,7 @@ func TestAdminEditHistoryEndpoint(t *testing.T) {
 		repository.NewUserRepository(env.db),
 		repository.NewFlaggedUGCRepository(env.db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	// actor 必须是真实用户：admin_action_logs.actor_id 有外键，
 	// 假 uuid 会在夹具事务里触发违规并中止整个事务

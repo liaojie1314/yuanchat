@@ -1,97 +1,119 @@
-/** 待发消息队列的本地读写与状态流转。 */
-import { reqDone, txDone, STORE_OUTBOX, STORE_MESSAGES } from "./db";
+/** 待发精确载荷和草稿均加密存储，确认与出队属于同一提交。 */
+import { jsonProjection, readProtectedRow, readProtectedRows } from "./db";
 import type { OutboxRow, OutboxStatus, LocalMessageRow } from "./types";
+import { VaultError, type PreparedWrite, type VaultContext, type VaultLease } from "../vault/types";
+import {
+  commitVaultBatch,
+  prepareVaultDelete,
+  prepareVaultWrite,
+  withVaultWrite,
+} from "../vault/writer";
+import { prepareMessageWrite } from "./messages";
+import { prepareConversationPreview } from "./conversations";
+import type { ChatMessage } from "../store/messageStore";
 
-/** 入队超过这个时长仍未发出即判为过期（24 小时）。 */
+/** 超期只改状态，不删除用户可见的失败草稿。 */
 export const OUTBOX_EXPIRE_MS = 24 * 3600 * 1000;
-
-/** 入队（同 clientMsgId 覆盖）。 */
-export async function enqueueOutbox(db: IDBDatabase, row: OutboxRow): Promise<void> {
-  const tx = db.transaction(STORE_OUTBOX, "readwrite");
-  tx.objectStore(STORE_OUTBOX).put(row);
-  await txDone(tx);
+/** 认证读取精确出站行，缺行才返回null。 */
+export async function getOutbox(ctx: VaultContext, clientMsgId: string): Promise<OutboxRow | null> {
+  return (await readProtectedRow<OutboxRow>(ctx, "outbox", clientMsgId))?.value ?? null;
 }
-
-/**
- * 列出待发队列，按 createdAt 升序。
- *
- * 升序即补发顺序：补发必须**串行按序**，并行会打乱用户实际输入的消息顺序。
- */
-export async function listOutbox(db: IDBDatabase, convId?: string): Promise<OutboxRow[]> {
-  const tx = db.transaction(STORE_OUTBOX, "readonly");
-  const idx = tx.objectStore(STORE_OUTBOX).index("by_created");
-  const rows = await reqDone<OutboxRow[]>(idx.getAll() as IDBRequest<OutboxRow[]>);
-  if (convId === undefined) return rows;
-  return rows.filter((r) => r.conversationId === convId);
+/** 准备出站封套，不内部commit，以便与棘轮/预览同批。 */
+export async function prepareOutboxWrite(
+  lease: VaultLease,
+  row: OutboxRow,
+): Promise<PreparedWrite> {
+  if (
+    !row.clientMsgId ||
+    !row.conversationId ||
+    !Number.isSafeInteger(row.createdAt) ||
+    row.createdAt < 0
+  )
+    throw new VaultError("corrupt");
+  const old = await readProtectedRow(lease.context, "outbox", row.clientMsgId);
+  return prepareVaultWrite(
+    lease.context,
+    { store: "outbox", key: row.clientMsgId, index: { createdAt: row.createdAt } },
+    jsonProjection(row),
+    old?.revision ?? null,
+  );
 }
-
-/** 改状态并自增尝试次数。行不存在时 no-op。 */
+/** 只准备当前已认证的出队写集合，缺行幂等。 */
+export async function prepareOutboxDelete(
+  lease: VaultLease,
+  id: string,
+): Promise<PreparedWrite | null> {
+  const old = await readProtectedRow<OutboxRow>(lease.context, "outbox", id);
+  return old
+    ? prepareVaultDelete(
+        lease.context,
+        { store: "outbox", key: id, index: { createdAt: old.value.createdAt } },
+        old.revision,
+      )
+    : null;
+}
+/** 单独入队也需完整认证提交，失败向上传递。 */
+export async function enqueueOutbox(ctx: VaultContext, row: OutboxRow): Promise<void> {
+  await withVaultWrite(ctx, async (lease) =>
+    commitVaultBatch(lease, [await prepareOutboxWrite(lease, row)]),
+  );
+}
+/** 出站按原创建时间串行恢复，不自动补发payload=null的附件草稿。 */
+export async function listOutbox(ctx: VaultContext, convId?: string): Promise<OutboxRow[]> {
+  const rows = await readProtectedRows<OutboxRow>(ctx, "outbox", { index: "by_created" });
+  return convId === undefined ? rows : rows.filter((row) => row.conversationId === convId);
+}
+/** 状态和尝试次数在同一租约中更新。 */
 export async function markOutbox(
-  db: IDBDatabase,
-  clientMsgId: string,
+  ctx: VaultContext,
+  id: string,
   status: OutboxStatus,
 ): Promise<void> {
-  const tx = db.transaction(STORE_OUTBOX, "readwrite");
-  const store = tx.objectStore(STORE_OUTBOX);
-  const cur = await reqDone<OutboxRow | undefined>(
-    store.get(clientMsgId) as IDBRequest<OutboxRow | undefined>,
-  );
-  if (cur !== undefined) store.put({ ...cur, status, attempts: cur.attempts + 1 });
-  await txDone(tx);
+  await withVaultWrite(ctx, async (lease) => {
+    const old = await getOutbox(ctx, id);
+    if (old)
+      await commitVaultBatch(lease, [
+        await prepareOutboxWrite(lease, { ...old, status, attempts: old.attempts + 1 }),
+      ]);
+  });
 }
-
-/**
- * ack 到达：出队并把已确认消息落入 messages。
- *
- * **两步必须在同一个事务里。** 分两个事务时崩在中间，这条消息既不在 outbox
- * 也不在 messages —— 用户看到的是「发出去了，重启后消失了」。
- *
- * outbox 行不存在也照常写 messages：重复 ack（服务端幂等回原 ack）必须幂等。
- */
+/** 消息、出队与预览一次提交；磁盘副本清理由外层的持久任务组织。 */
 export async function settleOutbox(
-  db: IDBDatabase,
-  clientMsgId: string,
+  ctx: VaultContext,
+  id: string,
   confirmed: LocalMessageRow,
 ): Promise<void> {
-  const tx = db.transaction([STORE_OUTBOX, STORE_MESSAGES], "readwrite");
-  try {
-    tx.objectStore(STORE_OUTBOX).delete(clientMsgId);
-    tx.objectStore(STORE_MESSAGES).put(confirmed);
-  } catch (e) {
-    // 请求构造阶段抛错（如 confirmed 取不到 keyPath）不会自动回滚已入队的
-    // delete —— 控制权回到事件循环后事务照样提交。必须显式 abort，
-    // 否则出队生效、消息没落库，这条消息就彻底消失了。
-    tx.abort();
-    throw e;
-  }
-  await txDone(tx);
+  await withVaultWrite(ctx, async (lease) => {
+    const writes = [await prepareMessageWrite(lease, confirmed)];
+    const deletion = await prepareOutboxDelete(lease, id);
+    if (deletion) writes.push(deletion);
+    const preview = await prepareConversationPreview(lease, [confirmed.dto as ChatMessage]);
+    if (preview) writes.push(preview);
+    await commitVaultBatch(lease, writes);
+  });
 }
-
-/**
- * 把超期未发出的 pending / failed 标为 expired，返回本次标记条数。
- *
- * **expired 不自动删除** —— 用户有权知道哪条没发出去，由 UI 给「重发 / 删除」
- * 两个出口，不静默吞掉。已是 expired 的不重复计数。
- */
-export async function expireOutbox(db: IDBDatabase, nowMs: number): Promise<number> {
-  const tx = db.transaction(STORE_OUTBOX, "readwrite");
-  const store = tx.objectStore(STORE_OUTBOX);
-  const rows = await reqDone<OutboxRow[]>(store.getAll() as IDBRequest<OutboxRow[]>);
-  let n = 0;
-  for (const r of rows) {
-    const stale = r.status === "pending" || r.status === "failed";
-    if (stale && nowMs - r.createdAt > OUTBOX_EXPIRE_MS) {
-      store.put({ ...r, status: "expired" as OutboxStatus });
-      n++;
-    }
-  }
-  await txDone(tx);
-  return n;
+/** 24小时过期保持草稿和原始payload，不删除也不重加密。 */
+export async function expireOutbox(ctx: VaultContext, nowMs: number): Promise<number> {
+  return withVaultWrite(ctx, async (lease) => {
+    const stale = (await listOutbox(ctx)).filter(
+      (row) =>
+        (row.status === "pending" || row.status === "failed") &&
+        nowMs - row.createdAt > OUTBOX_EXPIRE_MS,
+    );
+    if (stale.length)
+      await commitVaultBatch(
+        lease,
+        await Promise.all(
+          stale.map((row) => prepareOutboxWrite(lease, { ...row, status: "expired" })),
+        ),
+      );
+    return stale.length;
+  });
 }
-
-/** 用户手动丢弃一条待发消息。 */
-export async function dropOutbox(db: IDBDatabase, clientMsgId: string): Promise<void> {
-  const tx = db.transaction(STORE_OUTBOX, "readwrite");
-  tx.objectStore(STORE_OUTBOX).delete(clientMsgId);
-  await txDone(tx);
+/** 明确丢弃当前草稿，附件清理任务由同步层同时准备。 */
+export async function dropOutbox(ctx: VaultContext, id: string): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const deletion = await prepareOutboxDelete(lease, id);
+    if (deletion) await commitVaultBatch(lease, [deletion]);
+  });
 }

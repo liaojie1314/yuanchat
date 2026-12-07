@@ -64,6 +64,31 @@ export const OTA_SHA256_MISMATCH = "ota:sha256-mismatch";
 
 const GITHUB_REPOSITORY = "https://github.com/liaojie1314/yuanchat";
 const GITHUB_API = "https://api.github.com/repos/liaojie1314/yuanchat";
+const ANDROID_APK_LABELS = {
+  "arm64-v8a": "arm64",
+  "armeabi-v7a": "arm",
+  x86: "x86",
+  x86_64: "x86_64",
+} as const;
+
+/** Server registration keys for Android split APKs. The aarch64 slot remains the universal base. */
+export const ANDROID_RELEASE_ARCHES = Object.keys(ANDROID_APK_LABELS).map((abi) => `apk-${abi}`);
+
+/** Android ABI names supported by the release pipeline. */
+export type AndroidAbi = keyof typeof ANDROID_APK_LABELS;
+
+/** Keep Android's ABI preference order while discarding names without release packages. */
+export function supportedAndroidAbis(value: unknown): AndroidAbi[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter(
+        (abi): abi is AndroidAbi =>
+          typeof abi === "string" && Object.prototype.hasOwnProperty.call(ANDROID_APK_LABELS, abi),
+      ),
+    ),
+  ];
+}
 
 /**
  * 判断是否为元聊官方仓库的 GitHub 安装包 API 地址。
@@ -108,13 +133,15 @@ function isNewerStableVersion(version: string, currentVersion: string): boolean 
 }
 
 /**
- * 从官方 GitHub Release 检查 Android 通用 APK，只作为自建检查失败后的后备源。
+ * 从官方 GitHub Release 按系统 ABI 顺序检查 Android APK，只作为自建检查失败后的后备源。
  * @param currentVersion 客户端当前版本号
+ * @param abis Android 系统支持的 ABI，按优先级降序
  * @returns 已验证元数据的更新；没有更高的已发布版本时返回 null
  * @throws Error 网络失败，或版本、仓库、文件名、大小、SHA-256 无法验证
  */
 export async function checkGitHubAndroidUpdate(
   currentVersion: string,
+  abis: readonly AndroidAbi[] = [],
 ): Promise<AndroidUpdate | null> {
   const data = await fetchUpdateJson(`${GITHUB_API}/releases/latest`, 404);
   if (data === undefined) return null;
@@ -132,10 +159,19 @@ export async function checkGitHubAndroidUpdate(
 
   const version = release.tag_name.slice(1);
   if (!isNewerStableVersion(version, currentVersion)) return null;
-  const name = `yuanchat-${release.tag_name}-app-universal-release.apk`;
-  const assets = release.assets.filter((asset) => asset && asset.name === name);
-  if (assets.length !== 1) throw new Error("GitHub universal APK missing or ambiguous");
-  const asset = assets[0] as Record<string, unknown>;
+  const labels = [...abis.map((abi) => ANDROID_APK_LABELS[abi]), "universal"];
+  let name = "";
+  let asset: Record<string, unknown> | undefined;
+  for (const label of labels) {
+    name = `yuanchat-${release.tag_name}-app-${label}-release.apk`;
+    const matches = release.assets.filter((candidate) => candidate?.name === name);
+    if (matches.length > 1) throw new Error("GitHub APK missing or ambiguous");
+    if (matches.length === 1) {
+      asset = matches[0];
+      break;
+    }
+  }
+  if (!asset) throw new Error("GitHub universal APK missing or ambiguous");
   if (
     asset.browser_download_url !==
       `${GITHUB_REPOSITORY}/releases/download/${release.tag_name}/${name}` ||
@@ -216,6 +252,7 @@ export function deviceCohort(uid = deviceUid()): number {
  * @param arch x86_64 / aarch64 / universal / ...
  * @param version 客户端当前版本号
  * @param device 设备标识（灰度键）；缺省时服务端回落 ClientIP，稳定性弱于显式传入
+ * @param abis Android 系统支持的 ABI；旧服务端忽略此参数并返回同槽通用 APK
  * @returns 有更新时返回平面更新体；无更新（204）返回 null
  * @throws Error 网络失败、非 2xx 或元数据缺失/损坏时抛出，供调用方重试或切换后备源
  */
@@ -224,9 +261,11 @@ export async function checkUpdate(
   arch: string,
   version: string,
   device?: string,
+  abis: readonly AndroidAbi[] = [],
 ): Promise<AndroidUpdate | null> {
   const qs = new URLSearchParams({ version });
   if (device) qs.set("device", device);
+  if (abis.length) qs.set("abis", abis.join(","));
   const data = await fetchUpdateJson(
     `${API_BASE}/api/v1/updates/${platform}/${arch}?${qs.toString()}`,
     204,

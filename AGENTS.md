@@ -11,7 +11,7 @@
 3. **Tag 与分支同步**：需要打 tag 时及时打 tag（如 release 分支合并前），tag 打完后必须同步到 `main` 分支，确保 `main` 始终包含最新版本标记。
 4. **UI 独立性**：不要照搬 QQ/微信/钉钉/Telegram 的 UI 设计。追求北欧简约风格 — 干净线条、充足留白、柔和阴影。
 5. **跨平台思维**：代码设计需考虑 Web/Desktop/Mobile 三端复用。
-6. **文档同步**：所有文档统一放在 `docs/` 目录下。架构变更、API 变更、重要设计决策需同步更新对应文档。启动/打包命令变更必须同步更新 `docs/DEVELOPMENT.md`。MASTER_PLAN 核心清单只列产品能力，条目不加粗、不写阶段进度；小改进与技术债只在“未做清单总览”按等级登记。
+6. **文档同步**：所有文档统一放在 `docs/` 目录下。架构变更、API 变更、重要设计决策需同步更新对应文档。非简单 CRUD 功能新增或机制变更时，同步维护 `docs/FEATURE_MECHANISMS.md`，用流程图、状态图等图表结合文字说明正常流程、异常、并发与跨端边界，不贴代码或源码路径。启动/打包命令变更必须同步更新 `docs/DEVELOPMENT.md`。MASTER_PLAN 核心清单只列产品能力，条目不加粗、不写阶段进度；小改进与技术债只在“未做清单总览”按等级登记。
 7. **测试门禁**：每个功能必须先通过测试（单元/集成/E2E）才能标记完成。测试未通过 = 功能未完成。不允许在未通过测试时开始下一个功能。
 8. **前端 Mock**：所有前端 API 调用必须有 MSW Mock 覆盖正常/空/错误/加载四种状态。
 9. **骨架屏**：所有图片必须用 Skeleton 占位（固定宽高），列表加载必须有骨架屏，CLS 必须为零。
@@ -51,7 +51,7 @@ Android GitHub 兜底另以修复源码的本地 0.7.0 QA 包验证两次主源�
 
 文档与验收约定（2026-11-07）：核心清单使用正向产品能力描述，邮箱/元聊号登录归入认证；
 O1 已按 Android 模拟器真实安装证据勾选，检查入口不能代替安装结果。小改进债务仅在 MASTER_PLAN
-“未做清单总览”分级登记；当前改目录不移动旧文件，Android SAF 另存为仍未实现。
+“未做清单总览”分级登记；当前改目录不移动旧文件。2026-12-04 已验证 Android 应用内定位、SAF 另存与 x86_64 调试 OTA。
 新增真实缺陷已修复并验证：`97ab133` 将原生文件读写 IPC 限为每次 1 MiB，43,866,277
 字节坏 SHA APK 完成保存/读回后拒装并删除，无新增 OOM；JS 仍保留完整文件缓冲。
 `e0181c7` 在上传前持久化草稿与 MIME，Android 强停重启恢复失败气泡，重试收到真实
@@ -83,7 +83,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   token 静默刷新（滑动会话轮换 + 401 兜底重试，`api/tokenManager.ts`）；登录只检查密码
   非空并原样交服务端鉴权，既有密码不套用新密码强度规则；注册、重置与改密仍校验强度
 - 聊天核心闭环：会话列表、文本消息 WebSocket 实时收发、已读回执、
-  正在输入、历史游标分页、断线重连、失败重试
+  正在输入、历史游标分页、断线重连、失败重试。群聊双勾由其他当前成员的最低已读水位决定，
+  实时回执与 REST 快照口径一致
 - 好友与关系：精确搜索（邮箱/元聊号）→ 发申请（WS 实时推送）→
   同意/拒绝 → 同意即原子建单聊 + 打招呼消息 → 字母分组好友列表
   （`ContactsScreen.tsx` 三端编排）；删好友（双向软删，幂等）+ 黑名单
@@ -124,7 +125,7 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   后才完成，失权提示到「设置 → 通用设置 → 文件下载」重新授权。Web 授权目录提供
   「查看保存位置」单关闭按钮弹窗；未设置/不支持时交浏览器保存，应用无法确认最终保存，
   取消（含加载目录偏好期间）不得触发保存。桌面可选择/持久化/恢复默认目录，完成后打开
-  所在文件夹，Android 仍打开文件；原生 sink 必须在 React 挂载前注入。完成记录存账号
+  所在文件夹，Android 的应用内已下载记录可打开原件或通过系统选择器另存副本；原生 sink 必须在 React 挂载前注入。完成记录存账号
   本地库并按服务器隔离，保留实际路径（含避让后缀）和 SHA-256 历史候选；按当前目录与
   内容校验复用，A→B→A 切回可用旧副本。原路径改名/丢失或内容修改可重下，不扫描任意
   重命名、不覆盖用户文件。`open_local_file` 仅放行 canonical 校验后的应用目录、默认
@@ -142,7 +143,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   仅单聊，对方未启用自动降级明文，支持密钥备份/恢复
 - 管理后台 `apps/admin`：用户封禁解封、会话解散、消息检索与删除、举报处理、审计日志；
   `/api/v1/admin/*` 走 JWT + `role=admin` 双重校验，写操作留审计日志；
-  敏感词命中标记 `flagged=true` 进审核队列（不阻塞发送）
+  消息命中敏感词标记 `flagged=true` 并正常发送。个人状态命中时照常保存并进入独立审核分类，
+  管理员只清除仍匹配的文本，保留表情与有效期，处置与审计同事务
 - PWA：生产构建注入自定义 Service Worker（app shell 预缓存 + Web Push 监听）
 - 自建 OTA：迁移 023 `app_releases` 表（platform/arch/version/channel 唯一），
   灰度 0-100% 按设备稳定判定、回滚后对外端点即刻止发；管理端 Releases 五端点
@@ -151,7 +153,8 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   `GET /updates/catalog`。桌面返回 `platforms` 安装格式精确键，基础记录控制版本与总灰度，
   同版变体区分 Deb/RPM/AppImage、MSI/NSIS 与 macOS app；Android 保留平面动态格式。
   两端均先尝试服务器两次，检查失败才尝试一次 GitHub，204 立即停止。Android 通过
-  通用 APK 升级，校验大小与 SHA-256 后由 FileProvider 拉起安装器，失败即删文件拒装；
+  系统 ABI 顺序选择分包，无兼容分包时用通用 APK。校验大小与 SHA-256 后由 FileProvider
+  拉起安装器，失败即删文件拒装；
   GitHub APK 下载使用限定官方仓库与 CDN 的原生 HTTP。Release 保留四个分架构 APK，
   额外产出通用 APK。`releases/` 镜像文件由运维维护，聊天对象 GC 始终跳过该前缀
 - Web 下载入口：侧栏（桌面 web）+ 设置页（手机 web）的 DownloadPanel，
@@ -162,13 +165,14 @@ OTA 安装流程。最终 Chromium E2E 119 / 119 全绿（3.7 分钟、无重试
   房间上限 4 人；TURN 走 coturn + HMAC 临时凭据（`GET /calls/ice-servers`）。
   **Linux 桌面端没有 `RTCPeerConnection`**（WebKitGTK 未编进 GstWebRTC），媒体面在独立
   助手进程 `yuanchat-call-helper`（GStreamer `webrtcbin`）里，前端由 `nativeRtc.ts` 垫片
-  顶替标准 API，故 `peerMesh.ts` 不含平台分支；画面经本地 MJPEG 服务（127.0.0.1 +
+  顶替标准 API，故 `peerMesh.ts` 不含平台分支。关闭摄像头先切黑帧再释放设备，重开等首帧；
+  画面经本地 MJPEG 服务（127.0.0.1 +
   随机 token）以 `<img>` 送回 WebView。改通话相关代码前先读
   `docs/superpowers/specs/2026-09-06-voice-video-call-design.md` §3.11a
 - 一键启动：`pnpm dev:web` / `dev:web:mock` / `dev:desktop` / `dev:android` /
   `dev:server` / `dev:stop`（`scripts/dev.mjs`，见 `docs/DEVELOPMENT.md` 第零章）
 
-未做：Android SAF 另存为、语音转文字、聊天机器人 / 开放 API、iOS 打包（需 Apple 开发者账户）。
+未做：语音转文字、聊天机器人 / 开放 API、iOS 打包（需 Apple 开发者账户）。
 
 后端单进程双端口：REST :8085 + WebSocket :8086（另有 Prometheus `:9090/metrics`）。
 消息分发是进程内 Hub（`Dispatcher` 接口，多实例需换分布式实现）；presence 可通过

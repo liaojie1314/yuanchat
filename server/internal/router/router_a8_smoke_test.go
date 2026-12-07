@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/pkg/jwt"
 	"github.com/yuanchat/server/internal/testutil"
 	"go.uber.org/zap"
@@ -34,10 +33,7 @@ var a8Routes = []string{
 	"POST /api/v1/auth/logout",
 }
 
-// smokeEnv 是冒烟环境：真实 Setup + 进程内 redis，不接数据库。
-//
-// 不接库是刻意的 —— 冒烟只验证接线（路由、中间件链、错误壳），
-// 因此每条断言都选在触达数据库之前就能判定的分支上；需要真库的链路由端到端用例覆盖。
+// smokeEnv 用真实 Setup、独立测试库和进程内 Redis 验证路由与鉴权接线。
 type smokeEnv struct {
 	r     *gin.Engine
 	token string
@@ -48,10 +44,12 @@ func newSmokeEnv(t *testing.T) *smokeEnv {
 	t.Helper()
 	rdb, _ := testutil.NewRedis(t)
 	cfg := authTestConfig()
-	r, _ := Setup(nil, rdb, nil, cfg, zap.NewNop(), &recordingSender{})
+	db := authTestDB(t)
+	user, _ := newResetUser(t, db, "SmokePassword12")
+	r, _ := Setup(db, rdb, nil, cfg, zap.NewNop(), &recordingSender{})
 
 	gen := jwt.NewGenerator(cfg.JWT.Secret, cfg.JWT.AccessTokenTTL, cfg.JWT.RefreshTokenTTL)
-	pair, err := gen.GeneratePair(uuid.New(), "web", 0)
+	pair, err := gen.GeneratePair(user.ID, "web", user.TokenVersion)
 	if err != nil {
 		t.Fatalf("generate pair: %v", err)
 	}

@@ -1,6 +1,6 @@
 # 元聊 YuanChat — 开发与打包指南
 
-> **最后更新**：2026-11-06（同步下载/设置与 Android 键盘修订；本轮本地检查与截图收尾完成，未发版）
+> **最后更新**：2026-12-04（本地保险库开发与验收说明）
 >
 > ⚠️ **文档维护规则**：任何 `package.json` scripts、Tauri 配置、环境变量、workflow 的变更，**必须同步更新本文档**。此规则对所有会话生效。
 
@@ -29,6 +29,37 @@ yuanchat/
 ```
 
 所有命令在**项目根目录**执行，使用 `pnpm --filter` 指定目标应用。
+
+### 本地保险库开发入口
+
+当前功能分支在登录后先检查本地来源。Web 首次通过正式页面设置独立本地密码，后续
+重载需解锁；原生通过系统钥匙保护，没有 Web 密码降级。Mock 开发也运行相同门禁，
+不能通过注入登录态直接跳过设置或解锁。测试夹具固定测试密码只用于专用测试账号。
+
+旧库、传输密钥、业务响应或原生待发文件出现时，页面要求确认来源归属、导入或封存，
+并先关闭旧版本写者。认证完成后再开放聊天；密码或系统钥匙丢失不自动删库重建。
+真实验收使用 `pnpm dev:web`、`pnpm dev:desktop` 或 `pnpm dev:android`，不启用 MSW。
+本地设置和 UI 回归与真实后端、系统服务及保数据升级记录分别验收。
+
+Linux 构建本地保险库需要 D-Bus 开发库，Debian 和 Ubuntu 对应 `libdbus-1-dev`。
+原生运行需要当前桌面会话提供 Secret Service。验收使用独立的用户配置和会话总线，
+可以分别验证密钥缺失和服务连接失败，避免改动正在使用的系统密钥。Linux 打包和
+Android 同签名升级记录见 [本地保险库验收](superpowers/research/2026-12-04-local-vault-acceptance.md)。
+
+Web 同源写入冻结接管可用独立验收配置复跑。准备本机真实后端的一对测试账号与单聊，用
+`TASK5_LOGIN_ID`、`TASK5_LOGIN_PASSWORD`、`TASK5_LOCAL_PASSWORD`、
+`TASK5_CONVERSATION_LABEL`（对端昵称）、`TASK5_CONVERSATION_ID` 配置夹具。
+`TASK5_DEV_ORIGIN` 与 `TASK5_FREEZE_CDP_URL` 分别指向本地验收 Vite 和专用 Chromium
+的回环端口，`TASK5_QA_DIR` 指向仓库外的证据目录。每个条件使用独立的新浏览器配置。
+
+```bash
+VITE_ENABLE_MOCK=false pnpm --filter @yuanchat/web dev --host 127.0.0.1 --port 5181 --config e2e/manual/vault-vite.config.ts
+pnpm --filter @yuanchat/web exec playwright test --config e2e/manual/task5-freeze.config.ts --grep 'Locks=true'
+pnpm --filter @yuanchat/web exec playwright test --config e2e/manual/task5-freeze.config.ts --grep 'Locks=false'
+```
+
+第二个验收命令前，将 CDP 地址切到新配置启动的浏览器。受保护库的租约接管与普通文件
+Web 目录写入是两种机制，目录直写仍要求 Web Locks。
 
 ## 前置条件
 
@@ -99,8 +130,14 @@ for e in webrtcbin nicesink opusenc appsrc appsink videoconvert \
 done
 ```
 
+Linux 视频通话可从通话控件中选系统可用摄像头，偏好保存在本机。助手通过
+GStreamer 的视频源枚举筛选可采集的 V4L2 节点，设备缺失保持黑帧，可重新选择。
+
 务必用绝对路径 `/usr/bin/gst-inspect-1.0`：anaconda 等环境自带旧版 GStreamer 并会在
 PATH 里遮住系统版本，用 `gst-inspect-1.0` 会得到「元件全部缺失」的假象。
+
+使用 AppImage 时，启动器为 WebView 设置的包内库和插件目录只留在主应用环境。独立通话
+助手启动时排除这些包内目录，保留已有的包外路径；没有包外覆盖路径时使用宿主系统默认值。
 
 视频另需一个可用的摄像头（`/dev/video0`）。摄像头不存在或被别的程序占着时通话仍能建立，
 只是本端发送纯黑画面 —— 助手会发一条 `warn` 事件说明原因。注意 V4L2 设备**只允许一个
@@ -621,6 +658,9 @@ npx tauri android build --aab --split-per-abi --target aarch64
 | `pnpm clean:rust`  | 清 Tauri Rust 编译产物（`src-tauri/target`，**数十 GB**） |
 | `pnpm clean:all`   | 上面两条 + 删除全部 `node_modules`（需重新 install）      |
 
+ESLint 与 Prettier 均排除 `.superpowers/` 本地验收证据目录，其中的 Frida 等专用运行时脚本
+不属于应用源码。可复用的产品回归测试仍放在正常测试目录并接受门禁检查。
+
 ### 清理命令怎么选
 
 磁盘吃紧或构建结果可疑时按需要的力度往下选，**越往下重建代价越大**：
@@ -772,6 +812,8 @@ packages/shared/coverage/
 
 当前 CI 临时安装 `@vitest/coverage-v8@2.1.9` 后执行 `LANG=C.UTF-8 pnpm test:coverage`。
 本地若同样临时补装，验证后只撤回该依赖造成的 manifest/lockfile 改动，保留其他工作。
+共享包的覆盖率使用一个 Vitest worker。V8 插桩时，多份真实加密和大批量迁移用例并发
+执行会在 GitHub runner 上争用 CPU 并超时。普通单测和 Turborepo 的包间调度沿用默认配置。
 
 | 包                       | statements | lines | 备注                                                                  |
 | ------------------------ | ---------- | ----- | --------------------------------------------------------------------- |
@@ -843,7 +885,11 @@ CI 会把覆盖率报告上传为 artifact（`backend-coverage`：`server/covera
 ### E2E 端到端测试
 
 **框架**：Playwright（Chromium，headless）
-**环境**：测试自动启动 Vite dev server（Mock 模式，`VITE_ENABLE_MOCK=true`），使用 MSW Service Worker 拦截所有 API 调用，无需真实后端。
+**界面测试环境**：测试自动启动 Vite dev server（Mock 模式，`VITE_ENABLE_MOCK=true`），使用 MSW Service Worker 拦截 API 调用，无需真实后端。
+
+三个 E2E 入口均先执行 Web 生产构建，再运行 Playwright。生产 Service Worker 与旧缓存
+迁移用例读取本轮生成的 `dist`，不能依赖之前留下的构建产物；普通界面用例仍通过
+Playwright 启动的 MSW 开发实例运行。UI 和 debug 入口复用同一构建前置。
 
 运行 CI E2E 前先停止真实后端验收的 Web 实例，让 Playwright 新建 MSW 实例；
 不要复用同在 `:5173` 的 real 模式页面。浏览器目录授权、Tauri 窗口/托盘和 Android 安装器
@@ -1030,6 +1076,10 @@ Android WebView 会把「滚动时才浮现的覆盖式滚动条」换成**常�
 背景及会话范围切换；修改跨窗 effect 后须完整重启再复验。开发 HMR 曾未重新执行已挂载
 effect，但这只是此前主题异常的候选原因，历史根因尚未确认。
 
+Linux 会话内搜索从主窗口通过 GTK 激活已有搜索窗，使用本次会话最近的 X11 用户输入时间。
+本机新版 Tauri 在 GNOME X11 实测可见但处于后台的原窗获得焦点，保留位置和窗口层级。
+Wayland、Windows、macOS 与实际最小化窗口此次未取得相同验收证据。
+
 Web 默认下载目录依赖 **HTTPS 或 localhost 安全上下文 + File System Access API +
 IndexedDB + Web Locks**；缺任一能力时不提供选目录入口，继续浏览器默认保存。
 用户点击选择/重新授权才调用浏览器授权流程，目录句柄单独持久化，刷新后可恢复。
@@ -1047,7 +1097,9 @@ IndexedDB + Web Locks**；缺任一能力时不提供选目录入口，继续浏
 恢复默认只影响后续下载，保留历史授权与已有文件。`open_local_file` 在 canonical 路径
 检查后打开所在文件夹，仅允许应用目录、默认下载目录和已授权目录；不接受前端任意
 指定授权根。Android 保持应用私有 external Download 目录和 FileProvider 打开文件，
-系统文件管理器不可见、卸载即删，不要求广泛存储权限。
+原件随卸载删除，无需广泛存储权限。聊天与「设置 → 通用设置 → 文件下载」可进入
+「已下载文件」；默认目录加载失败可重试。「另存为」由 Android 文档选择器授权目标，
+保留原件并尊重系统同名避让。自动更新的安装操作仍走单独的 FileProvider 授权。
 普通附件 MIME 为 `*/*` 时由 `contentResolver.getType(uri)` 识别，显式 APK MIME 保持
 优先。`95f0b95` 已在重启后的 PNG 下载上验证 Google Photos 打开、`image/png` Intent
 和 FileProvider 临时读取授权；合法 OTA 安装记录见下方 Android 验收说明。
@@ -1078,7 +1130,10 @@ OTA 管理页可登记、发布、改灰度与回滚；非法版本号返回 400
 桌面在 updater 的 endpoints 中重复自建 URL，包含 `version={{current_version}}` 与
 `bundle_type={{bundle_type}}`，继续发送匿名 cohort 桶头；下载与签名校验仍由 Tauri SDK 完成。
 Android 自建请求保留稳定设备标识，GitHub 请求不带设备标识、JWT 或自建请求头。GitHub
-只接受官方仓库稳定版本的通用 APK，核验 tag、文件名、仓库 URL、大小与 SHA-256。
+只接受官方仓库稳定版本资产，核验 tag、文件名、仓库 URL、大小与 SHA-256。
+Android 按 `Build.SUPPORTED_ABIS` 顺序选择分包，自建源用 `abis` 传入能力列表，
+GitHub 识别对应官方资产名。分包登记使用 `apk-<ABI>` 槽及真实字节数、SHA-256，
+同版本通用 APK 保留在 `android/aarch64`，兼容旧客户端及缺包回退。
 GitHub CDN 不提供 CORS，因此 APK 经仅 Android 启用的原生 HTTP 插件下载；插件关闭
 Cookie 功能，并逐跳检查官方 asset API 与该仓库 CDN 的 URL 权限。插件固定为兼容现有
 Tauri 核心的 2.7.0；下载完成后读回磁盘校验大小和 SHA-256，失败即删文件并拒绝安装。

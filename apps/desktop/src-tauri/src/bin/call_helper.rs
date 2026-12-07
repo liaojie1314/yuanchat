@@ -14,6 +14,10 @@
 mod mjpeg;
 
 #[cfg(target_os = "linux")]
+#[path = "../call_bitrate.rs"]
+mod call_bitrate;
+
+#[cfg(target_os = "linux")]
 #[path = "../call_helper.rs"]
 mod call_helper;
 

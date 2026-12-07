@@ -17,7 +17,7 @@
  */
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** demo 会话「产品研发群」里各媒体样本的 seq（见 mocks/demoData.ts） */
@@ -25,7 +25,7 @@ const SEQ = { image: 3, voice: 5, file: 6, video: 9 };
 
 /** 打开第一个会话（demo 数据的「产品研发群」，内含图片/语音/文件/视频四类媒体）。 */
 async function openFirstConversation(page: Page) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   await page.getByText("产品研发群").first().click();
   // 图片气泡出现即说明消息流已渲染
   await expect(page.locator('[data-kind="image"]').first()).toBeVisible();

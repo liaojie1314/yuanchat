@@ -1,31 +1,29 @@
-/**
- * SafetyNumberDialog — 安全指纹校验（Signal 风格）
- *
- * @description
- * 展示 60 位数字指纹（12 组 × 5 位）。双方**通过独立可信渠道**
- * （当面、电话等）核对一致，才能排除服务器实施中间人的可能。
- *
- * 指纹由双方身份公钥推导，与消息内容无关：
- * - 一致 → 当前拿到的对端公钥确实属于对方
- * - 不一致 → 要么对方换了设备/重装，要么存在中间人；此时不应继续发敏感内容
- *
- * 提供「重置会话」用于对方换设备后无法解密的场景（会丢失该会话的
- * 棘轮状态，历史密文仍可用旧会话解，新消息重新协商）。
- */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, RefreshCw, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { computeSafetyNumber, resetSession } from "@yuanchat/shared";
+import { computeSafetyNumber, registerBackInterceptor, resetSession } from "@yuanchat/shared";
+import { useAuthStore, useVaultStore } from "@yuanchat/shared";
+import type { VaultContext } from "@yuanchat/shared";
+import { Button } from "../primitives/Button";
+import { vaultErrorKey } from "../vault/vaultForm";
 
-/** 60 位数字按 5 位分组，便于人工逐组核对 */
+/** 60 位指纹按 5 位分组，便于人工逐组核对。 */
 function groupDigits(digits: string): string[] {
   const groups: string[] = [];
-  for (let i = 0; i < digits.length; i += 5) {
-    groups.push(digits.slice(i, i + 5));
-  }
+  for (let i = 0; i < digits.length; i += 5) groups.push(digits.slice(i, i + 5));
   return groups;
 }
 
+/**
+ * 在已解锁上下文中核对身份指纹，迟到请求不能回填另一会话或对端。
+ * 重置保留本地可读正文；存在待发密文时由存储入口拒绝。
+ * @param selfId - 本人用户 ID，必须与当前本地上下文一致。
+ * @param peerId - 对端用户 ID。
+ * @param peerName - 对端显示名称。
+ * @param open - 是否显示。
+ * @param onClose - 关闭回调。
+ * @returns 可滚动、支持键盘和系统返回的安全指纹弹窗。
+ */
 export function SafetyNumberDialog({
   selfId,
   peerId,
@@ -40,26 +38,148 @@ export function SafetyNumberDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [digits, setDigits] = useState<string | null>(null);
+  const { snapshot, refreshE2EE } = useVaultStore();
+  const { user, sessionId, accessToken, isAuthenticated } = useAuthStore();
+  const context = snapshot.context;
+  const eligible =
+    isAuthenticated &&
+    user?.id === selfId &&
+    snapshot.phase === "ready" &&
+    context?.userId === selfId &&
+    context.sessionId === (sessionId ?? accessToken);
+  const [result, setResult] = useState<{ context: VaultContext; peerId: string; digits: string }>();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [resetDone, setResetDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errorKey, setErrorKey] = useState("");
+  const [resetFor, setResetFor] = useState<{ context: VaultContext; peerId: string }>();
+  const sequence = useRef({ ticket: 0 });
+  const panel = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    const requests = sequence.current;
+    const ticket = ++requests.ticket;
+    setResult(undefined);
+    setResetFor(undefined);
+    setErrorKey("");
+    setBusy(false);
+    setLoading(false);
+    if (!open || !eligible || !context) return;
+    const captured = context;
+    const current = () => {
+      const next = useVaultStore.getState().snapshot;
+      const auth = useAuthStore.getState();
+      return (
+        requests.ticket === ticket &&
+        auth.user?.id === captured.userId &&
+        auth.isCurrentSession(captured.sessionId) &&
+        next.phase === "ready" &&
+        next.context === captured
+      );
+    };
     setLoading(true);
-    setError("");
-    setResetDone(false);
-    computeSafetyNumber(selfId, peerId)
-      .then((n: string | null) => {
-        if (n) setDigits(n);
-        else setError(t("e2ee.peerNotEnabled"));
+    void computeSafetyNumber(captured, peerId)
+      .then((digits) => {
+        if (!current()) return;
+        if (digits) setResult({ context: captured, peerId, digits });
+        else setErrorKey("e2ee.peerNotEnabled");
       })
-      .catch(() => setError(t("common.opFailed")))
-      .finally(() => setLoading(false));
-  }, [open, selfId, peerId, t]);
+      .catch((failure) => {
+        if (current()) setErrorKey(vaultErrorKey(failure));
+      })
+      .finally(() => {
+        if (current()) setLoading(false);
+      });
+    return () => {
+      requests.ticket++;
+    };
+  }, [open, eligible, context, peerId]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open || !eligible) return;
+    const previous = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
+    };
+  }, [open, eligible]);
+
+  useEffect(() => {
+    if (!open || !eligible) return;
+    const stopBack = registerBackInterceptor(() => {
+      onClose();
+      return true;
+    });
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      } else if (event.key === "Tab") {
+        const buttons =
+          panel.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])");
+        if (!buttons?.length) return;
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (!panel.current?.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      stopBack();
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, eligible, onClose]);
+
+  if (!open || !eligible || !context) return null;
+  const digits =
+    result?.context === context && result.peerId === peerId ? result.digits : undefined;
+  const resetDone = resetFor?.context === context && resetFor.peerId === peerId;
+
+  const reset = async () => {
+    if (loading || busy || useVaultStore.getState().busy) return;
+    const captured = context;
+    const requests = sequence.current;
+    const ticket = ++requests.ticket;
+    const current = () => {
+      const next = useVaultStore.getState().snapshot;
+      const auth = useAuthStore.getState();
+      return (
+        requests.ticket === ticket &&
+        auth.user?.id === captured.userId &&
+        auth.isCurrentSession(captured.sessionId) &&
+        next.phase === "ready" &&
+        next.context === captured
+      );
+    };
+    setBusy(true);
+    setErrorKey("");
+    try {
+      await resetSession(captured, peerId);
+      if (!current()) return;
+      await refreshE2EE(captured);
+      if (current()) setResetFor({ context: captured, peerId });
+    } catch (failure) {
+      if (current())
+        setErrorKey(
+          vaultErrorKey(failure) === "vault.error.conflict"
+            ? "e2ee.resetPending"
+            : vaultErrorKey(failure),
+        );
+    } finally {
+      if (current()) setBusy(false);
+    }
+  };
 
   return (
     <div
@@ -67,14 +187,19 @@ export function SafetyNumberDialog({
       aria-modal="true"
       aria-label={t("e2ee.safetyNumber")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="bg-surface w-full max-w-md overflow-hidden rounded-lg shadow-lg">
-        <div className="border-outline-variant flex items-center justify-between border-b px-4 py-3">
+      <div
+        ref={panel}
+        className="bg-surface flex w-full max-w-md flex-col overflow-hidden rounded-lg shadow-lg"
+        style={{ maxHeight: "calc(var(--app-height, 100vh) - 2rem)" }}
+      >
+        <div className="border-outline-variant flex shrink-0 items-center justify-between border-b px-4 py-3">
           <h2 className="text-title-md text-on-surface font-semibold">{t("e2ee.safetyNumber")}</h2>
           <button
+            ref={closeButton}
             onClick={onClose}
             aria-label={t("common.close")}
             className="md3-icon-btn text-on-surface-variant"
@@ -82,50 +207,50 @@ export function SafetyNumberDialog({
             <X size={18} />
           </button>
         </div>
-
-        <div className="px-5 py-4">
+        <div className="min-h-0 overflow-y-auto px-5 py-4">
           <p className="text-body-sm text-on-surface-variant mb-4">
             {t("e2ee.safetyNumberDesc", { name: peerName })}
           </p>
-
-          {loading && <p className="text-body-md text-on-surface-variant">{t("common.loading")}</p>}
-          {error && <p className="text-body-md text-error">{error}</p>}
-
-          {digits && (
-            <div className="bg-surface-container-low grid grid-cols-3 gap-2 rounded-lg p-4 text-center">
-              {groupDigits(digits).map((g, i) => (
-                <span key={i} className="text-title-md text-on-surface font-mono tracking-wider">
-                  {g}
-                </span>
-              ))}
-            </div>
+          {loading && (
+            <p role="status" className="text-body-md text-on-surface-variant">
+              {t("common.loading")}
+            </p>
           )}
-
+          {errorKey && (
+            <p role="alert" className="text-body-md text-error">
+              {t(errorKey)}
+            </p>
+          )}
           {digits && (
-            <div className="text-label-md text-on-surface-variant mt-4 flex items-start gap-2">
-              <ShieldCheck size={16} className="text-primary mt-0.5 shrink-0" />
-              <p>{t("e2ee.safetyNumberVerifyHint")}</p>
-            </div>
+            <>
+              <div className="bg-surface-container-low grid grid-cols-3 gap-2 rounded-lg p-4 text-center">
+                {groupDigits(digits).map((group, index) => (
+                  <span
+                    key={index}
+                    className="text-title-md text-on-surface font-mono tracking-wider"
+                  >
+                    {group}
+                  </span>
+                ))}
+              </div>
+              <div className="text-label-md text-on-surface-variant mt-4 flex items-start gap-2">
+                <ShieldCheck size={16} className="text-primary mt-0.5 shrink-0" />
+                <p>{t("e2ee.safetyNumberVerifyHint")}</p>
+              </div>
+            </>
           )}
         </div>
-
-        <div className="border-outline-variant flex items-center justify-between gap-2 border-t px-4 py-3">
-          <button
-            onClick={() => {
-              resetSession(selfId, peerId);
-              setResetDone(true);
-            }}
-            className="text-label-lg text-error hover:bg-error/10 inline-flex items-center gap-1.5 rounded-lg px-3 py-2 font-medium"
+        <div className="border-outline-variant flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
+          <Button
+            variant="ghost"
+            disabled={loading || busy}
+            onClick={() => void reset()}
+            className="text-error max-w-full gap-1.5 whitespace-normal"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} className="shrink-0" />
             {resetDone ? t("e2ee.sessionReset") : t("e2ee.resetSession")}
-          </button>
-          <button
-            onClick={onClose}
-            className="text-label-lg bg-primary text-primary-on rounded-lg px-4 py-2 font-medium"
-          >
-            {t("common.ok")}
-          </button>
+          </Button>
+          <Button onClick={onClose}>{t("common.ok")}</Button>
         </div>
       </div>
     </div>

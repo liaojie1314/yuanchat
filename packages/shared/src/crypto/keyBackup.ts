@@ -15,6 +15,11 @@
  * 离线爆破 6 位数字 PIN 仍是可行的（约 10^6 次 scrypt）。
  * 因此 UI 应引导用户使用较长的 PIN/口令，并提示这一点。
  */
+import type { VaultContext } from "../vault/types";
+import { VaultError } from "../vault/types";
+import { assertVaultCurrent } from "../vault/runtime";
+import { withVaultWrite, commitVaultBatch } from "../vault/writer";
+import { listOutbox } from "../localdb/outbox";
 import { scrypt } from "@noble/hashes/scrypt.js";
 import { fetchKeyBackup, saveKeyBackup } from "../api/e2ee";
 import {
@@ -35,9 +40,12 @@ import {
   saveKeyMaterial,
   saveSession,
   listSessionPeers,
+  serializeKeyMaterial,
+  deserializeKeyMaterial,
+  validatedSession,
   type LocalKeyMaterial,
 } from "./keyStore";
-import { serializeSession, deserializeSession, type SerializedSession } from "./doubleRatchet";
+import { serializeSession, type SerializedSession } from "./doubleRatchet";
 
 /** scrypt 代价参数（改动会导致旧备份无法解密，故随 version 一同记录） */
 const SCRYPT_PARAMS = { N: 2 ** 15, r: 8, p: 1, dkLen: KEY_LEN };
@@ -66,13 +74,12 @@ function deriveKEK(pin: string, salt: Uint8Array): Uint8Array {
   return scrypt(utf8ToBytes(pin), salt, SCRYPT_PARAMS);
 }
 
-function buildPayload(userId: string, material: LocalKeyMaterial): BackupPayload {
-  const sessions = listSessionPeers(userId)
-    .map((peerId) => {
-      const state = loadSession(userId, peerId);
-      return state ? { peerId, state: serializeSession(state) } : null;
-    })
-    .filter((s): s is { peerId: string; state: SerializedSession } => s !== null);
+async function buildPayload(ctx: VaultContext, material: LocalKeyMaterial): Promise<BackupPayload> {
+  const sessions: BackupPayload["sessions"] = [];
+  for (const peerId of await listSessionPeers(ctx)) {
+    const state = await loadSession(ctx, peerId);
+    if (state) sessions.push({ peerId, state: serializeSession(state) });
+  }
 
   return {
     version: BACKUP_VERSION,
@@ -122,18 +129,22 @@ export const MIN_PIN_LENGTH = 6;
  *
  * @throws WeakPinError PIN 长度不足
  */
-export async function createBackup(userId: string, pin: string): Promise<void> {
+export async function createBackup(ctx: VaultContext, pin: string): Promise<void> {
   if (pin.length < MIN_PIN_LENGTH) throw new WeakPinError();
 
-  const material = loadKeyMaterial(userId);
-  if (!material) throw new Error("no local key material to back up");
+  const snapshot = await withVaultWrite(ctx, async () => {
+    const material = await loadKeyMaterial(ctx);
+    if (!material) throw new VaultError("conflict");
+    return buildPayload(ctx, material);
+  });
 
   const salt = randomBytes(SALT_LEN);
   const kek = deriveKEK(pin, salt);
-  const plaintext = utf8ToBytes(JSON.stringify(buildPayload(userId, material)));
+  const plaintext = utf8ToBytes(JSON.stringify(snapshot));
   const { nonce, ciphertext } = encrypt(kek, plaintext);
 
   // blob = nonce || ciphertext（单字段传输，解密端按固定长度切分）
+  assertVaultCurrent(ctx);
   await saveKeyBackup(toBase64(concatBytes(nonce, ciphertext)), toBase64(salt), BACKUP_VERSION);
 }
 
@@ -143,17 +154,28 @@ export async function createBackup(userId: string, pin: string): Promise<void> {
  * @returns false 表示服务器没有备份
  * @throws BackupDecryptError PIN 错误或数据损坏
  */
-export async function restoreBackup(userId: string, pin: string): Promise<boolean> {
+export async function restoreBackup(ctx: VaultContext, pin: string): Promise<boolean> {
+  if (pin.length < MIN_PIN_LENGTH) throw new WeakPinError();
+  assertVaultCurrent(ctx);
   const remote = await fetchKeyBackup();
+  assertVaultCurrent(ctx);
   if (!remote) return false;
-
-  const blob = fromBase64(remote.cipher_blob);
-  const nonce = blob.slice(0, NONCE_LEN);
-  const ciphertext = blob.slice(NONCE_LEN);
-  const kek = deriveKEK(pin, fromBase64(remote.salt));
 
   let payload: BackupPayload;
   try {
+    if (remote.version !== BACKUP_VERSION) throw new BackupDecryptError();
+    const blob = fromBase64(remote.cipher_blob);
+    const salt = fromBase64(remote.salt);
+    if (
+      salt.length !== SALT_LEN ||
+      toBase64(salt) !== remote.salt ||
+      blob.length < NONCE_LEN + 16 ||
+      toBase64(blob) !== remote.cipher_blob
+    )
+      throw new BackupDecryptError();
+    const nonce = blob.slice(0, NONCE_LEN);
+    const ciphertext = blob.slice(NONCE_LEN);
+    const kek = deriveKEK(pin, salt);
     payload = JSON.parse(bytesToUtf8(decrypt(kek, nonce, ciphertext))) as BackupPayload;
   } catch {
     // GCM 认证失败（PIN 错）或 JSON 损坏，都归为同一类失败，
@@ -161,39 +183,57 @@ export async function restoreBackup(userId: string, pin: string): Promise<boolea
     throw new BackupDecryptError();
   }
 
-  if (payload.version > BACKUP_VERSION) {
+  if (!payload || payload.version !== BACKUP_VERSION) {
     throw new BackupDecryptError("backup created by a newer version");
   }
 
-  saveKeyMaterial(userId, {
-    identity: {
-      dhKeyPair: {
-        publicKey: fromBase64(payload.identity.dhPub),
-        secretKey: fromBase64(payload.identity.dhSec),
-      },
-      signKeyPair: {
-        publicKey: fromBase64(payload.identity.signPub),
-        secretKey: fromBase64(payload.identity.signSec),
-      },
-    },
-    signedPreKey: {
-      id: payload.signedPreKey.id,
-      keyPair: {
-        publicKey: fromBase64(payload.signedPreKey.pub),
-        secretKey: fromBase64(payload.signedPreKey.sec),
-      },
-      signature: fromBase64(payload.signedPreKey.signature),
-    },
-    oneTimePreKeys: payload.oneTimePreKeys.map((k) => ({
-      id: k.id,
-      keyPair: { publicKey: fromBase64(k.pub), secretKey: fromBase64(k.sec) },
-    })),
-    nextOneTimeKeyId: payload.nextOneTimeKeyId,
-  });
-
-  for (const s of payload.sessions) {
-    saveSession(userId, s.peerId, deserializeSession(s.state));
+  let material: LocalKeyMaterial;
+  const sessions: Array<{ peerId: string; state: ReturnType<typeof validatedSession> }> = [];
+  try {
+    material = deserializeKeyMaterial({
+      identityDHPub: payload.identity.dhPub,
+      identityDHSec: payload.identity.dhSec,
+      identitySignPub: payload.identity.signPub,
+      identitySignSec: payload.identity.signSec,
+      signedPreKeyId: payload.signedPreKey.id,
+      signedPreKeyPub: payload.signedPreKey.pub,
+      signedPreKeySec: payload.signedPreKey.sec,
+      signedPreKeySignature: payload.signedPreKey.signature,
+      oneTimePreKeys: payload.oneTimePreKeys,
+      nextOneTimeKeyId: payload.nextOneTimeKeyId,
+    });
+    // 再序列化验证结构，导入不携带非备份字段或发布中的临时状态。
+    serializeKeyMaterial(material);
+    if (!Array.isArray(payload.sessions)) throw new BackupDecryptError();
+    const seen = new Set<string>();
+    for (const session of payload.sessions) {
+      if (
+        typeof session.peerId !== "string" ||
+        !session.peerId ||
+        utf8ToBytes(session.peerId).length > 1024 ||
+        seen.has(session.peerId)
+      )
+        throw new BackupDecryptError();
+      seen.add(session.peerId);
+      sessions.push({ peerId: session.peerId, state: validatedSession(session.state) });
+    }
+  } catch {
+    throw new BackupDecryptError();
   }
+  await withVaultWrite(ctx, async (lease) => {
+    if (
+      (await loadKeyMaterial(ctx)) ||
+      (await listSessionPeers(ctx)).length ||
+      (await listOutbox(ctx)).some(
+        (row) => (row.payload as { content?: { type?: string } } | null)?.content?.type === "e2ee",
+      )
+    )
+      throw new VaultError("conflict");
+    const writes = [await saveKeyMaterial(lease, material)];
+    for (const session of sessions)
+      writes.push(await saveSession(lease, session.peerId, session.state));
+    await commitVaultBatch(lease, writes);
+  });
 
   return true;
 }

@@ -26,6 +26,11 @@ const close = vi.fn().mockResolvedValue(undefined);
 const listen = vi.fn().mockResolvedValue(() => {});
 const emitTo = vi.fn().mockResolvedValue(undefined);
 
+// 本组独立钉搜索交互桥；真实主窗许可/撤销由vaultWindowAccess回归验证。
+vi.mock("../vault/windowAccess", () => ({
+  useVaultWindowAccess: () => ({ allowed: true, nonce: "fixture", isAllowed: () => true }),
+}));
+
 vi.mock("@tauri-apps/api/event", () => ({
   emit: (...args: unknown[]) => emit(...args),
   listen: (...args: unknown[]) => listen(...args),
@@ -59,14 +64,22 @@ describe("SearchWindowPage 跨窗口导航桥", () => {
     await mountPage("/search-window?conversation_id=c1");
     await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "search:ready"));
     const receive = listen.mock.calls.find(([event]) => event === "search:scope")![1];
-    act(() => receive({ payload: { conversationId: "c1", skinId: "yuan-dark" } }));
+    act(() =>
+      receive({ payload: { conversationId: "c1", skinId: "yuan-dark", windowNonce: "fixture" } }),
+    );
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.style.getPropertyValue("--md-sys-color-surface")).toBe(
       useThemeStore.getState().getCurrentScheme().surface,
     );
-    act(() => receive({ payload: { conversationId: "c1", skinId: "unknown-skin" } }));
+    act(() =>
+      receive({
+        payload: { conversationId: "c1", skinId: "unknown-skin", windowNonce: "fixture" },
+      }),
+    );
     expect(useThemeStore.getState().skinId).toBe("yuan-dark");
-    act(() => receive({ payload: { conversationId: "c1", skinId: "yuan-light" } }));
+    act(() =>
+      receive({ payload: { conversationId: "c1", skinId: "yuan-light", windowNonce: "fixture" } }),
+    );
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
 
@@ -77,9 +90,9 @@ describe("SearchWindowPage 跨窗口导航桥", () => {
       expect(listen).toHaveBeenCalledWith("search:scope", expect.any(Function), expect.anything()),
     );
     const receive = listen.mock.calls.find(([event]) => event === "search:scope")![1];
-    act(() => receive({ payload: { conversationId: null } }));
+    act(() => receive({ payload: { conversationId: null, windowNonce: "fixture" } }));
     expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
-    act(() => receive({ payload: { conversationId: "c2" } }));
+    act(() => receive({ payload: { conversationId: "c2", windowNonce: "fixture" } }));
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(emitTo).toHaveBeenCalledWith("main", "search:ready");
   });

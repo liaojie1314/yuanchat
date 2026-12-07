@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/yuanchat/server/internal/config"
 	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/pkg/jwt"
@@ -427,5 +429,61 @@ func TestServeWSAcceptsCurrentTokenVersion(t *testing.T) {
 
 	if rec := serveWS(h, pair.AccessToken); rec.Code == http.StatusUnauthorized {
 		t.Fatal("版本一致的 access 令牌不应被 token_version 校验拒绝")
+	}
+}
+
+// changingVersions 在首次鉴权后改变权威结果，重现校验与 Hub 注册之间的吊销。
+type changingVersions struct {
+	calls atomic.Int32
+	err   error
+}
+
+func (v *changingVersions) TokenVersion(context.Context, uuid.UUID) (int, error) {
+	if v.calls.Add(1) == 1 {
+		return 1, nil
+	}
+	return 2, v.err
+}
+
+// TestServeWSRechecksVersionAfterRegister 防止先通过鉴权的旧连接在踢线后才注册。
+func TestServeWSRechecksVersionAfterRegister(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"revoked", nil}, {"storage failure", errors.New("version unavailable")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := &changingVersions{err: tc.err}
+			h, gen := newServeWSFixture(t, versions)
+			h.cfg = config.WebSocketConfig{PingInterval: time.Hour, PongTimeout: time.Hour, WriteTimeout: time.Second, MaxMessageSize: 4096}
+			finished := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				h.ServeWS(w, r)
+			}))
+			defer srv.Close()
+			pair, err := gen.GeneratePair(uuid.New(), "web", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"?token="+pair.AccessToken, nil)
+			if err != nil {
+				t.Fatal("upgrade failed")
+			}
+			defer conn.Close()
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("注册后的吊销未关闭连接")
+			}
+			if h.hub.TotalConnections() != 0 {
+				t.Fatal("复核失败的连接仍留在 Hub")
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			_, _, err = conn.ReadMessage()
+			var closeErr *websocket.CloseError
+			if !errors.As(err, &closeErr) || closeErr.Code != 4401 {
+				t.Fatalf("吊销应发送 4401 控制帧，err=%v", err)
+			}
+		})
 	}
 }

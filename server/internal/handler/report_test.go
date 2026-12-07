@@ -20,6 +20,7 @@ func TestReportCreateAcceptsStickerPack(t *testing.T) {
 		repository.NewUserRepository(db),
 		repository.NewFlaggedUGCRepository(db),
 		zap.NewNop(),
+		func(uuid.UUID, int) int { return 0 },
 	)
 	h := NewReportHandler(adminSvc, zap.NewNop())
 	r := gin.New()

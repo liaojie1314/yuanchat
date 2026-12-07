@@ -91,6 +91,7 @@ describe("CallView", () => {
     });
     vi.spyOn(chatSocket, "send").mockImplementation((type, payload) => {
       sent.push({ type: String(type), payload });
+      return true;
     });
     useCallStore.getState().reset();
   });

@@ -36,7 +36,8 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 
-	if err := h.authSvc.ConsumeRegisterCode(c.Request.Context(), req.Email, req.Code); err != nil {
+	owner, err := h.authSvc.ConsumeRegisterCode(c.Request.Context(), req.Email, req.Code)
+	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrTooManyTries):
 			Error(c, http.StatusTooManyRequests, 429, "auth.accountLocked")
@@ -72,7 +73,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 
 	// 只有真的建成账号才作废验证码：码对了但昵称/密码不合规时让用户直接重填，
 	// 不必从「重新收一封邮件」开始
-	h.authSvc.ClearRegisterCode(c.Request.Context(), req.Email)
+	h.authSvc.ClearRegisterCode(c.Request.Context(), req.Email, owner)
 
 	Created(c, gin.H{
 		"user":          result.User,
@@ -299,9 +300,11 @@ type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
+// UpdateProfileRequest 保留未提供字段，空头像字符串明确请求清除已有图片。
 type UpdateProfileRequest struct {
-	Nickname  *string `json:"nickname" binding:"omitempty,min=1,max=50"`
-	AvatarURL *string `json:"avatar_url" binding:"omitempty,url"`
+	Nickname *string `json:"nickname" binding:"omitempty,min=1,max=50"`
+	// 指针非 nil 时 omitempty 不跳过空字符串，清除头像必须显式允许空值。
+	AvatarURL *string `json:"avatar_url" binding:"omitempty,eq=|url"`
 	Bio       *string `json:"bio" binding:"omitempty,max=500"`
 	Gender    *int16  `json:"gender" binding:"omitempty,oneof=0 1 2"`
 

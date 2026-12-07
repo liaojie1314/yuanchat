@@ -6,21 +6,29 @@
  */
 import { fetchMessagesAfter } from "../api/chat";
 import {
-  localDb,
-  putMessages,
   getMessage,
+  getRetentionFloor,
   listMessagesDesc,
   maxStoredSeq,
   advanceWatermark,
   getConversation,
-  patchConversation,
-  dropMessages,
-  dropMessagesBelowSeq,
   pruneConversation,
+  prepareMessageWrite,
+  prepareMessageDeletes,
+  prepareConversationWrite,
+  prepareConversationPreview,
+  drainMediaCleanup,
   RETENTION_PER_CONV,
 } from "../localdb";
 import type { LocalMessageRow } from "../localdb";
-import type { ChatMessage } from "./messageStore";
+import { mergeHistoryMessage } from "../vault/history";
+import { commitVaultBatch, prepareVaultWrite, readVaultRow, withVaultWrite } from "../vault/writer";
+import { VaultError, type PreparedWrite, type VaultContext, type VaultLease } from "../vault/types";
+import { useMessageStore, type ChatMessage } from "./messageStore";
+import { decryptFrom } from "../crypto/e2eeManager";
+import { getVaultSnapshot, assertVaultCurrent } from "../vault/runtime";
+import { LIFECYCLE_ADDRESS } from "../vault/db";
+import type { Conversation } from "./conversationStore";
 
 /**
  * 抽出该消息引用的对象存储 key。
@@ -73,6 +81,8 @@ export function localRowOf(m: ChatMessage): LocalMessageRow {
     voice: stripLocalUrl(m.voice),
     video: stripLocalUrl(m.video),
   };
+  delete persisted.vaultFile;
+  delete persisted.uploadMimeType;
   return {
     id: m.id,
     conversationId: m.conversationId,
@@ -93,186 +103,320 @@ export const RECONCILE_PAGE = 50;
 /** 补齐循环的硬上限轮数。 */
 export const RECONCILE_MAX_ROUNDS = 20;
 
-/**
- * 把消息写入本地库。**fire-and-forget**：不返回 Promise、内部吞掉全部异常。
- *
- * `receiveMessage` 今天是同步的、由 WS 帧处理器直接调用；把它改成 async 会波及
- * 整条帧处理链。落盘失败只能吞 —— 降级模式本来就没有库，而落盘是投影、不是真源。
- *
- * 无 seq 的乐观条目**不落盘**：它们属 outbox 的职责范围，
- * 混进 messages store 会污染 [conversationId, seq] 索引。
- */
-export function persistMessages(convId: string, msgs: ChatMessage[]): void {
-  const db = localDb();
-  if (db === null) return;
-  const rows = msgs
-    .filter((m) => typeof m.seq === "number" && m.seq > 0)
-    .map((m) => localRowOf({ ...m, conversationId: convId }));
-  if (rows.length === 0) return;
-  try {
-    void putMessages(db, rows).catch(() => {
-      // 落盘失败不影响在线功能，静默
-    });
-  } catch {
-    // transaction() 本身抛错（配额为 0、库已关闭）同样静默
-  }
-}
+/** 自动同步受淘汰水位保护；显式服务器历史仅允许旧明文暂存。 */
+export type HistoryMode = "automatic" | "explicit";
 
-/** 从本地库水合某会话最近的消息（seq 升序）；无库或无数据返回空数组。 */
-export async function hydrateMessages(
+/** 为同一会话准备历史合并、消息与预览；调用方负责一次提交，不嵌套 writer。 */
+export async function preparePersistedMessages(
+  lease: VaultLease,
   convId: string,
-  limit: number = RECONCILE_PAGE,
+  msgs: readonly ChatMessage[],
+  mode: HistoryMode = "automatic",
+): Promise<PreparedWrite[]> {
+  const ctx = lease.context;
+  const conv = await getConversation(ctx, convId);
+  const revoked = await readVaultRow(ctx, {
+    store: "meta",
+    key: `revoked-conversation:${convId}`,
+    index: {},
+  });
+  if (revoked) return [];
+  const cleared = await readVaultRow<number>(ctx, {
+    store: "meta",
+    key: `cleared:${convId}`,
+    index: {},
+  });
+  if (cleared && (!Number.isSafeInteger(cleared.value) || cleared.value < 0))
+    throw new VaultError("corrupt");
+  const floor = Math.max(conv?.clearedBeforeSeq ?? 0, cleared?.value ?? 0);
+  const retention = await getRetentionFloor(ctx, convId);
+  const unique = new Map<string, ChatMessage>();
+  for (const m of msgs) {
+    if (m.conversationId !== convId) throw new VaultError("conflict");
+    if (typeof m.seq === "number" && m.seq > 0) unique.set(m.id, m);
+  }
+  const writes: PreparedWrite[] = [];
+  const merged: ChatMessage[] = [];
+  let replacedMedia = false;
+  for (const m of [...unique.values()].sort((a, b) => a.seq! - b.seq!)) {
+    if (m.seq! <= retention && (mode !== "explicit" || m.transport === "e2ee")) continue;
+    const old = await getMessage(ctx, m.id);
+    if (
+      old &&
+      (old.conversationId !== convId ||
+        old.seq !== m.seq ||
+        (old.dto as ChatMessage).senderId !== m.senderId)
+    )
+      throw new VaultError("conflict");
+    const revokedMessage = await readVaultRow(ctx, {
+      store: "meta",
+      key: `recalled:${m.id}`,
+      index: {},
+    });
+    const incoming = revokedMessage ? { ...m, recalled: true } : m;
+    let next = mergeHistoryMessage(old ? chatMessageOf(old) : null, incoming, floor);
+    if (!next) continue;
+    if (next.recalled) {
+      next = recalledProjection(next);
+    }
+    if (old?.mediaKeys.length) replacedMedia = true;
+    merged.push(next);
+    writes.push(await prepareMessageWrite(lease, localRowOf(next)));
+  }
+  if (replacedMedia)
+    writes.push(...(await prepareMessageDeletes(lease, [], merged.map(localRowOf))));
+  const preview = await prepareConversationPreview(lease, merged);
+  if (preview) writes.push(preview);
+  return writes;
+}
+
+/** 已确认历史、预览和连续水位同批写入；任何保险库失败向调用方报告。 */
+export async function persistMessages(
+  ctx: VaultContext,
+  convId: string,
+  msgs: ChatMessage[],
+  mode: HistoryMode = "automatic",
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    await commitVaultBatch(lease, await preparePersistedMessages(lease, convId, msgs, mode));
+  });
+  await drainMediaCleanup(ctx);
+}
+
+/** 历史与增量补齐共同按序去重、认证，再发布受保护提交的真实投影。 */
+export async function persistHistoryPage(
+  ctx: VaultContext,
+  convId: string,
+  messages: ChatMessage[],
+  mode: HistoryMode,
 ): Promise<ChatMessage[]> {
-  const db = localDb();
-  if (db === null) return [];
-  try {
-    const rows = await listMessagesDesc(db, convId, 0, limit);
-    return rows.map(chatMessageOf);
-  } catch {
-    return [];
+  const ordered = [...messages].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const accepted: ChatMessage[] = [];
+  for (const message of ordered) {
+    if (message.conversationId !== convId) throw new VaultError("conflict");
+    if (
+      message.encryptedContent &&
+      message.availability === "unavailable" &&
+      !message.recalled &&
+      message.seq !== undefined &&
+      message.senderId
+    ) {
+      const authenticated = await decryptFrom(ctx, {
+        message_id: message.id,
+        conversation_id: convId,
+        sender_id: message.senderId,
+        sender_nickname: message.senderName ?? "",
+        sender_avatar_url: message.senderAvatarUrl,
+        seq: message.seq,
+        timestamp: message.createdAtMs ?? Date.now(),
+        client_msg_id: message.clientMsgId,
+        content: message.encryptedContent,
+        reply_to_id: message.replyToId,
+        mentions: message.mentions,
+      });
+      accepted.push(mergeHistoryMessage(authenticated, message, 0)!);
+    } else accepted.push(message);
   }
+  await persistMessages(ctx, convId, accepted, mode);
+  const stored: ChatMessage[] = [];
+  for (const message of accepted) {
+    const row = await getMessage(ctx, message.id);
+    if (row) stored.push(chatMessageOf(row));
+  }
+  await readVaultRow(ctx, LIFECYCLE_ADDRESS);
+  assertVaultCurrent(ctx);
+  return stored;
 }
 
-/**
- * 记录一条新到达消息的 seq，推进「已连续确认到」的水位。
- *
- * 返回 true 表示发现空洞，调用方应触发 `reconcileConversation`。
- * 会话行还不存在时返回 false —— 列表都没拉过，此时触发补齐没有意义。
- */
-export async function noteIncoming(convId: string, seq: number): Promise<boolean> {
-  const db = localDb();
-  if (db === null) return false;
-  try {
-    const conv = await getConversation(db, convId);
-    if (conv === null) return false;
+/** 认证成功才水合最近消息，真正无数据返回空数组，损坏或锁定不伪装为空。 */
+export async function hydrateMessages(
+  ctx: VaultContext,
+  convId: string,
+  limit = RECONCILE_PAGE,
+): Promise<ChatMessage[]> {
+  return (await listMessagesDesc(ctx, convId, 0, limit)).map(chatMessageOf);
+}
+
+/** 连续水位只推进相邻序号；发现空洞返回 true，持久失败不能伪装为无空洞。 */
+export async function noteIncoming(
+  ctx: VaultContext,
+  convId: string,
+  seq: number,
+): Promise<boolean> {
+  return withVaultWrite(ctx, async (lease) => {
+    const conv = await getConversation(ctx, convId);
+    if (!conv) return false;
+    const latest = (await listMessagesDesc(ctx, convId, seq + 1, 1))[0];
+    if (
+      (latest?.seq === seq && (latest.dto as ChatMessage).availability === "unavailable") ||
+      seq <= (await getRetentionFloor(ctx, convId))
+    )
+      return false;
     const { next, gap } = advanceWatermark(conv.maxSeq, seq);
-    if (next !== conv.maxSeq) await patchConversation(db, convId, { maxSeq: next });
+    if (next !== conv.maxSeq)
+      await commitVaultBatch(lease, [
+        await prepareConversationWrite(lease, { ...conv, maxSeq: next }),
+      ]);
     return gap;
-  } catch {
-    return false;
-  }
+  });
 }
 
-/**
- * 用 `after_seq` 从本地水位往后补齐空洞，返回补回来的消息（升序）。
- *
- * 三道闸门缺一不可：`hasMore === false` **或** 累计已达保留窗口 **或** 轮数达上限。
- * 只靠 hasMore 时，一个长期离线的账号会在进会话瞬间拉几千条并撑爆本地库。
- *
- * 任一轮网络失败即停并返回已补到的部分：补齐是尽力而为的，失败不该让进会话失败。
- * **服务端回空数组时不动本地任何数据** —— 空结果表示「没有更新」，
- * 误当成「服务端说这个会话是空的」去清本地就是把用户的历史擦掉。
- */
+/** 有界补齐网络历史；网络错误保留已补部分，保险库错误中止并向上报告。 */
 export async function reconcileConversation(
+  ctx: VaultContext,
   convId: string,
   selfUserId: string,
 ): Promise<ChatMessage[]> {
-  const db = localDb();
-  if (db === null) return [];
-  const conv = await getConversation(db, convId);
-  let cursor = conv === null ? 0 : conv.maxSeq;
+  const conv = await getConversation(ctx, convId);
+  let cursor = Math.max(conv?.maxSeq ?? 0, conv?.clearedBeforeSeq ?? 0);
   const collected: ChatMessage[] = [];
-
   for (let round = 0; round < RECONCILE_MAX_ROUNDS; round++) {
     let page: { messages: ChatMessage[]; hasMore: boolean };
     try {
-      page = await fetchMessagesAfter(convId, cursor, RECONCILE_PAGE, selfUserId);
-    } catch {
+      page = await fetchMessagesAfter(ctx, convId, cursor, RECONCILE_PAGE, selfUserId);
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
       break;
     }
-    if (page.messages.length === 0) break;
-
-    persistMessages(convId, page.messages);
-    collected.push(...page.messages);
-
+    if (!page.messages.length) break;
+    const stored = await persistHistoryPage(ctx, convId, page.messages, "automatic");
+    collected.push(...stored);
+    if (getVaultSnapshot().context === ctx && useMessageStore.getState().messagesByConv[convId]) {
+      for (const message of stored) useMessageStore.getState().receiveMessage(message);
+    }
     const last = page.messages[page.messages.length - 1];
-    cursor = typeof last.seq === "number" ? last.seq : cursor;
-    // 补齐过程是连续的，故水位可直接推到本页末尾
-    await patchConversation(db, convId, { maxSeq: cursor });
-
-    if (!page.hasMore) break;
-    if (collected.length >= RETENTION_PER_CONV) break;
+    const next = last.seq ?? cursor;
+    if (next <= cursor) break;
+    cursor = next;
+    if (!page.hasMore || collected.length >= RETENTION_PER_CONV) break;
   }
   return collected;
 }
 
-/**
- * 撤回回放：**直接删行 + 删 blob**，不留占位行。
- *
- * 本仓语义是「撤回 = 访问撤销」。留一行占位在本地、blob 却不删，断网时就能
- * 原样看到已撤回的图片 —— 撤回等于没生效。UI 的灰字占位气泡由内存态
- * （`applyRecall`）负责渲染，与本地投影无关。
- *
- * 消息已被保留窗口淘汰时落在不存在的行上，`dropMessages` 自身是 no-op：
- * 「消息行在，blob 才在」这条不变量保证此时不会残留孤儿 blob。
- */
-export function replayRecall(messageId: string): void {
-  const db = localDb();
-  if (db === null) return;
-  void dropMessages(db, [messageId]).catch(() => {
-    // 静默：本地投影落后一步只影响离线视图
+/** 撤回终态不保留正文、密文或媒体引用；记录身份仍在，迟到历史不能复活。 */
+function recalledProjection(m: ChatMessage): ChatMessage {
+  return {
+    ...m,
+    recalled: true,
+    text: undefined,
+    recalledText: undefined,
+    encryptedContent: undefined,
+    image: undefined,
+    file: undefined,
+    voice: undefined,
+    video: undefined,
+    sticker: undefined,
+    quote: undefined,
+    availability: "unavailable",
+  };
+}
+
+/** 撤回、媒体关联回收与预览同事务；未水合过的消息也保存受保护撤回标记。 */
+export async function replayRecall(ctx: VaultContext, messageId: string): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const old = await getMessage(ctx, messageId);
+    const address = { store: "meta" as const, key: `recalled:${messageId}`, index: {} };
+    const marker = await readVaultRow(ctx, address);
+    const writes = [await prepareVaultWrite(ctx, address, true, marker?.revision ?? null)];
+    if (old) {
+      const recalled = recalledProjection(chatMessageOf(old));
+      writes.push(
+        ...(await prepareMessageDeletes(lease, [messageId])).filter(
+          (w) =>
+            w.address.store !== "messages" &&
+            !(w.address.store === "meta" && w.address.key.startsWith("acknowledged:")),
+        ),
+      );
+      writes.push(await prepareMessageWrite(lease, localRowOf(recalled)));
+      const preview = await prepareConversationPreview(lease, [recalled]);
+      if (preview) writes.push(preview);
+    }
+    await commitVaultBatch(lease, writes);
+  });
+  await drainMediaCleanup(ctx);
+}
+
+/** 编辑保留身份/seq，拒绝旧编辑覆盖新版本，也不复活已撤回正文。 */
+export async function replayEdit(
+  ctx: VaultContext,
+  messageId: string,
+  text: string,
+  editCount: number,
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const row = await getMessage(ctx, messageId);
+    if (!row) return;
+    const current = chatMessageOf(row);
+    if (current.recalled || editCount <= (current.editCount ?? 0)) return;
+    const next = { ...current, text, edited: true, editCount };
+    const writes = [await prepareMessageWrite(lease, localRowOf(next))];
+    const preview = await prepareConversationPreview(lease, [next]);
+    if (preview) writes.push(preview);
+    await commitVaultBatch(lease, writes);
   });
 }
 
-/**
- * 编辑回放：**就地改 dto**，不删不增。
- *
- * seq 不变是硬要求 —— 它既是 [conversationId, seq] 索引的一半，也是消息在
- * 时间线上的位置；编辑改位置会让消息在用户眼前跳走。
- */
-export function replayEdit(messageId: string, text: string, editCount: number): void {
-  const db = localDb();
-  if (db === null) return;
-  void (async () => {
-    try {
-      const row = await getMessage(db, messageId);
-      // 本地没这条（已被淘汰）就不凭空造行：造出来的行缺 mediaKeys 与真实 dto
-      if (row === null) return;
-      const dto = { ...(row.dto as ChatMessage), text, edited: true, editCount };
-      await putMessages(db, [{ ...row, dto }]);
-    } catch {
-      // 静默
-    }
-  })();
+/** 分页认证某会话所有投影，迁移遗留超过保留窗口时也不漏掉清理目标。 */
+export async function allLocalMessages(
+  ctx: VaultContext,
+  convId: string,
+): Promise<LocalMessageRow[]> {
+  const all: LocalMessageRow[] = [];
+  let before = 0;
+  for (;;) {
+    const page = await listMessagesDesc(ctx, convId, before, RETENTION_PER_CONV);
+    all.push(...page);
+    if (page.length < RETENTION_PER_CONV) return all;
+    const next = page[0].seq;
+    if (next <= 0 || (before > 0 && next >= before)) throw new VaultError("corrupt");
+    before = next;
+  }
 }
 
-/**
- * 清空回放：删掉本地全部已存消息与 blob，并推进 `clearedBeforeSeq` 水位。
- *
- * **两步必做。** 只删不推水位，下一次 `after_seq` 补齐会把刚删掉的原样拉回来。
- *
- * 水位取「本地已存最大 seq」与「已确认水位」的较大者，由本函数自己算 ——
- * 调用方只知道内存里渲染过的那些消息，用它算水位会在「没开过会话就清空」时
- * 给出 0，于是本地那 500 行一条都删不掉。服务端的真实水位（会话 last_seq）
- * 必然不小于本地任何 seq，故本地取大者既不过头也不留残渣。
- */
-export function replayClear(convId: string): void {
-  const db = localDb();
-  if (db === null) return;
-  void (async () => {
-    try {
-      const conv = await getConversation(db, convId);
-      const localMax = await maxStoredSeq(db, convId);
-      const watermark = Math.max(localMax, conv === null ? 0 : conv.maxSeq);
-      if (watermark <= 0) return;
-      await dropMessagesBelowSeq(db, convId, watermark);
-      await patchConversation(db, convId, { clearedBeforeSeq: watermark });
-    } catch {
-      // 静默
-    }
-  })();
-}
-
-/**
- * 会话关闭时跑一次保留窗口淘汰。
- *
- * 时机刻意不是「写入时」：用户正往上翻历史时淘汰，会把刚渲染出来的旧消息删掉，
- * 表现为列表在手里跳。
- */
-export function pruneOnLeave(convId: string): void {
-  const db = localDb();
-  if (db === null) return;
-  void pruneConversation(db, convId).catch(() => {
-    // 静默：淘汰失败只意味着本地多占一点配额，下次关闭会话再试
+/** 清空消息、媒体和水位同批提交，防止后续补齐复活已清正文。 */
+export async function replayClear(ctx: VaultContext, convId: string): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    const conv = await getConversation(ctx, convId);
+    const rows = await allLocalMessages(ctx, convId);
+    const watermark = Math.max(
+      await maxStoredSeq(ctx, convId),
+      conv?.maxSeq ?? 0,
+      conv?.clearedBeforeSeq ?? 0,
+      (conv?.dto as Conversation | undefined)?.lastSeq ?? 0,
+    );
+    const writes = await prepareMessageDeletes(
+      lease,
+      rows.map((r) => r.id),
+    );
+    const address = { store: "meta" as const, key: `cleared:${convId}`, index: {} };
+    const cleared = await readVaultRow<number>(ctx, address);
+    if (cleared && (!Number.isSafeInteger(cleared.value) || cleared.value < 0))
+      throw new VaultError("corrupt");
+    writes.push(
+      await prepareVaultWrite(
+        ctx,
+        address,
+        Math.max(watermark, cleared?.value ?? 0),
+        cleared?.revision ?? null,
+      ),
+    );
+    if (conv)
+      writes.push(
+        await prepareConversationWrite(lease, {
+          ...conv,
+          maxSeq: Math.max(conv.maxSeq, watermark),
+          clearedBeforeSeq: watermark,
+          previewMessageId: undefined,
+          previewSeq: undefined,
+          dto: { ...(conv.dto as Conversation), lastMessage: undefined },
+        }),
+      );
+    await commitVaultBatch(lease, writes);
   });
+  await drainMediaCleanup(ctx);
+}
+
+/** 离开会话才淘汰保留窗口；回收错误向调用方报告，不改在线时间线。 */
+export async function pruneOnLeave(ctx: VaultContext, convId: string): Promise<void> {
+  await pruneConversation(ctx, convId);
 }

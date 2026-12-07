@@ -251,6 +251,9 @@ it.each(["menu", "click"])(
     vi.resetModules();
     const { installTray } = await import("../tray");
     const { useConversationStore } = await import("@yuanchat/shared");
+    const { readyUiVault, seedUiConversations, closeUiVault } =
+      await import("../../../../packages/ui/src/__tests__/vaultFixture");
+    const ctx = await readyUiVault("tray-user", "tray-session");
     useConversationStore.setState({
       conversations: [
         {
@@ -273,6 +276,7 @@ it.each(["menu", "click"])(
         },
       ],
     });
+    await seedUiConversations(ctx, useConversationStore.getState().conversations);
     const navigate = vi.fn();
     const dispose = await installTray({ onOpenConversation: navigate });
     try {
@@ -287,6 +291,8 @@ it.each(["menu", "click"])(
     } finally {
       dispose();
       useConversationStore.setState({ conversations: [] });
+      closeUiVault();
+      vi.unstubAllGlobals();
     }
   },
 );

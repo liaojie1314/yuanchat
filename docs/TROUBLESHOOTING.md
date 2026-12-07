@@ -89,6 +89,10 @@ app config 下的 `download-directory.json`，Linux 默认为
 读取损坏/失权应显示错误，不能静默切回默认目录。通过「设置 → 通用设置 → 文件下载」
 选择或恢复默认；恢复默认不移动文件，也不清历史授权。勿为复测直接删用户目录或偏好。
 
+Linux 的默认目录来自 `$XDG_CONFIG_HOME/user-dirs.dirs`（默认位于 `~/.config`）。
+用独立 `XDG_CONFIG_HOME` 启动本地测试时，如未准备 `XDG_DOWNLOAD_DIR`，原生读取会返回
+`unknown path`。将原系统的下载目录映射复制到测试配置中即可，用户的原配置和文件继续保留。
+
 ## Android / 移动端
 
 ### 构建时 `ANDROID_HOME` 未设置
@@ -807,8 +811,19 @@ gh workflow run release.yml --ref main -f tag=v0.4.0 -f ref=main -f only=desktop
 
 ## 通用故障排查流程
 
+本地保险库暂停时先查看页面给出的错误类型：Web 密码错误使用原本地密码重试；系统
+保护不可用检查当前桌面会话的钥匙服务或 Android Keystore；密文损坏保留原库和文件，
+不要清缓存或删库重建。来源冲突先关闭旧版本和未响应协议的页面，再核对服务器与账号
+归属。手动锁定清画面并保留密文，重新打开页面不代表已经解锁。
+
+确认导入时若登录已经失效，先重新登录同一服务器及账号，再回到「账号与安全」继续。
+刷新暂时失败时恢复连接后重试，旧来源会保留。Linux 测试配置的 Secret Service 不可用时，
+在对应的隔离会话中恢复服务后再重试。
+
+完整界面与原生验收状态见[本地保险库计划](superpowers/plans/2026-11-08-local-vault.md)。
+
 1. **确认所有基础设施已启动**：`docker compose -f deploy/docker-compose.yml ps`
-2. **确认后端可访问**：`curl http://localhost:8080/api/v1/health`
+2. **确认后端可访问**：`curl http://localhost:8085/api/v1/health`
 3. **确认前端 dev server 可访问**：浏览器打开 `http://localhost:5173`（Web）或 `http://localhost:1420`（Desktop Vite）
 4. **查看终端日志**：前端、后端、Tauri 各有独立日志输出
 5. **清理重来**：

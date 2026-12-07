@@ -5,6 +5,7 @@
  */
 import { apiGet, apiPost, ApiError } from "./client";
 
+/** 身份与预密钥公钥发布请求，不包含任何私钥。 */
 export interface UploadKeysRequest {
   identity_dh_public_key: string;
   identity_sign_public_key: string;
@@ -14,6 +15,7 @@ export interface UploadKeysRequest {
   one_time_prekeys?: Array<{ key_id: number; public_key: string }>;
 }
 
+/** 对端签名预密钥及可选一次性公钥。 */
 export interface RemotePreKeyBundle {
   identity_dh_public_key: string;
   identity_sign_public_key: string;
@@ -24,6 +26,7 @@ export interface RemotePreKeyBundle {
   one_time_prekey_public?: string;
 }
 
+/** 发布已经持久准备的公钥批次。 */
 export function uploadKeys(req: UploadKeysRequest) {
   return apiPost<{ uploaded: boolean; one_time_prekeys_remaining: number }>(
     "/api/v1/e2ee/keys",
@@ -44,10 +47,12 @@ export async function fetchPreKeyBundle(userId: string): Promise<RemotePreKeyBun
   }
 }
 
+/** 查询服务端尚未分发的一次性公钥数量。 */
 export function fetchPreKeyCount() {
   return apiGet<{ remaining: number }>("/api/v1/e2ee/prekey-count");
 }
 
+/** 保存客户端加密的传输密钥备份，服务端不接触本地口令或明文。 */
 export function saveKeyBackup(cipherBlob: string, salt: string, version = 1) {
   return apiPost<{ saved: boolean; version: number }>("/api/v1/e2ee/backup", {
     cipher_blob: cipherBlob,
@@ -56,6 +61,7 @@ export function saveKeyBackup(cipherBlob: string, salt: string, version = 1) {
   });
 }
 
+/** 服务端保留的不透明密钥备份与版本元数据。 */
 export interface RemoteKeyBackup {
   cipher_blob: string;
   salt: string;

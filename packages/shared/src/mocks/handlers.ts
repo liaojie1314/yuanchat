@@ -12,6 +12,7 @@
 import { http, HttpResponse, passthrough, delay } from "msw";
 import { DEMO_FRIENDS, DEMO_MEMBERS, DEMO_MESSAGES } from "./demoData";
 import type { ChatMessage, ChatMessageKind } from "../store/messageStore";
+import { e2eeHandlers } from "./e2ee";
 
 // ========================================
 // Mock 数据
@@ -787,7 +788,9 @@ const MOCK_SEARCH_RESULTS = [
   },
 ];
 
+/** 各领域开发与 CI 网络替身；保险库门禁仍使用正式实现。 */
 export const handlers = [
+  ...e2eeHandlers,
   // --------------------------------------------------
   // 认证 — 登录
   // POST /api/v1/auth/login

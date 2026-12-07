@@ -23,6 +23,9 @@ export interface LocalConversationRow {
   clearedBeforeSeq: number;
   /** 排序用时间戳（毫秒），对应 by_updated 索引 */
   updatedAt: number;
+  /** 预览的精确来源；未确认草稿使用客户端 id，防旧正文冒充新的最后消息。 */
+  previewMessageId?: string;
+  previewSeq?: number;
 }
 
 /** 已确认消息行（必有 seq；待发消息在 outbox 而非此处） */
@@ -42,6 +45,8 @@ export interface LocalMessageRow {
    * 又能被后续渲染命中，等于撤回没生效）。
    */
   mediaKeys: string[];
+  /** 迁入旧资料缺少传输来源，读投影时仍保留该认证标记。 */
+  protectionOrigin?: "legacy-unknown";
 }
 
 /** 待发队列行 */
@@ -58,6 +63,8 @@ export interface OutboxRow {
   status: OutboxStatus;
   /** 已尝试次数，仅用于诊断与退避，不作为过期判据 */
   attempts: number;
+  /** 原生待发副本的受认证引用，不从文件名重建路径。 */
+  vaultFile?: import("../vault/types").ChunkManifest;
 }
 
 /** 媒体缓存行 */
@@ -68,7 +75,7 @@ export interface MediaRow {
    * 原始字节。**刻意存 ArrayBuffer 而不是 Blob**：部分 WebView 对 Blob 的
    * structured clone 会失败，ArrayBuffer 的支持面广得多。读时重建 Blob。
    */
-  buf: ArrayBuffer;
+  manifest: import("../vault/types").ChunkManifest;
   mimeType: string;
   bytes: number;
   /** 最后访问时间（毫秒），对应 by_access 索引，LRU 淘汰按它升序删 */

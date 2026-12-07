@@ -151,7 +151,9 @@ func (s *Storage) PresignPut(ctx context.Context, objectKey, contentType string,
 // 不带 Content-Disposition：图片/视频等要在页面里内联渲染，加了附件头就下成文件了。
 // 「点下载按钮」那条路径请用 PresignGetAttachment。
 func (s *Storage) PresignGet(ctx context.Context, objectKey string, expires time.Duration) (string, error) {
-	u, err := s.presignClient.PresignedGetObject(ctx, s.bucket, objectKey, expires, url.Values{})
+	// 私有媒体也会直接绑定媒体标签，响应头必须禁止浏览器磁盘缓存。
+	q := url.Values{"response-cache-control": {"private, no-store"}}
+	u, err := s.presignClient.PresignedGetObject(ctx, s.bucket, objectKey, expires, q)
 	if err != nil {
 		return "", fmt.Errorf("failed to presign get %q: %w", objectKey, err)
 	}
@@ -169,6 +171,7 @@ func (s *Storage) PresignGet(ctx context.Context, objectKey string, expires time
 // filename 为空时退化为 PresignGet 的行为（只是不带名字，仍强制附件）。
 func (s *Storage) PresignGetAttachment(ctx context.Context, objectKey, filename string, expires time.Duration) (string, error) {
 	q := url.Values{}
+	q.Set("response-cache-control", "private, no-store")
 	q.Set("response-content-disposition", contentDisposition(filename))
 	u, err := s.presignClient.PresignedGetObject(ctx, s.bucket, objectKey, expires, q)
 	if err != nil {

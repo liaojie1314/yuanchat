@@ -1,167 +1,262 @@
-/**
- * 媒体缓存的本地读写。
- *
- * 本文件只提供最小读写与配额账本，LRU 淘汰与 QuotaExceededError 三段降级
- * 由同目录的配额逻辑在其上补齐（签名不变）。
- */
-import { reqDone, txDone, STORE_MEDIA, STORE_META } from "./db";
+/** 私有媒体以认证manifest引用分块，配额与删除任务和投影同一提交。 */
+import { listMeta, readProtectedRow, readProtectedRows } from "./db";
 import type { MediaRow } from "./types";
+import { createVaultId } from "../vault/codec";
+import { utf8ToBytes } from "../crypto/primitives";
+import type { LocalMessageRow } from "./types";
+import type { ChatMessage } from "../store/messageStore";
+import { getVaultFileStorage, readVaultFile, stageVaultFile } from "../vault/chunks";
+import {
+  VaultError,
+  type ChunkManifest,
+  type PreparedWrite,
+  type VaultContext,
+  type VaultLease,
+} from "../vault/types";
+import {
+  commitVaultBatch,
+  prepareVaultDelete,
+  prepareVaultWrite,
+  withVaultWrite,
+} from "../vault/writer";
 
-/** 配额账本在 meta store 里的 key */
+/** 配额账本在加密meta中的固定键。 */
 export const META_MEDIA_BYTES = "mediaBytesTotal";
-
-/**
- * 读配额账本。
- *
- * 账本单独记一行、**不靠遍历 media store 求和**：IDB 无聚合能力，
- * 为算个总量逐行累加几千条 blob 记录在移动端是明显的卡顿源。
- */
-export async function mediaBytesTotal(db: IDBDatabase): Promise<number> {
-  const tx = db.transaction(STORE_META, "readonly");
-  const got = await reqDone<{ key: string; value: number } | undefined>(
-    tx.objectStore(STORE_META).get(META_MEDIA_BYTES) as IDBRequest<
-      { key: string; value: number } | undefined
-    >,
-  );
-  return got === undefined ? 0 : got.value;
-}
-
-/** 在已打开的事务里调整账本（增量维护，正负皆可）。 */
-export function bumpBytes(tx: IDBTransaction, delta: number): void {
-  const store = tx.objectStore(STORE_META);
-  const req = store.get(META_MEDIA_BYTES) as IDBRequest<{ key: string; value: number } | undefined>;
-  req.onsuccess = () => {
-    const cur = req.result === undefined ? 0 : req.result.value;
-    const next = cur + delta;
-    store.put({ key: META_MEDIA_BYTES, value: next < 0 ? 0 : next });
-  };
-}
-
-/**
- * 写入一份媒体缓存。
- *
- * 同 objectKey 重复写入是**幂等覆盖**：账本按「新字节数 - 旧字节数」调整，
- * 不重复累加（两个标签页或同页两处同时渲染同一张图会真实触发这条路径）。
- */
-export async function putMedia(
-  db: IDBDatabase,
-  objectKey: string,
-  bufData: ArrayBuffer,
-  mimeType: string,
-): Promise<void> {
-  const tx = db.transaction([STORE_MEDIA, STORE_META], "readwrite");
-  const store = tx.objectStore(STORE_MEDIA);
-  const prev = await reqDone<MediaRow | undefined>(
-    store.get(objectKey) as IDBRequest<MediaRow | undefined>,
-  );
-  const prevBytes = prev === undefined ? 0 : prev.bytes;
-  const row: MediaRow = {
-    objectKey,
-    buf: bufData,
-    mimeType,
-    bytes: bufData.byteLength,
-    lastAccessAt: Date.now(),
-  };
-  store.put(row);
-  bumpBytes(tx, row.bytes - prevBytes);
-  await txDone(tx);
-}
-
-/** 读一份媒体缓存并刷新其访问时间（LRU 依据），未命中返回 null。 */
-export async function getMedia(db: IDBDatabase, objectKey: string): Promise<MediaRow | null> {
-  const tx = db.transaction(STORE_MEDIA, "readwrite");
-  const store = tx.objectStore(STORE_MEDIA);
-  const got = await reqDone<MediaRow | undefined>(
-    store.get(objectKey) as IDBRequest<MediaRow | undefined>,
-  );
-  if (got === undefined) {
-    await txDone(tx);
-    return null;
-  }
-  store.put({ ...got, lastAccessAt: Date.now() });
-  await txDone(tx);
-  return got;
-}
-
-/** 媒体缓存全局配额（200MB）。 */
+/** 保留原200MiB明文字节配额。 */
 export const MEDIA_QUOTA_BYTES = 200 * 1024 * 1024;
-
-/** 触发淘汰时删到配额的这个比例（留出余量，避免刚淘汰完又立刻超限）。 */
+/** 淘汰保留余量，避免短时间反复触发。 */
 export const MEDIA_EVICT_TARGET = 0.8;
 
-/**
- * 按 lastAccessAt 升序（最久未访问优先）淘汰到 targetBytes 以下，返回释放字节数。
- *
- * 用游标逐条删而不是先 getAll：getAll 会把所有 blob 的字节一起读进内存，
- * 200MB 配额下等于瞬间吃掉 200MB 堆。
- */
-export async function evictMediaTo(db: IDBDatabase, targetBytes: number): Promise<number> {
-  const total = await mediaBytesTotal(db);
-  if (total <= targetBytes) return 0;
-
-  const tx = db.transaction([STORE_MEDIA, STORE_META], "readwrite");
-  const idx = tx.objectStore(STORE_MEDIA).index("by_access");
+const metaAddress = (key: string) => ({ store: "meta" as const, key, index: {} });
+const cleanupKey = (file: ChunkManifest | { fileId: string; generation: string }) =>
+  `media-cleanup:${file.fileId}:${file.generation}`;
+let releaseUrls: (ctx: VaultContext, keys: readonly string[]) => void = () => {};
+/** URL层安装唯一释放回调；只在已提交撤销且当前没有可见引用后调用。 */
+export function setMediaReleaseHandler(handler: typeof releaseUrls): void {
+  releaseUrls = handler;
+}
+/** 认证读取账本，坏值不能当零。 */
+export async function mediaBytesTotal(ctx: VaultContext): Promise<number> {
+  const row = await readProtectedRow<{ key: string; value: number }>(ctx, "meta", META_MEDIA_BYTES);
+  if (!row) return 0;
+  if (!Number.isSafeInteger(row.value.value) || row.value.value < 0)
+    throw new VaultError("corrupt");
+  return row.value.value;
+}
+async function bytesWrite(lease: VaultLease, delta: number): Promise<PreparedWrite> {
+  const old = await readProtectedRow<{ key: string; value: number }>(
+    lease.context,
+    "meta",
+    META_MEDIA_BYTES,
+  );
+  const total = Math.max(0, (old?.value.value ?? 0) + delta);
+  if (!Number.isSafeInteger(total)) throw new VaultError("corrupt");
+  return prepareVaultWrite(
+    lease.context,
+    metaAddress(META_MEDIA_BYTES),
+    { key: META_MEDIA_BYTES, value: total },
+    old?.revision ?? null,
+  );
+}
+async function cleanupWrite(
+  lease: VaultLease,
+  file: ChunkManifest | { fileId: string; generation: string } | undefined,
+  objectKey?: string,
+): Promise<PreparedWrite> {
+  if (
+    objectKey !== undefined &&
+    (typeof objectKey !== "string" || !objectKey || utf8ToBytes(objectKey).length > 1024)
+  )
+    throw new VaultError("corrupt");
+  if (!file && objectKey === undefined) throw new VaultError("corrupt");
+  const key = file ? cleanupKey(file) : `media-cleanup:release:${createVaultId()}`;
+  const old = await readProtectedRow(lease.context, "meta", key);
+  return prepareVaultWrite(
+    lease.context,
+    metaAddress(key),
+    { ...(file ? { file } : {}), ...(objectKey === undefined ? {} : { objectKey }) },
+    old?.revision ?? null,
+  );
+}
+/** 将media删除、账本和自有文件清理任务准备为同一批，外层统一commit。 */
+export async function prepareMediaDeletes(
+  lease: VaultLease,
+  keys: readonly string[],
+): Promise<PreparedWrite[]> {
+  const writes: PreparedWrite[] = [];
   let freed = 0;
-  await new Promise<void>((resolve, reject) => {
-    const req = idx.openCursor();
-    req.onsuccess = () => {
-      const cur = req.result;
-      if (cur === null || total - freed <= targetBytes) {
-        resolve();
-        return;
+  for (const key of new Set(keys)) {
+    if (typeof key !== "string" || !key || utf8ToBytes(key).length > 1024)
+      throw new VaultError("corrupt");
+    const old = await readProtectedRow<MediaRow>(lease.context, "media", key);
+    if (!old) {
+      writes.push(await cleanupWrite(lease, undefined, key));
+      continue;
+    }
+    if (!old.value.manifest) throw new VaultError("corrupt");
+    freed += old.value.bytes;
+    writes.push(
+      await prepareVaultDelete(
+        lease.context,
+        {
+          store: "media",
+          key,
+          index: { bytes: old.value.bytes, lastAccessAt: old.value.lastAccessAt },
+        },
+        old.revision,
+      ),
+    );
+    writes.push(await cleanupWrite(lease, old.value.manifest, key));
+  }
+  if (freed) writes.push(await bytesWrite(lease, -freed));
+  return writes;
+}
+/** 提交后清理已认证的自有代次；失败保留任务，锁定/换号不能继续写当前作用域。 */
+export async function drainMediaCleanup(ctx: VaultContext): Promise<void> {
+  for (const entry of await listMeta(ctx, "media-cleanup:")) {
+    await withVaultWrite(ctx, async (lease) => {
+      const current = await readProtectedRow<{ file?: ChunkManifest; objectKey?: string }>(
+        ctx,
+        "meta",
+        entry.key,
+      );
+      if (!current) return;
+      if (!current.value || typeof current.value !== "object") throw new VaultError("corrupt");
+      const file = current.value.file;
+      if (
+        file !== undefined &&
+        (!file || !/^[a-f0-9]{32}$/.test(file.fileId) || !/^[a-f0-9]{32}$/.test(file.generation))
+      )
+        throw new VaultError("corrupt");
+      const key = current.value.objectKey;
+      if (file === undefined && key === undefined) throw new VaultError("corrupt");
+      if (key !== undefined) {
+        if (typeof key !== "string" || !key || utf8ToBytes(key).length > 1024)
+          throw new VaultError("corrupt");
+        const referenced = (await readProtectedRows<LocalMessageRow>(ctx, "messages")).some(
+          (row) => !(row.dto as ChatMessage).recalled && row.mediaKeys.includes(key),
+        );
+        if (!referenced) releaseUrls(ctx, [key]);
       }
-      freed += (cur.value as MediaRow).bytes;
-      cur.delete();
-      cur.continue();
+      if (file) await getVaultFileStorage().remove(ctx, file);
+      await commitVaultBatch(lease, [
+        await prepareVaultDelete(ctx, metaAddress(entry.key), current.revision),
+      ]);
+    });
+  }
+}
+/** 缓存写入先记录自有代次，验证块后原子替换manifest和配额。 */
+export async function putMedia(
+  ctx: VaultContext,
+  objectKey: string,
+  buffer: ArrayBuffer,
+  mimeType: string,
+  assertAccess?: () => void | Promise<void>,
+): Promise<void> {
+  await withVaultWrite(ctx, async (lease) => {
+    await assertAccess?.();
+    const old = await readProtectedRow<MediaRow>(ctx, "media", objectKey);
+    const file = { fileId: createVaultId(), generation: createVaultId() };
+    const pending = await cleanupWrite(lease, file);
+    await commitVaultBatch(lease, [pending]);
+    const manifest = await stageVaultFile(ctx, file, new Uint8Array(buffer));
+    const row: MediaRow = {
+      objectKey,
+      manifest,
+      mimeType,
+      bytes: buffer.byteLength,
+      lastAccessAt: Date.now(),
     };
-    req.onerror = () => reject(req.error);
+    const journal = await readProtectedRow(ctx, "meta", cleanupKey(file));
+    const writes = [
+      await prepareVaultWrite(
+        ctx,
+        {
+          store: "media",
+          key: objectKey,
+          index: { bytes: row.bytes, lastAccessAt: row.lastAccessAt },
+        },
+        row,
+        old?.revision ?? null,
+      ),
+      await bytesWrite(lease, row.bytes - (old?.value.bytes ?? 0)),
+      await prepareVaultDelete(ctx, metaAddress(cleanupKey(file)), journal!.revision),
+    ];
+    if (old) writes.push(await cleanupWrite(lease, old.value.manifest));
+    await assertAccess?.();
+    await commitVaultBatch(lease, writes);
   });
-  if (freed > 0) bumpBytes(tx, -freed);
-  await txDone(tx);
+  await drainMediaCleanup(ctx);
+}
+/** 读取认证的manifest并刷新访问时间，缺行才返回null。 */
+export async function getMedia(ctx: VaultContext, objectKey: string): Promise<MediaRow | null> {
+  return withVaultWrite(ctx, async (lease) => {
+    const current = await readProtectedRow<MediaRow>(ctx, "media", objectKey);
+    if (!current) return null;
+    const row = { ...current.value, lastAccessAt: Date.now() };
+    await commitVaultBatch(lease, [
+      await prepareVaultWrite(
+        ctx,
+        {
+          store: "media",
+          key: objectKey,
+          index: { bytes: row.bytes, lastAccessAt: row.lastAccessAt },
+        },
+        row,
+        current.revision,
+      ),
+    ]);
+    return row;
+  });
+}
+/** 按元数据LRU淘汰，不把媒体正文一起读入内存。 */
+export async function evictMediaTo(ctx: VaultContext, targetBytes: number): Promise<number> {
+  const freed = await withVaultWrite(ctx, async (lease) => {
+    let total = await mediaBytesTotal(ctx);
+    const original = total;
+    const keys: string[] = [];
+    for (const row of await readProtectedRows<MediaRow>(ctx, "media", { index: "by_access" })) {
+      if (total <= targetBytes) break;
+      total -= row.bytes;
+      keys.push(row.objectKey);
+    }
+    const writes = await prepareMediaDeletes(lease, keys);
+    if (writes.length) await commitVaultBatch(lease, writes);
+    return original - total;
+  });
+  await drainMediaCleanup(ctx);
   return freed;
 }
-
-/**
- * 对外的媒体写入入口，带三段降级。返回是否最终缓存成功。
- *
- * **缓存失败绝不能升级成功能失败** —— 拿不到本地副本时调用方照常走网络，
- * 用户看不出区别。因此本函数吞掉所有异常、只用返回值表达结果。
- *
- * 超配额时**先主动淘汰再写**，不等浏览器抛 QuotaExceededError：浏览器给单
- * origin 的配额可能远小于 200MB，主动控制比被动接错更可预测。
- */
+/** 配额不足可放弃本次缓存；认证/锁定等错误必须向上抛，不能当普通未命中。 */
 export async function cacheMedia(
-  db: IDBDatabase,
+  ctx: VaultContext,
   objectKey: string,
-  bufData: ArrayBuffer,
+  buffer: ArrayBuffer,
   mimeType: string,
+  assertAccess?: () => void | Promise<void>,
 ): Promise<boolean> {
   const target = Math.floor(MEDIA_QUOTA_BYTES * MEDIA_EVICT_TARGET);
+  if ((await mediaBytesTotal(ctx)) + buffer.byteLength > MEDIA_QUOTA_BYTES)
+    await evictMediaTo(ctx, Math.max(0, target - buffer.byteLength));
   try {
-    const total = await mediaBytesTotal(db);
-    if (total + bufData.byteLength > MEDIA_QUOTA_BYTES) {
-      await evictMediaTo(db, Math.max(0, target - bufData.byteLength));
-    }
-    await putMedia(db, objectKey, bufData, mimeType);
+    await putMedia(ctx, objectKey, buffer, mimeType, assertAccess);
     return true;
-  } catch (e) {
-    const name = e instanceof DOMException ? e.name : "";
-    if (name !== "QuotaExceededError") return false;
-    // 第二段：淘汰后重试一次
+  } catch (error) {
+    if (!(error instanceof VaultError) || error.code !== "quota") throw error;
+    await evictMediaTo(ctx, target);
     try {
-      await evictMediaTo(db, target);
-      await putMedia(db, objectKey, bufData, mimeType);
+      await putMedia(ctx, objectKey, buffer, mimeType, assertAccess);
       return true;
-    } catch {
-      // 第三段：放弃缓存，调用方走网络
-      return false;
+    } catch (retryError) {
+      if (retryError instanceof VaultError && retryError.code === "quota") return false;
+      throw retryError;
     }
   }
 }
-
-/** 读出媒体并重建 Blob（IDB 里存的是 ArrayBuffer），未命中返回 null。 */
-export async function readMediaBlob(db: IDBDatabase, objectKey: string): Promise<Blob | null> {
-  const row = await getMedia(db, objectKey);
-  if (row === null) return null;
-  return new Blob([row.buf], { type: row.mimeType });
+/** 全部块及摘要认证成功后才重建Blob，不读取旧明文buf作为回落。 */
+export async function readMediaBlob(ctx: VaultContext, objectKey: string): Promise<Blob | null> {
+  const row = await getMedia(ctx, objectKey);
+  if (!row) return null;
+  const bytes = await readVaultFile(ctx, row.manifest);
+  return new Blob([bytes], { type: row.mimeType });
 }

@@ -37,6 +37,10 @@ func TestSendTextPersistsAndBroadcasts(t *testing.T) {
 	a := newTestUser(t, db, "send-text-a")
 	b := newTestUser(t, db, "send-text-b")
 	convID := newSendConv(t, db, a, b)
+	avatar := "https://example.com/sender.png"
+	if err := db.Model(a).Update("avatar_url", avatar).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	result, err := svc.SendText(context.Background(), a.ID, convID, "你好", "c-1", nil)
 	if err != nil {
@@ -50,6 +54,9 @@ func TestSendTextPersistsAndBroadcasts(t *testing.T) {
 	}
 	if result.SenderNickname != a.Nickname {
 		t.Fatalf("sender nickname = %q, want %q", result.SenderNickname, a.Nickname)
+	}
+	if result.SenderAvatarURL == nil || *result.SenderAvatarURL != avatar {
+		t.Fatal("实时消息发送结果丢失发送者头像")
 	}
 	if len(result.MemberIDs) != 2 {
 		t.Fatalf("member ids = %d, want 2", len(result.MemberIDs))

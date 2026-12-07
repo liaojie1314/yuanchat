@@ -4,7 +4,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -52,6 +51,8 @@ type AuthService struct {
 	sender codesender.Sender
 	jwtGen *jwt.Generator
 	logger *zap.Logger
+	// revokeSessions 在密码提交后按实际新版本关闭旧连接，必需接线。
+	revokeSessions func(uuid.UUID, int) int
 }
 
 // NewAuthService 构造忘记密码、登录防护与扫码登录服务。
@@ -65,8 +66,12 @@ func NewAuthService(
 	sender codesender.Sender,
 	jwtGen *jwt.Generator,
 	logger *zap.Logger,
+	revokeSessions func(uuid.UUID, int) int,
 ) *AuthService {
-	return &AuthService{repo: repo, codes: codes, rdb: rdb, sender: sender, jwtGen: jwtGen, logger: logger}
+	if revokeSessions == nil {
+		panic("NewAuthService requires session revocation")
+	}
+	return &AuthService{repo: repo, codes: codes, rdb: rdb, sender: sender, jwtGen: jwtGen, logger: logger, revokeSessions: revokeSessions}
 }
 
 // Redis 键一律带 auth: 命名空间，避免与裸键混在一起。
@@ -94,126 +99,72 @@ func (s *AuthService) findByAccount(ctx context.Context, target string) (*model.
 	return s.repo.FindByEmail(ctx, target)
 }
 
-// SendResetCode 生成 6 位验证码并通过下发通道送出。
-//
-// target 只接受**邮箱**。下发通道是 SMTP，验证码只能发到邮箱里去；
-// 放手机号进来不只是「发不出去」那么轻 —— 已注册的手机号会一路走到 Send 才失败，
-// 返回 500，而未注册的手机号在下面静默返回 204，两种响应不同，接口就退化成
-// 「这个手机号是否注册」的探测器。统一在入口按同一个错误拒掉，所有非邮箱输入
-// 得到完全一致的响应。
-//
-// 账号未注册时直接返回 nil 且不下发：端点对「已注册」与「未注册」给出完全一样的结果，
-// 否则接口会退化成账号枚举工具。
-// 下发通道报错时把验证码与冷却键一并回滚，否则用户被冷却期锁住却收不到码。
+// SendResetCode 先取得与账号存在性无关的冷却，再向已注册邮箱发送验证码。
+// Sender 失败统一接受并保留冷却，防止同步响应泄露账号存在性；基础设施错误仍返回。
 func (s *AuthService) SendResetCode(ctx context.Context, target string) error {
-	if !strings.Contains(target, "@") {
+	if !validOTPEmail(target) {
 		return ErrTargetNotEmail
 	}
-
-	cooling, err := s.rdb.Exists(ctx, otpCooldownKey(target)).Result()
+	keys := resetOTPKeys(target)
+	state, err := s.reserveOTP(ctx, keys)
 	if err != nil {
-		return fmt.Errorf("check cooldown: %w", err)
+		return err
 	}
-	if cooling > 0 {
-		return ErrCodeCooldown
-	}
-
 	user, err := s.findByAccount(ctx, target)
 	if err != nil {
+		if cleanupErr := s.clearOTP(ctx, keys, state.owner, true); cleanupErr != nil {
+			s.logger.Error("查询账号失败后清理验证码失败", zap.Error(cleanupErr))
+		}
 		return fmt.Errorf("find user: %w", err)
 	}
-	// 两个 finder 对未命中都返回 (nil, nil)，不是 ErrRecordNotFound
 	if user == nil {
-		s.logger.Info("忘记密码：账号未注册，静默返回")
-		return nil
+		return s.clearOTP(ctx, keys, state.owner, false)
 	}
-
-	code, err := randomDigits(6)
-	if err != nil {
-		return fmt.Errorf("generate code: %w", err)
-	}
-
-	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, otpKey(target), code, otpTTL)
-	pipe.Set(ctx, otpCooldownKey(target), "1", otpCooldownTTL)
-	// 重新发码即重置失败计数，否则上一轮的失败会把新码直接判死
-	pipe.Del(ctx, otpFailKey(target))
-	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("store code: %w", err)
-	}
-
-	// 审计只写不读，写失败不阻断发码
+	// 审计只写不读，失败不取消已取得的发送权。
 	if err := s.codes.Create(ctx, &model.VerificationCode{
-		ID:        uuid.New(),
-		Target:    target,
-		Code:      code,
-		Type:      model.VerificationTypePasswordReset,
-		ExpiresAt: time.Now().Add(otpTTL),
+		ID: uuid.New(), Target: target, Code: state.code,
+		Type: model.VerificationTypePasswordReset, ExpiresAt: time.Now().Add(otpTTL),
 	}); err != nil {
 		s.logger.Warn("写入验证码审计行失败", zap.Error(err))
 	}
-
-	if err := s.sender.Send(ctx, target, code); err != nil {
-		if delErr := s.rdb.Del(ctx, otpKey(target), otpCooldownKey(target)).Err(); delErr != nil {
-			s.logger.Error("下发失败后回滚验证码失败", zap.Error(delErr))
+	if err := s.sender.Send(ctx, target, state.code); err != nil {
+		s.logger.Error("找回密码验证码下发失败", zap.Error(err))
+		if cleanupErr := s.clearOTP(ctx, keys, state.owner, false); cleanupErr != nil {
+			return fmt.Errorf("clear failed code: %w", cleanupErr)
 		}
-		return fmt.Errorf("send code: %w", err)
 	}
 	return nil
 }
 
-// VerifyResetCode 校验验证码并换发一次性改密票据，返回票据与其有效期秒数。
-//
-// 先比较、比对成功才删除——与 handler/captcha.go 的「先删再比」相反，
-// 避免用户手滑输错一位就得重新发码。输错只递增失败计数。
+// VerifyResetCode 校验固定六位验证码，并按当前归属与失败锁原子换发一张票据。
+// 输入错误只递增当前轮次失败计数；正确码在票据写入的同一操作中消费。
 func (s *AuthService) VerifyResetCode(ctx context.Context, target, code string) (string, int, error) {
-	// 锁定判断放在比较之前：达到上限后即使输对也不放行
-	fails, err := s.rdb.Get(ctx, otpFailKey(target)).Int()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return "", 0, fmt.Errorf("read fail counter: %w", err)
-	}
-	if fails >= otpMaxFails {
-		return "", 0, ErrTooManyTries
-	}
-
-	want, err := s.rdb.Get(ctx, otpKey(target)).Result()
-	if errors.Is(err, redis.Nil) {
-		// 不存在与已过期返回同一个错误，避免探测码是否曾下发
+	if !validOTPEmail(target) {
 		return "", 0, ErrCodeInvalid
 	}
+	keys := resetOTPKeys(target)
+	state, err := s.readOTP(ctx, keys)
 	if err != nil {
-		return "", 0, fmt.Errorf("read code: %w", err)
+		return "", 0, err
 	}
-	// 定长比较，避免按字节短路带来的时序差异
-	if subtle.ConstantTimeCompare([]byte(want), []byte(code)) != 1 {
-		if _, err := incrWithTTL(ctx, s.rdb, otpFailKey(target), otpFailTTL); err != nil {
-			s.logger.Warn("递增验证码失败计数失败", zap.Error(err))
-		}
-		return "", 0, ErrCodeInvalid
+	if !matchesOTP(state, code) {
+		return "", 0, s.finishOTP(ctx, keys, state, false, "", "")
 	}
-
 	user, err := s.findByAccount(ctx, target)
 	if err != nil {
 		return "", 0, fmt.Errorf("find user: %w", err)
 	}
-	// 发码之后账号被注销：按码无效处理，不泄露账号状态
 	if user == nil {
 		return "", 0, ErrCodeInvalid
 	}
-
 	ticket, err := randomToken(32)
 	if err != nil {
 		return "", 0, fmt.Errorf("generate ticket: %w", err)
 	}
-	pipe := s.rdb.TxPipeline()
-	// 票据存 user_id：改密时无需再查账号，也不会因期间改号而改错账号
-	pipe.Set(ctx, resetTicketKey(ticket), user.ID.String(), resetTicketTTL)
-	pipe.Del(ctx, otpKey(target), otpFailKey(target))
-	if _, err := pipe.Exec(ctx); err != nil {
-		return "", 0, fmt.Errorf("store ticket: %w", err)
+	if err := s.finishOTP(ctx, keys, state, true, resetTicketKey(ticket), user.ID.String()); err != nil {
+		return "", 0, err
 	}
-
-	if err := s.codes.MarkUsed(ctx, target, want); err != nil {
+	if err := s.codes.MarkUsed(ctx, target, state.code); err != nil {
 		s.logger.Warn("标记验证码审计行已使用失败", zap.Error(err))
 	}
 	return ticket, int(resetTicketTTL.Seconds()), nil
@@ -236,33 +187,23 @@ func (s *AuthService) ResetPassword(ctx context.Context, ticket, newPassword str
 	if err != nil {
 		return fmt.Errorf("consume ticket: %w", err)
 	}
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return ErrTicketInvalid
+	}
 
 	hash, err := password.Hash(newPassword)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
-	if err := s.repo.UpdatePasswordAndBumpTokenVersion(ctx, userID, hash); err != nil {
+	version, err := s.repo.UpdatePasswordAndBumpTokenVersion(ctx, userID, hash)
+	if err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
+	s.revokeSessions(uid, version)
 
 	s.logger.Info("密码已重置，该用户旧令牌全部失效", zap.String("user_id", userID))
 	return nil
-}
-
-// incrWithTTL 递增计数器，并在计数首次创建时设置过期时间。
-//
-// 验证码失败计数与登录失败计数共用，避免同一段逻辑写两遍。
-func incrWithTTL(ctx context.Context, rdb *redis.Client, key string, ttl time.Duration) (int64, error) {
-	n, err := rdb.Incr(ctx, key).Result()
-	if err != nil {
-		return 0, err
-	}
-	if n == 1 {
-		if err := rdb.Expire(ctx, key, ttl).Err(); err != nil {
-			return n, err
-		}
-	}
-	return n, nil
 }
 
 // randomDigits 返回 n 位十进制验证码，取自密码学安全随机源。
@@ -328,105 +269,64 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, n
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
-	if err := s.repo.UpdatePasswordAndBumpTokenVersion(ctx, userID, hash); err != nil {
+	version, err := s.repo.UpdatePasswordAndBumpTokenVersion(ctx, userID, hash)
+	if err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
+	s.revokeSessions(uid, version)
 
 	s.logger.Info("密码已修改，该用户旧令牌全部失效", zap.String("user_id", userID))
 	return nil
 }
 
-// SendRegisterCode 向邮箱下发 6 位注册验证码。
-//
-// 与 SendResetCode 的关键差别：这里**不查**邮箱是否已注册，无论是否已存在都照发。
-// 原因是反过来会把接口变成账号枚举工具 —— 「发了」与「没发」两种响应就能探出
-// 某个邮箱是不是本站用户。已注册的邮箱即使拿到码也走不下去，Register 会在查重时 409。
+// SendRegisterCode 向邮箱发送注册码，原子抢占冷却；失败只释放本次仍拥有的状态。
+// 已注册邮箱也照常发送，账号查重仍由最终注册处理。
 func (s *AuthService) SendRegisterCode(ctx context.Context, email string) error {
-	if !strings.Contains(email, "@") {
+	if !validOTPEmail(email) {
 		return ErrTargetNotEmail
 	}
-
-	cooling, err := s.rdb.Exists(ctx, regCooldownKey(email)).Result()
+	keys := registerOTPKeys(email)
+	state, err := s.reserveOTP(ctx, keys)
 	if err != nil {
-		return fmt.Errorf("check cooldown: %w", err)
+		return err
 	}
-	if cooling > 0 {
-		return ErrCodeCooldown
-	}
-
-	code, err := randomDigits(6)
-	if err != nil {
-		return fmt.Errorf("generate code: %w", err)
-	}
-
-	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, regOtpKey(email), code, otpTTL)
-	pipe.Set(ctx, regCooldownKey(email), "1", otpCooldownTTL)
-	// 重新发码即重置失败计数，否则上一轮的失败会把新码直接判死
-	pipe.Del(ctx, regFailKey(email))
-	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("store code: %w", err)
-	}
-
-	// 审计只写不读，写失败不阻断发码
 	if err := s.codes.Create(ctx, &model.VerificationCode{
-		ID:        uuid.New(),
-		Target:    email,
-		Code:      code,
-		Type:      model.VerificationTypeRegister,
-		ExpiresAt: time.Now().Add(otpTTL),
+		ID: uuid.New(), Target: email, Code: state.code,
+		Type: model.VerificationTypeRegister, ExpiresAt: time.Now().Add(otpTTL),
 	}); err != nil {
 		s.logger.Warn("写入验证码审计行失败", zap.Error(err))
 	}
-
-	if err := s.sender.Send(ctx, email, code); err != nil {
-		if delErr := s.rdb.Del(ctx, regOtpKey(email), regCooldownKey(email)).Err(); delErr != nil {
-			s.logger.Error("下发失败后回滚验证码失败", zap.Error(delErr))
+	if err := s.sender.Send(ctx, email, state.code); err != nil {
+		if cleanupErr := s.clearOTP(ctx, keys, state.owner, true); cleanupErr != nil {
+			s.logger.Error("下发失败后清理验证码失败", zap.Error(cleanupErr))
 		}
 		return fmt.Errorf("send code: %w", err)
 	}
 	return nil
 }
 
-// ConsumeRegisterCode 校验注册验证码；校验通过即删除，保证一个码只能注册一次。
-//
-// 这里必须「校验通过才删」而不是「取出即删」：注册还可能因为昵称、密码强度、
-// 邮箱已占用等原因失败，取出即删会让用户每修一次表单就得重新收一封邮件。
-// 代价是码在成功注册前一直可用，由 5 分钟 TTL 与 5 次失败锁定兜住。
-func (s *AuthService) ConsumeRegisterCode(ctx context.Context, email, code string) error {
-	// 锁定判断放在比较之前：达到上限后即使输对也不放行
-	fails, err := s.rdb.Get(ctx, regFailKey(email)).Int()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return fmt.Errorf("read fail counter: %w", err)
+// ConsumeRegisterCode 校验注册码并返回归属；注册失败时仍可重试，不提前消费验证码。
+func (s *AuthService) ConsumeRegisterCode(ctx context.Context, email, code string) (string, error) {
+	if !validOTPEmail(email) {
+		return "", ErrCodeInvalid
 	}
-	if fails >= otpMaxFails {
-		return ErrTooManyTries
-	}
-
-	want, err := s.rdb.Get(ctx, regOtpKey(email)).Result()
-	if errors.Is(err, redis.Nil) {
-		// 不存在与已过期返回同一个错误，避免探测码是否曾下发
-		return ErrCodeInvalid
-	}
+	keys := registerOTPKeys(email)
+	state, err := s.readOTP(ctx, keys)
 	if err != nil {
-		return fmt.Errorf("read code: %w", err)
+		return "", err
 	}
-	// 定长比较，避免按字节短路带来的时序差异
-	if subtle.ConstantTimeCompare([]byte(want), []byte(code)) != 1 {
-		if _, err := incrWithTTL(ctx, s.rdb, regFailKey(email), otpFailTTL); err != nil {
-			s.logger.Warn("递增验证码失败计数失败", zap.Error(err))
-		}
-		return ErrCodeInvalid
+	if err := s.finishOTP(ctx, keys, state, matchesOTP(state, code), "", ""); err != nil {
+		return "", err
 	}
-	return nil
+	return state.owner, nil
 }
 
-// ClearRegisterCode 在账号创建成功后作废该邮箱的注册码。
-//
-// 与 ConsumeRegisterCode 分开调用，是为了让「码对了但注册失败」的用户
-// 不必重新收码；只有真的建成账号才让码失效。
-func (s *AuthService) ClearRegisterCode(ctx context.Context, email string) {
-	if err := s.rdb.Del(ctx, regOtpKey(email), regFailKey(email)).Err(); err != nil {
+// ClearRegisterCode 只在建号成功后清理已验证归属，迟到回调不得删除新发的验证码。
+func (s *AuthService) ClearRegisterCode(ctx context.Context, email, owner string) {
+	if !validOTPEmail(email) {
+		return
+	}
+	if err := s.clearOTP(ctx, registerOTPKeys(email), owner, false); err != nil {
 		s.logger.Warn("清除注册验证码失败", zap.Error(err))
 	}
 }

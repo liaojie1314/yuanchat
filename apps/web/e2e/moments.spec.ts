@@ -8,14 +8,14 @@
  */
 
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.describe("Moments", () => {
   test.beforeEach(async ({ page }) => {
     await setAuth(page);
     await waitForMSW(page);
-    await page.goto("/moments");
+    await gotoAuthenticated(page, "/moments");
   });
 
   test("moments page is accessible and renders the feed", async ({ page }) => {

@@ -8,7 +8,7 @@
  */
 
 import { test, expect } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 test.describe("Authenticated Navigation", () => {
@@ -18,34 +18,34 @@ test.describe("Authenticated Navigation", () => {
   });
 
   test("chat page renders after login", async ({ page }) => {
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
     await expect(page).toHaveURL(/\/chat/);
     // 侧边栏或底部导航存在（布局正常挂载）
     await expect(page.locator("nav").first()).toBeVisible();
   });
 
   test("contacts page is accessible", async ({ page }) => {
-    await page.goto("/contacts");
+    await gotoAuthenticated(page, "/contacts");
     await expect(page).toHaveURL(/\/contacts/);
   });
 
   test("favorites page is accessible", async ({ page }) => {
-    await page.goto("/favorites");
+    await gotoAuthenticated(page, "/favorites");
     await expect(page).toHaveURL(/\/favorites/);
   });
 
   test("sticker market page is accessible", async ({ page }) => {
-    await page.goto("/stickers");
+    await gotoAuthenticated(page, "/stickers");
     await expect(page).toHaveURL(/\/stickers/);
   });
 
   test("settings page is accessible", async ({ page }) => {
-    await page.goto("/settings");
+    await gotoAuthenticated(page, "/settings");
     await expect(page).toHaveURL(/\/settings/);
   });
 
   test("navigates between sections via sidebar links", async ({ page }) => {
-    await page.goto("/chat");
+    await gotoAuthenticated(page, "/chat");
 
     // 点击通讯录导航链接（桌面侧边栏的 title 属性或文本内容）
     await page.getByRole("link", { name: "通讯录" }).first().click();

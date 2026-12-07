@@ -3,7 +3,7 @@
  *
  * @description
  * 点消息头像后进入的只读资料页：顶部返回栏 + 头像、昵称、在线状态、个性签名、
- * 性别、元聊号（可复制）。资料按 userId 现拉 `fetchPublicProfile`，
+ * 性别、元聊号（可复制）。资料按 userId 现拉，
  * 因此对非好友（群成员、陌生人）同样可用，不依赖本地好友列表。
  *
  * 走详情面板的位置（手机整屏 / 平板抽屉 / 桌面第四栏），不再用居中浮层：
@@ -20,7 +20,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { fetchPublicProfile, usePresenceStore } from "@yuanchat/shared";
+import { usePresenceStore, useAuthStore, useContactStore } from "@yuanchat/shared";
 import type { PublicProfile } from "@yuanchat/shared";
 import { Avatar } from "../primitives/Avatar";
 import { copyText } from "../util/copyText";
@@ -47,12 +47,16 @@ export function UserProfileView({
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const online = usePresenceStore((s) => s.onlineIds.includes(userId));
+  const self = useAuthStore((s) => (s.user?.id === userId ? s.user : null));
+  const updated = useContactStore((s) => s.profiles[userId]);
 
   useEffect(() => {
     let alive = true;
     setProfile(null);
     setFailed(false);
-    void fetchPublicProfile(userId)
+    void useContactStore
+      .getState()
+      .loadProfile(userId)
       .then((p) => {
         if (alive) setProfile(p);
       })
@@ -64,7 +68,9 @@ export function UserProfileView({
     };
   }, [userId]);
 
-  const name = profile?.nickname ?? fallbackName ?? "";
+  // Store 按请求开始时的资料合并 HTTP 与推送，空头像也覆盖旧图。
+  const current = self ?? updated ?? profile;
+  const name = current?.nickname ?? fallbackName ?? "";
   const genderKey =
     profile?.gender === 1 || profile?.gender === 2 ? GENDER_KEY[profile.gender] : null;
 
@@ -98,7 +104,7 @@ export function UserProfileView({
         <div className="flex flex-col items-center pt-2">
           <Avatar
             name={name || "?"}
-            src={profile?.avatarUrl ?? undefined}
+            src={current?.avatarUrl}
             size="xl"
             presence={online ? "online" : "offline"}
           />

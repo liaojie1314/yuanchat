@@ -24,6 +24,8 @@ import {
   type AndroidUpdate,
 } from "@yuanchat/shared";
 import { FileProgressBar } from "../chat/FileProgressBar";
+import { Button } from "../primitives/Button";
+import { ReleaseNotes } from "./ReleaseNotes";
 
 /** 卡片状态机：检查 → 可更新 → 下载 → 校验/安装（或各种失败回落） */
 type Phase =
@@ -123,28 +125,26 @@ export function AndroidUpdateCard({ currentVersion, check, install }: Props) {
   const busy = phase === "checking" || phase === "downloading";
 
   return (
-    <div className="border-outline-variant bg-surface-container-low mb-6 rounded-lg border p-4">
+    <div className="border-outline-variant bg-surface-container-low mb-6 max-w-full min-w-0 rounded-lg border p-4 break-words">
       {/* 标题行：状态文案 + 主按钮，堆叠布局（手机端竖向空间充裕） */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-body-md text-on-surface font-medium">{t("ota.android.title")}</p>
 
         {phase === "available" || phase === "installing" ? (
-          <button
-            onClick={() => void handleInstall()}
-            className="bg-primary text-primary-on text-label-lg inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 font-medium"
-          >
-            <Download size={16} />
+          <Button onClick={() => void handleInstall()} className="max-w-full gap-1.5 px-3 py-2">
+            <Download size={16} className="shrink-0" />
             {t("ota.android.updateNow")}
-          </button>
+          </Button>
         ) : (
-          <button
+          <Button
+            variant="secondary"
             onClick={() => void handleCheck()}
             disabled={busy}
-            className="border-outline-variant text-on-surface hover:bg-surface-container text-label-lg inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 font-medium disabled:opacity-50"
+            className="max-w-full gap-1.5 px-3 py-2"
           >
             <RefreshCw size={16} className={phase === "checking" ? "animate-spin" : undefined} />
             {t("update.check")}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -164,17 +164,10 @@ export function AndroidUpdateCard({ currentVersion, check, install }: Props) {
         )}
       </p>
 
-      {/* 更新说明：服务端下发的 notes 是内容不是界面文案，直接展示不进 i18n */}
+      {/* 更新正文由两端共用的安全 Markdown 组件展示。 */}
       {(phase === "available" || phase === "installing") && update && (
         <div className="mt-3">
-          {update.notes.trim() !== "" && (
-            <>
-              <p className="text-label-lg text-on-surface font-medium">{t("ota.android.body")}</p>
-              <p className="text-body-sm text-on-surface-variant mt-1 whitespace-pre-wrap">
-                {update.notes}
-              </p>
-            </>
-          )}
+          <ReleaseNotes notes={update.notes} />
 
           {/* 安全机制说明常驻：首次安装系统必问「允许安装未知应用」 */}
           <p className="text-label-md text-on-surface-variant mt-3">
@@ -183,13 +176,14 @@ export function AndroidUpdateCard({ currentVersion, check, install }: Props) {
 
           {/* mandatory = 服务端要求必装，不给「稍后」 */}
           {!update.mandatory && (
-            <button
+            <Button
+              variant="secondary"
               onClick={dismiss}
               disabled={busy}
-              className="border-outline-variant text-on-surface hover:bg-surface-container text-label-lg mt-3 w-full rounded-lg border px-3 py-2 font-medium disabled:opacity-50"
+              className="mt-3 w-full px-3 py-2"
             >
               {t("ota.android.later")}
-            </button>
+            </Button>
           )}
         </div>
       )}

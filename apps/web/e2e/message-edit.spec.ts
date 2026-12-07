@@ -18,7 +18,7 @@
  *      请求不带该参数，E2E 无从触发；分支由 ChatWindow 的 code 分派 + 单测覆盖。
  */
 import { test, expect, type Page } from "@playwright/test";
-import { setAuth } from "./fixtures/auth.fixture";
+import { setAuth, gotoAuthenticated } from "./fixtures/auth.fixture";
 import { waitForMSW } from "./utils/msw";
 
 /** 历史 mock 里 version 1 那行的 editedAt（即「该版本被替换掉的时刻」），首版不该显示它 */
@@ -26,7 +26,7 @@ const V1_REPLACED_AT = "2026-09-05T09:58:00.000Z";
 
 /** 打开 demo 的「产品研发群」，等消息流渲染出自己发的文本气泡 */
 async function openFirstConversation(page: Page) {
-  await page.goto("/chat");
+  await gotoAuthenticated(page, "/chat");
   await page.getByRole("button", { name: /产品研发群/ }).click();
   await expect(page.locator('[data-kind="text"][data-self="true"]').first()).toBeVisible();
 }

@@ -2,7 +2,7 @@
  * useVoiceRecorder — 语音录制 Hook
  *
  * @description
- * MediaRecorder 采集 audio/webm，秒表驱动 UI，60s 自动截断。
+ * MediaRecorder 优先采集 WebM，其他平台保留实际容器，秒表驱动 UI，60s 自动截断。
  * 失败态分三种，调用方据此给出可操作的提示：
  * - denied：用户/系统拒绝授权（浏览器地址栏可改、安卓需去设置里放开）
  * - noDevice：设备上没有可用麦克风
@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const MAX_SECONDS = 60;
 
+/** 录音状态及可操作的授权、设备和兼容失败。 */
 export type VoiceRecorderState =
   | "idle"
   | "recording"
@@ -52,6 +53,7 @@ function classifyError(err: unknown): VoiceRecorderState {
   }
 }
 
+/** 录制、暂停或取消语音，停止时返回保留实际 MIME 的音频与秒数。 */
 export function useVoiceRecorder(): {
   state: VoiceRecorderState;
   seconds: number;
@@ -157,7 +159,9 @@ export function useVoiceRecorder(): {
     };
     recorder.onstop = () => {
       const duration = secondsRef.current;
-      const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+      const blob = new Blob(chunksRef.current, {
+        type: recorder.mimeType || chunksRef.current[0]?.type || "audio/webm",
+      });
       cleanup();
       setState("idle");
       const result = duration < 1 || blob.size === 0 ? null : { blob, duration };

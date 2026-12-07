@@ -13,7 +13,10 @@ import { BrowserRouter } from "react-router-dom";
 import "@yuanchat/design-system/i18n";
 import "@yuanchat/design-system/global.css";
 import { useThemeStore, initSentry, restoreSafeAreaTop } from "@yuanchat/shared";
+import { platform } from "@tauri-apps/plugin-os";
 import App from "./App";
+import { installVaultLifecycle } from "@yuanchat/shared/store/localStoreLifecycle";
+import { setLegacyNativeFiles } from "@yuanchat/shared/vault/legacySources";
 
 // 初始化 M3 主题（在 React 渲染前，避免首屏闪烁）
 useThemeStore.getState().applyTheme();
@@ -32,10 +35,18 @@ initSentry({
 // 监听来自注册窗口的登录成功事件
 // 桌面端注册在独立窗口中完成，完成后 emit "auth-success" 事件
 if ("__TAURI_INTERNALS__" in window) {
+  const os = platform();
+  if (os !== "android" && os !== "ios") {
+    // 在冒泡末端仅取消 WebView 默认菜单，保留消息菜单传播和键盘编辑行为。
+    document.addEventListener("contextmenu", (event) => event.preventDefault());
+  }
   import("@tauri-apps/api/event").then(({ listen }) => {
-    void listen("auth-success", () => {
-      // 注册成功后，主窗口跳转到聊天页
-      window.location.href = "/chat";
+    void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
+      if (getCurrentWindow().label !== "main") return;
+      void listen("auth-success", () => {
+        // 注册成功只交主窗切换，不能把搜索/通话子窗变成持久化聊天窗口。
+        window.location.href = "/chat";
+      });
     });
   });
 }
@@ -43,9 +54,24 @@ if ("__TAURI_INTERNALS__" in window) {
 async function bootstrap() {
   // 设置页首屏与下载记录恢复都要读取落盘能力，必须在挂载 React 前完成注入。
   if ("__TAURI_INTERNALS__" in window) {
+    const { installSessionRetirement } = await import("./auth/sessionRetirement");
+    installSessionRetirement();
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    if (getCurrentWindow().label === "main") {
+      // 子窗只处理各自的只读搜索/通话，主密钥和原生文件能力仅主窗安装。
+      const { installNativeVault } = await import("./vault/provider");
+      const { nativeLegacyFiles } = await import("./vault/files");
+      installNativeVault();
+      setLegacyNativeFiles(nativeLegacyFiles);
+      if (platform() !== "android" && platform() !== "ios") {
+        const { installVaultWindowAccess } = await import("./vault/windowAccess");
+        installVaultWindowAccess();
+      }
+    }
     const { installFileSink } = await import("./fileSink");
     installFileSink();
   }
+  installVaultLifecycle();
   // 开发阶段且 VITE_ENABLE_MOCK=true 时启动 MSW Mock Service Worker
   // 联调真实后端：VITE_ENABLE_MOCK=false pnpm --filter @yuanchat/desktop dev
   // 动态 import 确保 MSW 在 production build 中被 tree-shake

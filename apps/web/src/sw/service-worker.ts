@@ -5,7 +5,7 @@
  * @description
  * 两部分职责：
  * 1. **离线可用**：Workbox precache app shell + 运行时缓存
- *    （头像 CacheFirst / GET API NetworkFirst），导航请求离线回退 index.html
+ *    （公开头像 CacheFirst），导航请求离线回退 index.html
  * 2. **Web Push**：接收后端 VAPID 推送 → 弹系统通知 → 点击聚焦/打开对应会话
  *
  * 注意：dev 模式不注册本 SW（MSW 的 mockServiceWorker.js 占用根 scope）。
@@ -16,7 +16,7 @@ import {
   createHandlerBoundToURL,
 } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
-import { CacheFirst, NetworkFirst } from "workbox-strategies";
+import { CacheFirst } from "workbox-strategies";
 import { ExpirationPlugin } from "workbox-expiration";
 import { CacheableResponsePlugin } from "workbox-cacheable-response";
 
@@ -48,19 +48,36 @@ registerRoute(
   }),
 );
 
-// GET API：网络优先，5s 超时后回退缓存（离线可读上次的会话/联系人列表）
-registerRoute(
-  ({ url, request }: { url: URL; request: Request }) =>
-    request.method === "GET" && url.pathname.startsWith("/api/v1/"),
-  new NetworkFirst({
-    cacheName: "yuanchat-api-get",
-    networkTimeoutSeconds: 5,
-    plugins: [
-      new CacheableResponsePlugin({ statuses: [200] }),
-      new ExpirationPlugin({ maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 }),
-    ],
-  }),
-);
+// 旧 API CacheStorage 由解锁页面认证封存后逐条清理，activate 不删唯一来源。
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "vault-clients-check") return;
+  event.waitUntil(
+    (async () => {
+      const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const ready = await Promise.all(
+        pages
+          .filter((page) => page.url.startsWith(self.registration.scope))
+          .map(
+            (page) =>
+              new Promise<boolean>((resolve) => {
+                const channel = new MessageChannel();
+                const timer = setTimeout(() => {
+                  channel.port1.close();
+                  resolve(false);
+                }, 1500);
+                channel.port1.onmessage = (reply) => {
+                  clearTimeout(timer);
+                  channel.port1.close();
+                  resolve(reply.data?.version === 1);
+                };
+                page.postMessage({ type: "vault-client-version" }, [channel.port2]);
+              }),
+          ),
+      );
+      event.ports[0]?.postMessage({ version: 1, ready: ready.every(Boolean) });
+    })(),
+  );
+});
 
 // 新版本 SW 立即接管（registerType: autoUpdate 配合）
 self.addEventListener("install", () => {

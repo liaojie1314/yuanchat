@@ -5,9 +5,8 @@
  * Tauri 每个 WebviewWindow 是独立 JS 上下文：这个窗口里的 zustand store 是空的，
  * 与主窗口互不相通。所以本组件做两件窗口内的事：
  *
- * 1. **自拉本地源**：挂载时各调一次 `loadConversations()` / `loadFriends()`，
- *   「最近会话」与联系人/群聊的本地过滤分组才有数据；拉失败静默降级 ——
- *   本地两组空着，服务端源（searchMessages）照常可用，搜索不打折。
+ * 1. **REST 数据源**：挂载时读取会话与好友并只写本窗内存，不访问保险库。
+ *   失败时本地过滤分组为空，服务端搜索照常可用；旧会话的迟到结果不能回填。
  * 2. **自绘标题栏**：与主窗口 TitleBar 同款（h-8 / surface-container / 可拖拽
  *   region + 右上角关闭按钮）。窗口 `decorations:false`，没有这 32px 用户就没法
  *   拖动/关闭这个窗口。
@@ -20,7 +19,13 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useContactStore, useConversationStore } from "@yuanchat/shared";
+import {
+  fetchConversations,
+  fetchFriends,
+  useAuthStore,
+  useContactStore,
+  useConversationStore,
+} from "@yuanchat/shared";
 import { CommandPalette } from "./CommandPalette";
 import type { PaletteNavigateMeta } from "./CommandPalette";
 
@@ -39,19 +44,40 @@ interface Props {
 /** 原生搜索窗口的自绘标题栏和数据源，内容与 Web/手机搜索共用。 */
 export function SearchWindowHost({ onNavigate, onClose, conversationId }: Props) {
   const { t } = useTranslation();
+  const { user, sessionId, accessToken, isAuthenticated } = useAuthStore();
+  const identity = sessionId ?? accessToken;
+  const userId = user?.id;
 
-  // 独立 JS 上下文 store 为空：挂载即各拉一次本地源（各一次，不重复拉）。
-  // 失败静默降级为纯服务端搜索 —— 本地分组空着不该在窗口里弹错误噪音。
+  // 子窗不调用会触碰保险库的 Store 加载动作，REST 返回值只进入本窗内存。
   useEffect(() => {
-    void useConversationStore
-      .getState()
-      .loadConversations()
-      .catch(() => {});
-    void useContactStore
-      .getState()
-      .loadFriends()
-      .catch(() => {});
-  }, []);
+    useConversationStore.setState({ conversations: [], loading: !!identity });
+    useContactStore.setState({ friends: [], loading: !!identity });
+    if (!isAuthenticated || !userId || !identity) return;
+    let alive = true;
+    const current = () => {
+      const auth = useAuthStore.getState();
+      return (
+        alive && auth.isAuthenticated && auth.user?.id === userId && auth.isCurrentSession(identity)
+      );
+    };
+    void fetchConversations()
+      .then((conversations) => {
+        if (current()) useConversationStore.setState({ conversations, loading: false });
+      })
+      .catch(() => {
+        if (current()) useConversationStore.setState({ loading: false });
+      });
+    void fetchFriends()
+      .then((friends) => {
+        if (current()) useContactStore.setState({ friends, loading: false });
+      })
+      .catch(() => {
+        if (current()) useContactStore.setState({ loading: false });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isAuthenticated, userId, identity]);
 
   return (
     <div className="bg-surface app-screen flex min-h-0 flex-col overflow-hidden">

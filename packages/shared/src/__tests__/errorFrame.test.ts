@@ -15,6 +15,7 @@ import { applyErrorFrame } from "../hooks/useChatBootstrap";
 import { useMessageStore, setMessageMockMode } from "../store/messageStore";
 import { useToastStore } from "../store/toastStore";
 import { chatSocket } from "../ws/chatSocket";
+import { openStoreFixture, closeStoreFixture } from "../vault/__tests__/storeFixtures";
 
 const CONV = "c1";
 
@@ -37,15 +38,19 @@ function expectToastKey(key: string) {
 }
 
 describe("applyErrorFrame", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
+  beforeEach(async () => {
+    await openStoreFixture([CONV]);
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
     setMessageMockMode(false);
     useMessageStore.setState({ messagesByConv: {}, hasMoreByConv: {}, typingByConv: {} });
     useToastStore.setState({ toasts: [] });
-    vi.spyOn(chatSocket, "send").mockImplementation(() => {});
+    vi.spyOn(chatSocket, "send").mockReturnValue(true);
   });
 
   afterEach(() => {
+    closeStoreFixture();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });

@@ -21,14 +21,17 @@
  * @example
  * <ConversationList />
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, Plus, Bell, BellOff, Pin, PinOff, Users, UserPlus, ScanLine } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   applyConversationSetting,
+  assertVaultCurrent,
+  reportVaultFailure,
   reconcileConversation,
   useAuthStore,
   useConversationStore,
+  useVaultStore,
 } from "@yuanchat/shared";
 import type { Conversation } from "@yuanchat/shared";
 import { cn } from "@yuanchat/shared/utils";
@@ -75,7 +78,7 @@ type ContextMenuState = {
   y: number;
 };
 
-/** 快捷菜单外框尺寸（两项 + 上下内边距），仅用于贴边时收敛位置 */
+/** 首次布局尚未取得菜单尺寸时的定位兜底 */
 const CONTEXT_MENU_SIZE = { width: 144, height: 88 };
 
 /**
@@ -83,11 +86,22 @@ const CONTEXT_MENU_SIZE = { width: 144, height: 88 };
  *
  * @param x - 呼出点横坐标（视口坐标系）
  * @param y - 呼出点纵坐标（视口坐标系）
+ * @param width - 菜单实际宽度
+ * @param height - 菜单实际高度
  * @returns 可直接用作 fixed 定位的 left / top 像素值
  */
-function menuPosition(x: number, y: number): { left: number; top: number } {
-  const maxLeft = Math.max(8, window.innerWidth - CONTEXT_MENU_SIZE.width - 8);
-  const maxTop = Math.max(8, window.innerHeight - CONTEXT_MENU_SIZE.height - 8);
+function menuPosition(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { left: number; top: number } {
+  const maxLeft = Math.max(8, window.innerWidth - width - 8);
+  // 原生绘制表面保持全高，菜单不能定位到键盘覆盖区。
+  const viewH =
+    parseFloat(document.documentElement.style.getPropertyValue("--app-height")) ||
+    window.innerHeight;
+  const maxTop = Math.max(8, viewH - height - 8);
   return { left: Math.min(x, maxLeft), top: Math.min(y, maxTop) };
 }
 
@@ -117,11 +131,20 @@ export function ConversationList({
    * 而用户下拉的动机往往就是「我怀疑现在看到的不是最新的」。
    */
   const handleRefresh = useCallback(async () => {
-    await loadConversations();
-    const activeConv = useConversationStore.getState().activeId;
-    const uid = useAuthStore.getState().user?.id;
-    if (activeConv !== null && activeConv !== "" && uid !== undefined) {
-      await reconcileConversation(activeConv, uid);
+    const snapshot = useVaultStore.getState().snapshot;
+    if (snapshot.phase !== "ready" || !snapshot.context) return;
+    const context = snapshot.context;
+    try {
+      await loadConversations();
+      assertVaultCurrent(context);
+      const activeConv = useConversationStore.getState().activeId;
+      const uid = useAuthStore.getState().user?.id;
+      if (activeConv !== null && activeConv !== "" && uid === context.userId) {
+        await reconcileConversation(context, activeConv, uid);
+      }
+    } catch (error) {
+      reportVaultFailure(error, context);
+      throw error;
     }
   }, [loadConversations]);
 
@@ -132,6 +155,7 @@ export function ConversationList({
   // 位置按呼出坐标 fixed 定位。原来每个条目各自持有开关，
   // 于是能同时挂出多个菜单，且只会贴在条目自身右上角，与右键位置无关。
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   // 按住的是哪一条：条目在 touchstart 时登记，长按达成时据此开菜单
   const pressedConv = useRef<Conversation | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -153,6 +177,21 @@ export function ConversationList({
     const conv = pressedConv.current;
     if (conv) openContextMenu(conv, x, y);
   });
+
+  // 字号和翻译可能让菜单换行，首次绘制前按真实尺寸收敛，避免按钮落进键盘。
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!contextMenu || !menu) return;
+    const position = menuPosition(
+      contextMenu.x,
+      contextMenu.y,
+      menu.offsetWidth || CONTEXT_MENU_SIZE.width,
+      menu.offsetHeight || CONTEXT_MENU_SIZE.height,
+    );
+    if (position.left !== contextMenu.x || position.top !== contextMenu.y) {
+      setContextMenu({ ...contextMenu, x: position.left, y: position.top });
+    }
+  }, [contextMenu]);
 
   const hasUnread = conversations.some((c) => c.unreadCount > 0);
 
@@ -218,11 +257,15 @@ export function ConversationList({
     document.addEventListener("touchstart", closeUnlessEcho);
     document.addEventListener("scroll", closeIfScrolledAway, true);
     window.addEventListener("resize", close);
+    window.addEventListener("yuanchat:viewport", close);
+    window.visualViewport?.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", closeUnlessEcho);
       document.removeEventListener("touchstart", closeUnlessEcho);
       document.removeEventListener("scroll", closeIfScrolledAway, true);
       window.removeEventListener("resize", close);
+      window.removeEventListener("yuanchat:viewport", close);
+      window.visualViewport?.removeEventListener("resize", close);
     };
   }, [contextMenu, isTouchEcho]);
 
@@ -395,10 +438,15 @@ export function ConversationList({
       {contextMenu && (
         <div
           role="menu"
-          style={menuPosition(contextMenu.x, contextMenu.y)}
+          ref={menuRef}
+          style={{
+            left: contextMenu.x,
+            top: contextMenu.y,
+            maxHeight: "calc(var(--app-height, 100vh) - 16px)",
+          }}
           onMouseDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
-          className="bg-surface-container-high shadow-elevation-2 animate-fade-in fixed z-40 w-36 overflow-hidden rounded-lg py-1"
+          className="bg-surface-container-high shadow-elevation-2 animate-fade-in fixed z-40 w-36 overflow-y-auto rounded-lg py-1"
         >
           <MenuItem
             icon={contextMenu.conv.isPinned ? <PinOff size={17} /> : <Pin size={17} />}

@@ -28,20 +28,24 @@ import type { VideoMeta } from "../api/files";
 import { ApiError } from "../api/client";
 import { asServerMessageId, chatSocket } from "../ws/chatSocket";
 import type { ClientFrames } from "../ws/chatSocket";
-import { encryptFor } from "../crypto/e2eeManager";
-import { useAuthStore } from "./authStore";
+import { type E2EEContent } from "../crypto/e2eeManager";
+import type { ChunkManifest, VaultContext } from "../vault/types";
+import { currentVault, assertVaultCurrent } from "../vault/runtime";
+import { readVaultRow } from "../vault/writer";
+import { LIFECYCLE_ADDRESS } from "../vault/db";
+import { mergeHistoryMessage } from "../vault/history";
+import { getMessage } from "../localdb/messages";
+import { getOutbox } from "../localdb/outbox";
+import { reportVaultFailure } from "./localStoreLifecycle";
 import { useConversationStore } from "./conversationStore";
 import {
-  persistMessages,
+  persistHistoryPage as commitHistoryPage,
   hydrateMessages,
-  noteIncoming,
-  reconcileConversation,
   replayRecall,
   replayEdit,
   replayClear,
 } from "./messageLocalSync";
 import {
-  clearStagedOutboxFile,
   enqueueSend,
   readStagedOutboxFile,
   settleSend,
@@ -131,6 +135,14 @@ export interface ChatMessage {
   id: string;
   conversationId: string;
   kind: ChatMessageKind;
+  /** 本地结构化传输来源，不作为新字段发送给服务器。 */
+  transport?: "plain" | "e2ee" | "legacy-unknown";
+  /** 真实正文的可用性；提示文案由界面翻译，不能保存成正文。 */
+  availability?: "decrypted" | "unavailable";
+  /** 尚未成功解密的原传输内容，随受保护投影保存以便同一接收链处理。 */
+  encryptedContent?: E2EEContent;
+  /** 已认证的本地附件副本；文件名和随机代次只在受保护草稿中保存。 */
+  vaultFile?: ChunkManifest;
   /** 本地附件的上传 MIME，随出站草稿保留，重试从磁盘重建时使用。 */
   uploadMimeType?: string;
   /** 是否自己发送（决定气泡左右与配色） */
@@ -139,6 +151,8 @@ export interface ChatMessage {
   senderName?: string;
   /** 发送者用户 ID（点头像查看资料用；本地乐观条目不带，自己的资料走设置页） */
   senderId?: string;
+  /** 当前资料未知时使用的发送者头像快照；null 表示未设置头像。 */
+  senderAvatarUrl?: string | null;
   /** 文本内容（text / system 消息） */
   text?: string;
   /**
@@ -257,15 +271,15 @@ interface MessageState {
     convId: string,
     seq: number,
     timestamp: number,
-  ) => void;
-  /** WebSocket message.read：把自己 seq ≤ 给定值的消息标记为已读 */
+  ) => Promise<void>;
+  /** 按会话的已读水位同步本账号已送达的气泡。 */
   applyRead: (convId: string, seq: number) => void;
   /**
    * WebSocket message.recalled：把目标消息翻成撤回占位（清空 text）。
    * 非乐观更新——本端与他端都只在收到帧后调用，保证双端一致。
    * @param operatorName 撤回操作者昵称（预留给调用方拼列表预览，store 内不用）
    */
-  applyRecall: (convId: string, messageId: string, operatorName: string) => void;
+  applyRecall: (convId: string, messageId: string, operatorName: string) => Promise<void>;
   /**
    * WebSocket message.edited：就地替换一条消息的正文。
    *
@@ -276,7 +290,12 @@ interface MessageState {
    * @remarks 不做乐观翻转 —— 与 applyRecall 同姿态：本端保存后也等帧回来才更新，
    *   保证多端与收件人看到的时序一致。未命中的 id 原样返回，不产生新引用。
    */
-  applyEdited: (convId: string, messageId: string, text: string, editCount: number) => void;
+  applyEdited: (
+    convId: string,
+    messageId: string,
+    text: string,
+    editCount: number,
+  ) => Promise<void>;
   /**
    * WebSocket message.reaction：更新消息的 emoji 回应聚合。
    * @param mine 仅当操作者是自己时传 reacted（true/false）；他人操作传 undefined 保持原 mine
@@ -315,7 +334,7 @@ interface MessageState {
    * 单侧清空聊天记录（本人清空后本地即时生效，服务端已确认无需帧驱动）。
    * 清空后该会话置为空列表，且不再有更早历史可翻页。
    */
-  clearConversation: (convId: string) => void;
+  clearConversation: (convId: string) => Promise<void>;
 }
 
 // ========================================
@@ -359,11 +378,6 @@ const now = () =>
 
 const PAGE_SIZE = 30;
 
-function selfUserId(): string {
-  const user = useAuthStore.getState().user;
-  return user ? user.id : "";
-}
-
 /**
  * 取该会话「除自己外最落后的已读水位」。
  *
@@ -377,6 +391,7 @@ function othersReadSeqOf(conversationId: string): number {
   );
 }
 
+/** 消息流与交互状态；持久副作用在认证提交后发布。 */
 export const useMessageStore = create<MessageState>()((set, get) => ({
   messagesByConv: {},
   hasMoreByConv: {},
@@ -396,93 +411,119 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       set({ highlightMsgId: msgId });
       return;
     }
-    const existing = get().messagesByConv[convId] ?? [];
-    const found = existing.some((m) => m.id === msgId);
-    if (!found) {
-      try {
-        const { messages, hasMore } = await fetchMessages(
+    const ctx = currentVault();
+    const version = beginHistory(convId);
+    try {
+      if (!(get().messagesByConv[convId] ?? []).some((message) => message.id === msgId)) {
+        const page = await fetchMessages(
+          ctx,
           convId,
           seq + 1,
           PAGE_SIZE,
-          selfUserId(),
+          ctx.userId,
           othersReadSeqOf(convId),
         );
-        set((s) => ({
-          messagesByConv: { ...s.messagesByConv, [convId]: messages },
-          hasMoreByConv: { ...s.hasMoreByConv, [convId]: hasMore },
+        const stored = await persistHistoryPage(ctx, convId, page.messages);
+        await assertMessageContext(ctx);
+        if (!historyCurrent(convId, version)) return;
+        set((state) => ({
+          messagesByConv: {
+            ...state.messagesByConv,
+            [convId]: mergeVisible(
+              convId,
+              stored,
+              (state.messagesByConv[convId] ?? []).filter((message) => message.seq === undefined),
+            ),
+          },
+          hasMoreByConv: { ...state.hasMoreByConv, [convId]: page.hasMore },
         }));
-      } catch {
-        // 拉取失败时不跳转，静默忽略
-        return;
       }
+      assertVaultCurrent(ctx);
+      if (historyCurrent(convId, version)) set({ highlightMsgId: msgId });
+    } catch (error) {
+      reportVaultFailure(error, ctx);
     }
-    set({ highlightMsgId: msgId });
   },
-
   loadHistory: async (conversationId) => {
     if (mockMode) return;
-    // 短路判据取「进来之前内存里有没有**已确认**消息」。两处讲究：
-    // 1) 水合会把本地消息填进内存，若在水合之后再判空，第一次进会话就会被
-    //    自己刚填的数据挡住、永不打网络；
-    // 2) 判「已确认」而不是「非空」—— 冷启动恢复出来的 failed 气泡没有 seq，
-    //    算进来的话一条没发出去的消息会把整个会话的历史永久挡死。
-    const unconfirmed = (get().messagesByConv[conversationId] ?? []).filter(
-      (m) => typeof m.seq !== "number",
-    );
-    const hadConfirmed = (get().messagesByConv[conversationId] ?? []).length > unconfirmed.length;
-    if (!hadConfirmed) {
-      // 冷启动先渲染本地：断网时这是用户唯一能看到的内容
-      const local = await hydrateMessages(conversationId);
-      if (local.length > 0) {
-        set((s) => ({
-          messagesByConv: { ...s.messagesByConv, [conversationId]: [...local, ...unconfirmed] },
-        }));
-      }
-    }
-    if (hadConfirmed) return;
+    const ctx = currentVault();
+    const version = beginHistory(conversationId);
+    if ((get().messagesByConv[conversationId] ?? []).some((message) => message.seq !== undefined))
+      return;
     try {
-      const { messages, hasMore } = await fetchMessages(
+      const local = await hydrateMessages(ctx, conversationId);
+      await assertMessageContext(ctx);
+      if (!historyCurrent(conversationId, version)) return;
+      if (local.length)
+        set((state) => ({
+          messagesByConv: {
+            ...state.messagesByConv,
+            [conversationId]: mergeVisible(
+              conversationId,
+              local,
+              state.messagesByConv[conversationId] ?? [],
+            ),
+          },
+        }));
+      const page = await fetchMessages(
+        ctx,
         conversationId,
         0,
         PAGE_SIZE,
-        selfUserId(),
+        ctx.userId,
         othersReadSeqOf(conversationId),
       );
-      set((s) => ({
-        // 未确认条目（sending / failed）接在服务端历史之后：它们不在服务端，
-        // 整列表替换会把用户「没发出去」的那条悄悄抹掉
-        messagesByConv: { ...s.messagesByConv, [conversationId]: [...messages, ...unconfirmed] },
-        hasMoreByConv: { ...s.hasMoreByConv, [conversationId]: hasMore },
+      const stored = await persistHistoryPage(ctx, conversationId, page.messages);
+      await assertMessageContext(ctx);
+      if (!historyCurrent(conversationId, version)) return;
+      set((state) => ({
+        messagesByConv: {
+          ...state.messagesByConv,
+          [conversationId]: mergeVisible(
+            conversationId,
+            stored,
+            state.messagesByConv[conversationId] ?? [],
+          ),
+        },
+        hasMoreByConv: { ...state.hasMoreByConv, [conversationId]: page.hasMore },
       }));
-      persistMessages(conversationId, messages);
-    } catch {
-      // 历史加载失败不阻塞聊天（保持空列表，可通过重进会话重试）
+    } catch (error) {
+      reportVaultFailure(error, ctx);
     }
   },
-
   loadMore: async (conversationId) => {
     if (mockMode) return;
-    const existing = get().messagesByConv[conversationId] ?? [];
-    const oldest = existing.find((m) => typeof m.seq === "number");
-    if (!oldest || !oldest.seq) return;
+    const ctx = currentVault();
+    const version = beginHistory(conversationId);
+    const oldest = (get().messagesByConv[conversationId] ?? []).find(
+      (message) => message.seq !== undefined,
+    );
+    if (!oldest?.seq) return;
     try {
-      const { messages, hasMore } = await fetchMessages(
+      const page = await fetchMessages(
+        ctx,
         conversationId,
         oldest.seq,
         PAGE_SIZE,
-        selfUserId(),
+        ctx.userId,
         othersReadSeqOf(conversationId),
       );
-      set((s) => ({
+      const stored = await persistHistoryPage(ctx, conversationId, page.messages);
+      await assertMessageContext(ctx);
+      if (!historyCurrent(conversationId, version)) return;
+      set((state) => ({
         messagesByConv: {
-          ...s.messagesByConv,
-          [conversationId]: [...messages, ...(s.messagesByConv[conversationId] ?? [])],
+          ...state.messagesByConv,
+          [conversationId]: mergeVisible(
+            conversationId,
+            stored,
+            state.messagesByConv[conversationId] ?? [],
+          ),
         },
-        hasMoreByConv: { ...s.hasMoreByConv, [conversationId]: hasMore },
+        hasMoreByConv: { ...state.hasMoreByConv, [conversationId]: page.hasMore },
       }));
-      persistMessages(conversationId, messages);
-    } catch {
-      // 翻页失败保持现状，用户可再次触发
+    } catch (error) {
+      reportVaultFailure(error, ctx);
     }
   },
 
@@ -519,7 +560,7 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return clientMsgId;
     }
 
-    dispatchSend(conversationId, text, clientMsgId, get, {
+    dispatchSend(currentVault(), conversationId, text, clientMsgId, get, {
       replyToId: quote?.messageId,
       mentionIds: mentions?.map((m) => m.id),
     });
@@ -527,10 +568,12 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
   },
 
   sendImage: async (conversationId, file) => {
+    const ctx = currentVault();
     // 1. 压缩（gif 原样透传）；失败则不插入乐观消息（无法渲染无图气泡）
     let compressed: { blob: Blob; width: number; height: number };
     try {
       compressed = await compressImage(file);
+      await assertMessageContext(ctx);
     } catch {
       return;
     }
@@ -566,23 +609,16 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return;
     }
 
-    // 发送前把压缩后的字节落一份到应用私有目录：安卓重启后 blob URL 必然失效，
-    // 届时「重试」全靠这份磁盘副本（web 没有磁盘 sink，stageOutboxFile 内部直接跳过）。
-    // 等待落盘结束再上传/发帧，防止 ack 先清理、后台写盘后留下孤儿文件。
-    // 落盘失败仍按既有最佳努力策略发送；Web 无磁盘时直接跳过。
-    await stageOutboxFile(
-      clientMsgId,
-      new Uint8Array(await blob.arrayBuffer()),
-      STAGED_IMAGE_NAME,
-      blob.type,
-      msg,
-    ).catch(() => {});
-
-    // 3. 申请上传 URL → 直传 → WS image 帧（含对象 key），失败置 failed
-    await dispatchImageSend(conversationId, blob, width, height, clientMsgId, get);
+    try {
+      await stagePreparedFile(ctx, clientMsgId, blob, STAGED_IMAGE_NAME, blob.type, msg);
+      await dispatchImageSend(ctx, conversationId, blob, width, height, clientMsgId, get);
+    } catch (error) {
+      failOperation(ctx, conversationId, clientMsgId, error, get);
+    }
   },
 
   sendFile: async (conversationId, file) => {
+    const ctx = currentVault();
     const clientMsgId = newClientMsgId();
     const localUrl = URL.createObjectURL(file);
     const msg: ChatMessage = {
@@ -611,20 +647,16 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return;
     }
 
-    // 发送前落一份磁盘副本（键带 clientMsgId 前缀，文件名里的路径分隔符已替换），
-    // 重启后 blob 失效时重试从这里读回；必须等写盘结束才允许服务端 ack 清理。
-    await stageOutboxFile(
-      clientMsgId,
-      new Uint8Array(await file.arrayBuffer()),
-      file.name,
-      file.type,
-      msg,
-    ).catch(() => {});
-
-    await dispatchFileSend(conversationId, file, clientMsgId, get);
+    try {
+      await stagePreparedFile(ctx, clientMsgId, file, file.name, file.type, msg);
+      await dispatchFileSend(ctx, conversationId, file, clientMsgId, get);
+    } catch (error) {
+      failOperation(ctx, conversationId, clientMsgId, error, get);
+    }
   },
 
   sendVoice: async (conversationId, blob, duration) => {
+    const ctx = currentVault();
     const clientMsgId = newClientMsgId();
     const localUrl = URL.createObjectURL(blob);
     const msg: ChatMessage = {
@@ -653,19 +685,16 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return;
     }
 
-    // 发送前落一份磁盘副本（语音 ≤60s，体积小）：重启后重试从这里读回
-    await stageOutboxFile(
-      clientMsgId,
-      new Uint8Array(await blob.arrayBuffer()),
-      STAGED_VOICE_NAME,
-      blob.type,
-      msg,
-    ).catch(() => {});
-
-    await dispatchVoiceSend(conversationId, blob, duration, clientMsgId, get);
+    try {
+      await stagePreparedFile(ctx, clientMsgId, blob, STAGED_VOICE_NAME, blob.type, msg);
+      await dispatchVoiceSend(ctx, conversationId, blob, duration, clientMsgId, get);
+    } catch (error) {
+      failOperation(ctx, conversationId, clientMsgId, error, get);
+    }
   },
 
   sendVideo: async (conversationId, file) => {
+    const ctx = currentVault();
     const clientMsgId = newClientMsgId();
     // 乐观插入：宽高/时长此刻还未读出（元数据解码在 dispatch 里），
     // 先用 localUrl 占位——气泡据它渲染灰底 + 播放钮，点开即可播本地文件
@@ -674,6 +703,7 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       id: clientMsgId,
       conversationId,
       kind: "video",
+      uploadMimeType: file.type || "video/mp4",
       isSelf: true,
       video: {
         duration: 0,
@@ -702,7 +732,12 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return;
     }
 
-    await dispatchVideoSend(conversationId, file, clientMsgId, get);
+    try {
+      await stagePreparedFile(ctx, clientMsgId, file, file.name, msg.uploadMimeType!, msg);
+      await dispatchVideoSend(ctx, conversationId, file, clientMsgId, get);
+    } catch (error) {
+      failOperation(ctx, conversationId, clientMsgId, error, get);
+    }
   },
 
   sendSticker: (conversationId, sticker) => {
@@ -737,7 +772,8 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
       return;
     }
 
-    dispatchStickerSend(
+    void dispatchStickerSend(
+      currentVault(),
       conversationId,
       {
         stickerId: sticker.id,
@@ -751,201 +787,44 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
   },
 
   retrySend: (conversationId, messageId) => {
-    const msg = (get().messagesByConv[conversationId] ?? []).find((m) => m.id === messageId);
-    if (!msg) return;
-
-    // 图片：从本地 blob URL 重新取回压缩后的字节，整条流程（上传+发送）重跑
-    if (msg.kind === "image") {
-      const localUrl = msg.image?.localUrl;
-      if (!msg.image) {
-        reportRetryUnavailable(conversationId, messageId, get);
-        return;
-      }
-      get().setStatus(conversationId, messageId, "sending");
-      if (mockMode) {
-        setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
-        return;
-      }
-      const clientMsgId = msg.clientMsgId ?? messageId;
-      const w = msg.image?.width ?? 0;
-      const h = msg.image?.height ?? 0;
-      // blob 取不回（应用重启后必然如此）时回落发送前落的磁盘副本：
-      // 优先用草稿里的 MIME，旧副本才按魔数嗅探；副本丢失则如实报「本地文件已失效」。
-      const retryFromStaged = () =>
-        readStagedOutboxFile(clientMsgId, STAGED_IMAGE_NAME)
-          .then((bytes) =>
-            dispatchImageSend(
-              conversationId,
-              new Blob([bytes], { type: msg.uploadMimeType || sniffImageMime(bytes) }),
-              w,
-              h,
-              clientMsgId,
-              get,
-            ),
-          )
-          .catch(() => reportRetryUnavailable(conversationId, messageId, get));
-      if (!localUrl) {
-        void retryFromStaged();
-        return;
-      }
-      void fetch(localUrl)
-        .then((r) => r.blob())
-        .then((blob) => dispatchImageSend(conversationId, blob, w, h, clientMsgId, get))
-        .catch(retryFromStaged);
-      return;
-    }
-
-    // 文件：从 localUrl 取回字节重跑上传 + 发送（File 名从 file.name 还原）
-    if (msg.kind === "file") {
-      const localUrl = msg.file?.localUrl;
-      const fileName = msg.file?.name;
-      if (!fileName) {
-        reportRetryUnavailable(conversationId, messageId, get);
-        return;
-      }
-      get().setStatus(conversationId, messageId, "sending");
-      if (mockMode) {
-        setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
-        return;
-      }
-      const clientMsgId = msg.clientMsgId ?? messageId;
-      // 磁盘副本只有字节，必须恢复首次选择的 MIME，不能退成后端拒绝的 octet-stream。
-      const retryFromStaged = () =>
-        readStagedOutboxFile(clientMsgId, fileName)
-          .then((bytes) =>
-            dispatchFileSend(
-              conversationId,
-              new File([bytes], fileName, { type: msg.uploadMimeType }),
-              clientMsgId,
-              get,
-            ),
-          )
-          .catch(() => reportRetryUnavailable(conversationId, messageId, get));
-      if (!localUrl) {
-        void retryFromStaged();
-        return;
-      }
-      void fetch(localUrl)
-        .then((r) => r.blob())
-        .then((blob) =>
-          dispatchFileSend(
-            conversationId,
-            new File([blob], fileName, { type: msg.uploadMimeType || blob.type }),
-            clientMsgId,
-            get,
-          ),
-        )
-        .catch(retryFromStaged);
-      return;
-    }
-
-    // 语音：从 localUrl 取回 webm 字节重跑
-    if (msg.kind === "voice") {
-      const localUrl = msg.voice?.localUrl;
-      const duration = msg.voice?.seconds;
-      if (!duration) {
-        reportRetryUnavailable(conversationId, messageId, get);
-        return;
-      }
-      get().setStatus(conversationId, messageId, "sending");
-      if (mockMode) {
-        setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
-        return;
-      }
-      const clientMsgId = msg.clientMsgId ?? messageId;
-      // blob 取不回时回落磁盘副本，沿用原 MIME；旧副本按录音格式 webm 恢复。
-      const retryFromStaged = () =>
-        readStagedOutboxFile(clientMsgId, STAGED_VOICE_NAME)
-          .then((bytes) =>
-            dispatchVoiceSend(
-              conversationId,
-              new Blob([bytes], { type: msg.uploadMimeType || "audio/webm" }),
-              duration,
-              clientMsgId,
-              get,
-            ),
-          )
-          .catch(() => reportRetryUnavailable(conversationId, messageId, get));
-      if (!localUrl) {
-        void retryFromStaged();
-        return;
-      }
-      void fetch(localUrl)
-        .then((r) => r.blob())
-        .then((blob) => dispatchVoiceSend(conversationId, blob, duration, clientMsgId, get))
-        .catch(retryFromStaged);
-      return;
-    }
-
-    // 视频：从 localUrl 取回原始字节重跑（元数据与缩略图一并重算，与首发同一条路径）
-    if (msg.kind === "video") {
-      const localUrl = msg.video?.localUrl;
-      const name = msg.video?.name;
-      if (!localUrl || !name) {
-        reportRetryUnavailable(conversationId, messageId, get);
-        return;
-      }
-      get().setStatus(conversationId, messageId, "sending");
-      if (mockMode) {
-        setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
-        return;
-      }
-      const clientMsgId = msg.clientMsgId ?? messageId;
-      void fetch(localUrl)
-        .then((r) => r.blob())
-        .then((blob) =>
-          dispatchVideoSend(
-            conversationId,
-            new File([blob], name, { type: blob.type }),
-            clientMsgId,
-            get,
-          ),
-        )
-        .catch(() => reportRetryUnavailable(conversationId, messageId, get));
-      return;
-    }
-
-    // 贴纸：对象已在存储里，重试只需按原 client_msg_id 重发同一帧（无需重传字节）
-    if (msg.kind === "sticker") {
-      const st = msg.sticker;
-      if (!st?.stickerId || !st.key) return;
-      get().setStatus(conversationId, messageId, "sending");
-      if (mockMode) {
-        setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
-        return;
-      }
-      const clientMsgId = msg.clientMsgId ?? messageId;
-      dispatchStickerSend(
-        conversationId,
-        { stickerId: st.stickerId, key: st.key, width: st.width, height: st.height },
-        clientMsgId,
-        get,
-      );
-      return;
-    }
-
-    if (!msg.text) return;
+    const message = (get().messagesByConv[conversationId] ?? []).find(
+      (item) => item.id === messageId,
+    );
+    if (!message) return;
     get().setStatus(conversationId, messageId, "sending");
-
     if (mockMode) {
       setTimeout(() => get().setStatus(conversationId, messageId, "sent"), 700);
       return;
     }
-
-    dispatchSend(conversationId, msg.text, msg.clientMsgId ?? messageId, get, {
-      replyToId: msg.replyToId,
-      mentionIds: msg.mentions,
-    });
+    void retryPreparedMessage(currentVault(), message, get);
   },
 
-  receiveMessage: (msg) => {
+  receiveMessage: (incoming) => {
+    const msg = withReadStatus(incoming, othersReadSeqOf(incoming.conversationId));
     set((s) => {
       const list = s.messagesByConv[msg.conversationId] ?? [];
       // 去重：自己其他入口的回显（clientMsgId）或重复推送（id）
       const dup = list.some(
         (m) => m.id === msg.id || (msg.clientMsgId && m.clientMsgId === msg.clientMsgId),
       );
-      if (dup) return s;
+      if (dup) {
+        const old = list.find((m) => m.id === msg.id);
+        if (
+          !old ||
+          old.seq !== msg.seq ||
+          old.senderId !== msg.senderId ||
+          msg.transport !== "e2ee" ||
+          (old.availability !== "unavailable" && old.transport !== "legacy-unknown")
+        )
+          return s;
+        const merged = mergeHistoryMessage(old, msg, 0)!;
+        return {
+          messagesByConv: {
+            ...s.messagesByConv,
+            [msg.conversationId]: list.map((m) => (m.id === msg.id ? merged : m)),
+          },
+        };
+      }
       return {
         messagesByConv: {
           ...s.messagesByConv,
@@ -957,84 +836,83 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
           : { ...s.typingByConv, [msg.conversationId]: undefined },
       };
     });
-    // 双写本地 + 空洞探测。fire-and-forget：帧处理链保持同步。
-    persistMessages(msg.conversationId, [msg]);
-    if (typeof msg.seq === "number") {
-      void noteIncoming(msg.conversationId, msg.seq).then((gap) => {
-        // 发现空洞立即补齐：帧丢失或应用启动前的窗口都会造成跳号
-        if (gap) void reconcileConversation(msg.conversationId, selfUserId());
-      });
-    }
   },
 
-  applyAck: (clientMsgId, messageId, convId, seq, timestamp) => {
-    const timer = ackTimers.get(clientMsgId);
-    if (timer) {
-      clearTimeout(timer);
+  applyAck: async (clientMsgId, messageId, convId, seq, timestamp) => {
+    const ctx = currentVault();
+    beginHistory(convId);
+    try {
+      const pending = await getOutbox(ctx, clientMsgId);
+      const stored = await getMessage(ctx, messageId);
+      const memory = (get().messagesByConv[convId] ?? []).find(
+        (message) => message.clientMsgId === clientMsgId,
+      );
+      const base = (pending?.draft ?? stored?.dto ?? memory) as ChatMessage | undefined;
+      if (!base) return;
+      const confirmed: ChatMessage = {
+        ...base,
+        id: messageId,
+        clientMsgId,
+        conversationId: convId,
+        senderId: ctx.userId,
+        isSelf: true,
+        status: "sent",
+        seq,
+        time: formatMessageTime(new Date(timestamp).toISOString()),
+        dateKey: dateKeyOf(new Date(timestamp)),
+        createdAtMs: timestamp,
+        uploadMimeType: undefined,
+        vaultFile: undefined,
+      };
+      await settleSend(ctx, clientMsgId, confirmed);
+      const actual = await getMessage(ctx, messageId);
+      await assertMessageContext(ctx);
+      const timer = ackTimers.get(clientMsgId);
+      if (timer) clearTimeout(timer);
       ackTimers.delete(clientMsgId);
-    }
-    set((s) => ({
-      messagesByConv: {
-        ...s.messagesByConv,
-        [convId]: (s.messagesByConv[convId] ?? []).map((m) => {
-          if (m.clientMsgId !== clientMsgId) return m;
-          // 已确认：本地 blob 预览到此为止（新挂载据 key 签下载渲染），
-          // 撤销 object URL 释放内存并清除 localUrl，防长会话内 blob 无限堆积。
-          const image = revokeLocalPreview(m.image);
-          const file = revokeFileLocalUrl(m.file);
-          const voice = revokeVoiceLocalUrl(m.voice);
-          const video = revokeVideoLocalUrl(m.video);
-          return {
-            ...m,
-            // 本地 client id 提升为服务端 message id：撤回/去重以服务端 id 为准，
-            // clientMsgId 原样保留供 message.receive 自回显去重
-            id: messageId,
-            uploadMimeType: undefined,
-            status: "sent" as const,
-            seq,
-            time: formatMessageTime(new Date(timestamp).toISOString()),
-            dateKey: dateKeyOf(new Date(timestamp)),
-            createdAtMs: timestamp,
-            ...(image ? { image } : {}),
-            ...(file ? { file } : {}),
-            ...(voice ? { voice } : {}),
-            ...(video ? { video } : {}),
-          };
-        }),
-      },
-    }));
-    // ack 到达后该消息才有 seq，此刻才能落进 messages store；
-    // 出队与落库同事务完成，见 settleOutbox
-    const confirmed = (get().messagesByConv[convId] ?? []).find((m) => m.id === messageId);
-    if (confirmed !== undefined) {
-      settleSend(clientMsgId, confirmed);
-      // 发送成功即清掉发送前的磁盘副本（清理失败已被吞掉，最坏只是多占一点空间）。
-      // 副本名必须与发送时 stageOutboxFile 的实参一致（见 sendImage/sendFile/sendVoice）
-      const stagedName =
-        confirmed.kind === "file"
-          ? confirmed.file?.name
-          : confirmed.kind === "voice"
-            ? STAGED_VOICE_NAME
-            : confirmed.kind === "image"
-              ? STAGED_IMAGE_NAME
-              : undefined;
-      if (stagedName) void clearStagedOutboxFile(clientMsgId, stagedName);
+      if (!actual) return;
+      if (memory) {
+        revokeLocalPreview(memory.image);
+        revokeFileLocalUrl(memory.file);
+        revokeVoiceLocalUrl(memory.voice);
+        revokeVideoLocalUrl(memory.video);
+      }
+      set((state) => ({
+        messagesByConv: {
+          ...state.messagesByConv,
+          [convId]: mergeVisible(
+            convId,
+            [actual.dto as ChatMessage],
+            (state.messagesByConv[convId] ?? []).filter(
+              (message) => message.clientMsgId !== clientMsgId && message.id !== messageId,
+            ),
+          ),
+        },
+      }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
     }
   },
 
   applyRead: (convId, seq) =>
-    set((s) => ({
-      messagesByConv: {
-        ...s.messagesByConv,
-        [convId]: (s.messagesByConv[convId] ?? []).map((m) =>
-          m.isSelf && m.status === "sent" && typeof m.seq === "number" && m.seq <= seq
-            ? { ...m, status: "read" as const }
-            : m,
-        ),
-      },
-    })),
+    set((s) => {
+      const messages = s.messagesByConv[convId];
+      if (!messages) return s;
+      const next = messages.map((m) => withReadStatus(m, seq));
+      if (next.every((m, index) => m === messages[index])) return s;
+      return { messagesByConv: { ...s.messagesByConv, [convId]: next } };
+    }),
 
-  applyRecall: (convId, messageId, _operatorName) => {
+  applyRecall: async (convId, messageId, _operatorName) => {
+    const ctx = currentVault();
+    beginHistory(convId);
+    try {
+      await replayRecall(ctx, messageId);
+      await assertMessageContext(ctx);
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+      return;
+    }
     set((s) => {
       const list = s.messagesByConv[convId];
       if (!list || !list.some((m) => m.id === messageId)) return s;
@@ -1054,27 +932,27 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
         },
       };
     });
-    // 本地投影直接删行删 blob（撤回 = 访问撤销），占位气泡只存在于内存态。
-    // 刻意放在 set 之外、不受「列表里有没有这条」短路影响：消息可能已被保留
-    // 窗口淘汰出内存却仍躺在本地库里，那种情况下更必须删。
-    replayRecall(messageId);
   },
 
-  applyEdited: (convId, messageId, text, editCount) => {
-    set((s) => {
-      const list = s.messagesByConv[convId];
-      // 未命中直接返回原 state：Zustand 比较引用，返回新对象会让整条列表无谓重渲染
-      if (!list || !list.some((m) => m.id === messageId)) return s;
-      return {
+  applyEdited: async (convId, messageId, text, editCount) => {
+    const ctx = currentVault();
+    beginHistory(convId);
+    try {
+      await replayEdit(ctx, messageId, text, editCount);
+      const actual = await getMessage(ctx, messageId);
+      await assertMessageContext(ctx);
+      if (!actual) return;
+      set((state) => ({
         messagesByConv: {
-          ...s.messagesByConv,
-          [convId]: list.map((m) =>
-            m.id === messageId ? { ...m, text, edited: true, editCount } : m,
+          ...state.messagesByConv,
+          [convId]: (state.messagesByConv[convId] ?? []).map((message) =>
+            message.id === messageId ? (actual.dto as ChatMessage) : message,
           ),
         },
-      };
-    });
-    replayEdit(messageId, text, editCount);
+      }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    }
   },
 
   applyReaction: (convId, messageId, emoji, count, mine) =>
@@ -1100,15 +978,17 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
     })),
 
   setTyping: (convId, name) => {
+    const ctx = currentVault();
     const prev = typingTimers.get(convId);
     if (prev) clearTimeout(prev);
-    typingTimers.set(
-      convId,
-      setTimeout(() => {
-        typingTimers.delete(convId);
-        set((s) => ({ typingByConv: { ...s.typingByConv, [convId]: undefined } }));
-      }, TYPING_CLEAR_MS),
-    );
+    const timer = setTimeout(() => {
+      if (typingTimers.get(convId) !== timer) return;
+      typingTimers.delete(convId);
+      // 旧会话定时器不能清掉新账号同名会话的输入提示。
+      if (!contextCurrent(ctx)) return;
+      set((s) => ({ typingByConv: { ...s.typingByConv, [convId]: undefined } }));
+    }, TYPING_CLEAR_MS);
+    typingTimers.set(convId, timer);
     set((s) => ({ typingByConv: { ...s.typingByConv, [convId]: name } }));
   },
 
@@ -1150,22 +1030,32 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
     });
   },
 
-  clearConversation: (convId) => {
-    set((s) => ({
-      messagesByConv: { ...s.messagesByConv, [convId]: [] },
-      hasMoreByConv: { ...s.hasMoreByConv, [convId]: false },
-    }));
-    // 本地库同步清空并推进 clearedBeforeSeq —— 只清内存的话刷新就全回来了
-    replayClear(convId);
+  clearConversation: async (convId) => {
+    const ctx = currentVault();
+    beginHistory(convId);
+    clearing.add(convId);
+    try {
+      await replayClear(ctx, convId);
+      await assertMessageContext(ctx);
+      set((state) => ({
+        messagesByConv: { ...state.messagesByConv, [convId]: [] },
+        hasMoreByConv: { ...state.hasMoreByConv, [convId]: false },
+      }));
+    } catch (error) {
+      reportVaultFailure(error, ctx);
+    } finally {
+      clearing.delete(convId);
+    }
   },
 }));
 
 /** 经 WebSocket 发出 message.send 并挂 ack 超时（超时 → failed） */
 function dispatchSend(
+  ctx: VaultContext,
   conversationId: string,
   text: string,
   clientMsgId: string,
-  get: () => MessageState,
+  _get: () => MessageState,
   extras?: { replyToId?: string; mentionIds?: string[] },
 ) {
   // 帧结构由 ClientFrames["message.send"] 约束（原先是 Record<string, unknown>，
@@ -1180,76 +1070,55 @@ function dispatchSend(
   if (extras?.replyToId) payload.reply_to_id = asServerMessageId(extras.replyToId);
   if (extras?.mentionIds && extras.mentionIds.length > 0) payload.mentions = extras.mentionIds;
 
-  // E2EE：单聊且双方均已开启时改发密文。加密涉及网络（首次取 prekey
-  // bundle），故走异步分支；未开启/群聊/对方未启用时原样发明文。
-  void maybeEncryptAndSend(conversationId, text, payload, clientMsgId, get);
+  void sendWithOutbox(ctx, payload);
 }
 
-/**
- * 尝试加密后发送；任何「不适用 E2EE」的情形都回退明文。
- *
- * 唯一不回退的是 bundle 验签失败（可能存在中间人）——此时宁可发送
- * 失败也不能降级成明文，故标记该条消息 failed。
- */
-async function maybeEncryptAndSend(
-  conversationId: string,
-  text: string,
+/** 草稿和精确帧完成认证提交之后才发送，旧账号/锁定/已清空不继续发送。 */
+async function sendWithOutbox(
+  ctx: VaultContext,
   payload: ClientFrames["message.send"],
-  clientMsgId: string,
-  get: () => MessageState,
-) {
-  // ack 超时必须在 await 之前挂：encryptFor 首次给某对端发消息会去拉 prekey
-  // bundle（走 fetch，无超时），网络挂死时若等它 settle 才计时，消息会永久停在
-  // sending——既不 failed 也不出现重试按钮。提前挂表也安全：定时器回调只对仍是
-  // sending 的消息生效，下面 catch 分支置 failed 后它就是空操作。
-  armAckTimeout(conversationId, clientMsgId, get);
-
-  const selfId = getSelfId?.();
-  const peerId = getPeerId?.(conversationId);
-
-  if (selfId && peerId) {
-    try {
-      const encrypted = await encryptFor(selfId, peerId, text);
-      if (encrypted) {
-        payload.content = encrypted;
-      }
-    } catch {
-      // 验签失败等安全性错误：不降级明文，直接置失败让用户察觉
-      get().setStatus(conversationId, clientMsgId, "failed");
+): Promise<void> {
+  const convId = payload.conversation_id;
+  const cid = payload.client_msg_id;
+  try {
+    await assertMessageContext(ctx);
+    const draft = useMessageStore
+      .getState()
+      .messagesByConv[convId]?.find((message) => message.clientMsgId === cid);
+    if (!draft || clearing.has(convId) || draft.status === "sent" || draft.status === "read")
       return;
-    }
+    const prepared = await enqueueSend({
+      context: ctx,
+      draft,
+      peerId: getPeerId?.(convId),
+      payload,
+    });
+    await assertMessageContext(ctx);
+    const queued = await getOutbox(ctx, cid);
+    await assertMessageContext(ctx);
+    if (!queued?.payload) return;
+    const current = useMessageStore
+      .getState()
+      .messagesByConv[convId]?.find((message) => message.clientMsgId === cid);
+    if (!current || clearing.has(convId) || current.status === "sent" || current.status === "read")
+      return;
+    armAckTimeout(ctx, convId, cid, useMessageStore.getState);
+    chatSocket.send("message.send", prepared);
+  } catch (error) {
+    failOperation(ctx, convId, cid, error, useMessageStore.getState);
   }
-
-  sendWithOutbox(payload);
-}
-
-/**
- * 发一帧 message.send，并先把它记进离线待发队列。
- *
- * 入队与发送必须成对，故收敛成这一处：六条发送路径各自记一次极易漏，
- * 漏掉的那条在掉线重启后就是「用户以为发出去了、实际永远消失」。
- * 会话与幂等 id 直接取自载荷本身，不另传参，避免两处对不上。
- */
-function sendWithOutbox(payload: ClientFrames["message.send"]): void {
-  const message = useMessageStore
-    .getState()
-    .messagesByConv[payload.conversation_id]?.find((m) => m.clientMsgId === payload.client_msg_id);
-  enqueueSend(payload.conversation_id, payload.client_msg_id, payload, message);
-  chatSocket.send("message.send", payload);
 }
 
 /**
  * 会话上下文注入（避免 store 直接依赖 authStore/conversationStore 造成循环导入）。
  * 由 useChatBootstrap 在接线时提供；未注入时 E2EE 整体不启用。
  */
-let getSelfId: (() => string | undefined) | null = null;
 let getPeerId: ((conversationId: string) => string | undefined) | null = null;
 
 export function setE2EEContext(
-  selfIdGetter: () => string | undefined,
+  _selfIdGetter: () => string | undefined,
   peerIdGetter: (conversationId: string) => string | undefined,
 ) {
-  getSelfId = selfIdGetter;
   getPeerId = peerIdGetter;
 }
 
@@ -1258,6 +1127,7 @@ export function setE2EEContext(
  * 上传阶段任一失败置该消息为 failed（可重试）；ack 走既有 applyAck 复用文本回执路径。
  */
 async function dispatchImageSend(
+  ctx: VaultContext,
   conversationId: string,
   blob: Blob,
   width: number,
@@ -1268,9 +1138,13 @@ async function dispatchImageSend(
   let key: string;
   try {
     const ticket = await getUploadUrl(filenameForBlob(blob), blob.type, blob.size);
+    await assertMessageContext(ctx);
     await uploadToTicket(ticket, blob, blob.type);
+    await assertMessageContext(ctx);
     key = ticket.objectKey;
   } catch (e) {
+    if (!contextCurrent(ctx)) return;
+    reportVaultFailure(e, ctx);
     // 消息可能在上传期间被重试重置为 sending：仅当仍是该乐观条目时翻 failed
     const pending = (get().messagesByConv[conversationId] ?? []).find(
       (m) => m.clientMsgId === clientMsgId,
@@ -1286,12 +1160,11 @@ async function dispatchImageSend(
   // 回填对象 key（乐观 → 确认的一部分）：ack 后本地副本失效时可据 key 签下载渲染
   writeBackImageKey(conversationId, clientMsgId, key);
 
-  sendWithOutbox({
+  await sendWithOutbox(ctx, {
     conversation_id: conversationId,
     content: { type: "image", key, width, height, size: blob.size },
     client_msg_id: clientMsgId,
   });
-  armAckTimeout(conversationId, clientMsgId, get);
 }
 
 /**
@@ -1416,6 +1289,7 @@ function uploadErrorKey(e: unknown): string {
  * 失败置 failed 并按真实原因 toast（见 {@link uploadErrorKey}）。
  */
 async function dispatchFileSend(
+  ctx: VaultContext,
   conversationId: string,
   file: File | Blob,
   clientMsgId: string,
@@ -1426,9 +1300,13 @@ async function dispatchFileSend(
   let key: string;
   try {
     const ticket = await getUploadUrl(name, contentType, file.size);
+    await assertMessageContext(ctx);
     await uploadToTicket(ticket, file, contentType);
+    await assertMessageContext(ctx);
     key = ticket.objectKey;
   } catch (e) {
+    if (!contextCurrent(ctx)) return;
+    reportVaultFailure(e, ctx);
     const pending = (get().messagesByConv[conversationId] ?? []).find(
       (m) => m.clientMsgId === clientMsgId,
     );
@@ -1450,19 +1328,19 @@ async function dispatchFileSend(
     },
   }));
 
-  sendWithOutbox({
+  await sendWithOutbox(ctx, {
     conversation_id: conversationId,
     content: { type: "file", key, name, size: file.size },
     client_msg_id: clientMsgId,
   });
-  armAckTimeout(conversationId, clientMsgId, get);
 }
 
 /**
- * 语音发送：直传 webm → 发 WS voice 帧（key + duration + size）。
+ * 语音发送：保留录音容器 MIME → 发 WS voice 帧（key + duration + size）。
  * 失败置 failed；ack 后 revoke localUrl（与图片/文件同路径）。
  */
 async function dispatchVoiceSend(
+  ctx: VaultContext,
   conversationId: string,
   blob: Blob,
   duration: number,
@@ -1471,10 +1349,25 @@ async function dispatchVoiceSend(
 ) {
   let key: string;
   try {
-    const ticket = await getUploadUrl("voice.webm", "audio/webm", blob.size);
-    await uploadToTicket(ticket, blob, "audio/webm");
+    // 票据与 PUT 使用容器 base，codec 参数与原始 MIME 仍保留在 Blob/草稿。
+    const mime = (blob.type || "audio/webm").split(";")[0].trim().toLowerCase();
+    const extension =
+      (
+        {
+          "audio/mp4": "m4a",
+          "audio/ogg": "ogg",
+          "audio/wav": "wav",
+          "audio/mpeg": "mp3",
+        } as Record<string, string>
+      )[mime] ?? "webm";
+    const ticket = await getUploadUrl(`voice.${extension}`, mime, blob.size);
+    await assertMessageContext(ctx);
+    await uploadToTicket(ticket, blob, mime);
+    await assertMessageContext(ctx);
     key = ticket.objectKey;
   } catch (e) {
+    if (!contextCurrent(ctx)) return;
+    reportVaultFailure(e, ctx);
     const pending = (get().messagesByConv[conversationId] ?? []).find(
       (m) => m.clientMsgId === clientMsgId,
     );
@@ -1495,12 +1388,11 @@ async function dispatchVoiceSend(
     },
   }));
 
-  sendWithOutbox({
+  await sendWithOutbox(ctx, {
     conversation_id: conversationId,
     content: { type: "voice", key, duration, size: blob.size },
     client_msg_id: clientMsgId,
   });
-  armAckTimeout(conversationId, clientMsgId, get);
 }
 
 /** 视频体积上限（字节）：与服务端 upload.max_size 默认值一致，超限本地即拦 */
@@ -1519,6 +1411,7 @@ const MAX_VIDEO_DURATION_SEC = 120;
  * - 视频先传、缩略图后传：帧里两个 key 的取用顺序与之一致，便于对照排查。
  */
 async function dispatchVideoSend(
+  ctx: VaultContext,
   conversationId: string,
   file: File,
   clientMsgId: string,
@@ -1526,6 +1419,7 @@ async function dispatchVideoSend(
 ) {
   /** 置该乐观条目为 failed 并提示（消息可能已被重试重置，故按 clientMsgId 现查） */
   const fail = (messageKey: string) => {
+    if (!contextCurrent(ctx)) return;
     const pending = (get().messagesByConv[conversationId] ?? []).find(
       (m) => m.clientMsgId === clientMsgId,
     );
@@ -1542,6 +1436,7 @@ async function dispatchVideoSend(
   let meta: VideoMeta;
   try {
     meta = await extractVideoMeta(file);
+    await assertMessageContext(ctx);
   } catch {
     fail("chat.video.readFailed");
     return;
@@ -1556,10 +1451,14 @@ async function dispatchVideoSend(
   let thumbKey: string;
   try {
     const videoTicket = await getUploadUrl(file.name, contentType, file.size);
+    await assertMessageContext(ctx);
     await uploadToTicket(videoTicket, file, contentType);
+    await assertMessageContext(ctx);
     key = videoTicket.objectKey;
     const thumbTicket = await getUploadUrl("thumb.jpg", "image/jpeg", meta.thumbnail.size);
+    await assertMessageContext(ctx);
     await uploadToTicket(thumbTicket, meta.thumbnail, "image/jpeg");
+    await assertMessageContext(ctx);
     thumbKey = thumbTicket.objectKey;
   } catch {
     fail("chat.video.sendFailed");
@@ -1588,7 +1487,7 @@ async function dispatchVideoSend(
     },
   }));
 
-  sendWithOutbox({
+  await sendWithOutbox(ctx, {
     conversation_id: conversationId,
     content: {
       type: "video",
@@ -1602,7 +1501,6 @@ async function dispatchVideoSend(
     },
     client_msg_id: clientMsgId,
   });
-  armAckTimeout(conversationId, clientMsgId, get);
 }
 
 /**
@@ -1612,13 +1510,14 @@ async function dispatchVideoSend(
  *   （四项缺一或宽高 ≤ 0 服务端即回 400）。首发与重试共用本函数，避免两处各写一份漂移。
  *   与 image/file/voice 不同，贴纸对象已在存储里，无需上传字节，故为同步函数。
  */
-function dispatchStickerSend(
+async function dispatchStickerSend(
+  ctx: VaultContext,
   conversationId: string,
   sticker: { stickerId: string; key: string; width: number; height: number },
   clientMsgId: string,
-  get: () => MessageState,
+  _get: () => MessageState,
 ) {
-  sendWithOutbox({
+  await sendWithOutbox(ctx, {
     conversation_id: conversationId,
     content: {
       type: "sticker",
@@ -1629,15 +1528,22 @@ function dispatchStickerSend(
     },
     client_msg_id: clientMsgId,
   });
-  armAckTimeout(conversationId, clientMsgId, get);
 }
 
 /** 挂 ack 超时定时器：ACK_TIMEOUT_MS 内未收到回执则置 failed */
-function armAckTimeout(conversationId: string, clientMsgId: string, get: () => MessageState) {
+function armAckTimeout(
+  ctx: VaultContext,
+  conversationId: string,
+  clientMsgId: string,
+  get: () => MessageState,
+) {
+  const previous = ackTimers.get(clientMsgId);
+  if (previous) clearTimeout(previous);
   ackTimers.set(
     clientMsgId,
     setTimeout(() => {
       ackTimers.delete(clientMsgId);
+      if (!contextCurrent(ctx)) return;
       const list = get().messagesByConv[conversationId] ?? [];
       const pending = list.find((m) => m.clientMsgId === clientMsgId && m.status === "sending");
       if (pending) get().setStatus(conversationId, pending.id, "failed");
@@ -1657,4 +1563,207 @@ function filenameForBlob(blob: Blob): string {
     default:
       return "img.jpg";
   }
+}
+
+const historyVersions = new Map<string, number>();
+const clearing = new Set<string>();
+function beginHistory(convId: string): number {
+  const next = (historyVersions.get(convId) ?? 0) + 1;
+  historyVersions.set(convId, next);
+  return next;
+}
+function historyCurrent(convId: string, version: number): boolean {
+  return historyVersions.get(convId) === version;
+}
+function contextCurrent(ctx: VaultContext): boolean {
+  try {
+    assertVaultCurrent(ctx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function assertMessageContext(ctx: VaultContext): Promise<void> {
+  await readVaultRow(ctx, LIFECYCLE_ADDRESS);
+  assertVaultCurrent(ctx);
+}
+/** 消息行只保存送达，明细视图根据已认证会话水位计算是否已读。 */
+function withReadStatus(message: ChatMessage, readSeq: number): ChatMessage {
+  if (
+    !message.isSelf ||
+    message.seq === undefined ||
+    (message.status !== "sent" && message.status !== "read")
+  )
+    return message;
+  const status = message.seq <= readSeq ? "read" : "sent";
+  return message.status === status ? message : { ...message, status };
+}
+
+function mergeVisible(
+  convId: string,
+  incoming: ChatMessage[],
+  current: ChatMessage[],
+): ChatMessage[] {
+  const result = [...incoming];
+  for (const message of current)
+    if (
+      !result.some(
+        (item) =>
+          item.id === message.id || (item.clientMsgId && item.clientMsgId === message.clientMsgId),
+      )
+    )
+      result.push(message);
+  const readSeq = othersReadSeqOf(convId);
+  return result
+    .map((message) => withReadStatus(message, readSeq))
+    .sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
+}
+async function persistHistoryPage(
+  ctx: VaultContext,
+  convId: string,
+  messages: ChatMessage[],
+): Promise<ChatMessage[]> {
+  return commitHistoryPage(ctx, convId, messages, "explicit");
+}
+async function stagePreparedFile(
+  ctx: VaultContext,
+  id: string,
+  blob: Blob,
+  name: string,
+  mime: string,
+  draft: ChatMessage,
+): Promise<void> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  await assertMessageContext(ctx);
+  await stageOutboxFile(ctx, id, bytes, name, mime, draft);
+  await assertMessageContext(ctx);
+}
+function failOperation(
+  ctx: VaultContext,
+  convId: string,
+  cid: string,
+  error: unknown,
+  get: () => MessageState,
+): void {
+  if (!contextCurrent(ctx)) return;
+  reportVaultFailure(error, ctx);
+  if (!contextCurrent(ctx)) return;
+  const message = (get().messagesByConv[convId] ?? []).find(
+    (item) => item.clientMsgId === cid || item.id === cid,
+  );
+  if (!message || message.status === "sent" || message.status === "read") return;
+  const reason = uploadErrorKey(error);
+  get().setStatus(convId, message.id, "failed", reason);
+  showToast("error", i18n.t(reason));
+}
+async function retryPreparedMessage(
+  ctx: VaultContext,
+  message: ChatMessage,
+  get: () => MessageState,
+): Promise<void> {
+  const cid = message.clientMsgId ?? message.id;
+  const convId = message.conversationId;
+  try {
+    const row = await getOutbox(ctx, cid);
+    await assertMessageContext(ctx);
+    if (row?.payload) {
+      await sendWithOutbox(ctx, row.payload as ClientFrames["message.send"]);
+      return;
+    }
+    if (message.kind === "text") {
+      dispatchSend(ctx, convId, message.text ?? "", cid, get, {
+        replyToId: message.replyToId,
+        mentionIds: message.mentions,
+      });
+      return;
+    }
+    if (message.kind === "sticker") {
+      const sticker = message.sticker;
+      if (sticker?.stickerId && sticker.key)
+        await dispatchStickerSend(
+          ctx,
+          convId,
+          {
+            stickerId: sticker.stickerId,
+            key: sticker.key,
+            width: sticker.width,
+            height: sticker.height,
+          },
+          cid,
+          get,
+        );
+      return;
+    }
+    let blob: Blob;
+    const fileName =
+      message.file?.name ??
+      message.video?.name ??
+      (message.kind === "voice" ? STAGED_VOICE_NAME : STAGED_IMAGE_NAME);
+    if (row?.vaultFile || message.vaultFile) {
+      const bytes = await readStagedOutboxFile(ctx, cid, fileName);
+      await assertMessageContext(ctx);
+      blob = new Blob([bytes], {
+        type:
+          message.uploadMimeType ||
+          (message.kind === "image"
+            ? sniffImageMime(bytes)
+            : message.kind === "voice"
+              ? "audio/webm"
+              : "application/octet-stream"),
+      });
+    } else {
+      const url =
+        message.image?.localUrl ??
+        message.file?.localUrl ??
+        message.voice?.localUrl ??
+        message.video?.localUrl;
+      if (!url) {
+        reportRetryUnavailable(convId, message.id, get);
+        return;
+      }
+      const response = await fetch(url);
+      await assertMessageContext(ctx);
+      blob = await response.blob();
+      await assertMessageContext(ctx);
+    }
+    if (message.kind === "image" && message.image)
+      await dispatchImageSend(
+        ctx,
+        convId,
+        blob,
+        message.image.width,
+        message.image.height,
+        cid,
+        get,
+      );
+    else if (message.kind === "file" && message.file)
+      await dispatchFileSend(
+        ctx,
+        convId,
+        new File([blob], message.file.name, { type: message.uploadMimeType || blob.type }),
+        cid,
+        get,
+      );
+    else if (message.kind === "voice" && message.voice)
+      await dispatchVoiceSend(ctx, convId, blob, message.voice.seconds, cid, get);
+    else if (message.kind === "video" && message.video?.name)
+      await dispatchVideoSend(
+        ctx,
+        convId,
+        new File([blob], message.video.name, { type: message.uploadMimeType || blob.type }),
+        cid,
+        get,
+      );
+  } catch (error) {
+    failOperation(ctx, convId, cid, error, get);
+  }
+}
+/** 锁定/退出立即取消消息定时器，旧回调不能改新作用域。 */
+export function clearMessageTimers(): void {
+  for (const timer of ackTimers.values()) clearTimeout(timer);
+  for (const timer of typingTimers.values()) clearTimeout(timer);
+  ackTimers.clear();
+  typingTimers.clear();
+  historyVersions.clear();
+  clearing.clear();
 }

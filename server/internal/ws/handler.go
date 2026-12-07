@@ -147,7 +147,7 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 改密后 token_version 递增，早先签发的 access 令牌不得再建立连接。
-	// 建连是低频动作，这一次查库可接受；REST 侧不做同样校验（见迁移 014 的说明）。
+	// 与 REST 共用同一权威来源，未知/封禁账号也会被读取器拒绝。
 	// 读不到版本号时一律拒绝，不放行。
 	current, err := h.versions.TokenVersion(r.Context(), claims.UserID)
 	if err != nil {
@@ -172,8 +172,9 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := &Client{
-		userID:   claims.UserID,
-		deviceID: claims.DeviceID,
+		userID:       claims.UserID,
+		deviceID:     claims.DeviceID,
+		tokenVersion: claims.TokenVersion,
 		// 连接级唯一标识：通话信令按它点对点定址（device_id 是平台标签，多设备同值）
 		connID:  uuid.New(),
 		conn:    conn,
@@ -188,6 +189,15 @@ func (h *Handler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "too many connections"))
 		_ = conn.Close()
+		return
+	}
+
+	// 首次查版本与注册之间可能发生改密；注册后再检查，失败时主动清理未启动 pump 的连接。
+	current, err = h.versions.TokenVersion(r.Context(), claims.UserID)
+	if err != nil || current != claims.TokenVersion {
+		h.hub.Unregister(client)
+		close(client.send)
+		client.closeRevoked()
 		return
 	}
 
@@ -286,16 +296,17 @@ func (h *Handler) handleSend(c *Client, env *Envelope) {
 	}
 
 	receive, err := Encode(TypeMessageReceive, ReceivePayload{
-		MessageID:      result.Message.ID,
-		ConversationID: p.ConversationID,
-		SenderID:       c.userID,
-		SenderNickname: result.SenderNickname,
-		Content:        p.Content,
-		Seq:            result.Message.Seq,
-		Timestamp:      ts,
-		ReplyToID:      p.ReplyToID,
-		Mentions:       result.MentionedMembers,
-		ClientMsgID:    p.ClientMsgID,
+		MessageID:       result.Message.ID,
+		ConversationID:  p.ConversationID,
+		SenderID:        c.userID,
+		SenderNickname:  result.SenderNickname,
+		SenderAvatarURL: result.SenderAvatarURL,
+		Content:         p.Content,
+		Seq:             result.Message.Seq,
+		Timestamp:       ts,
+		ReplyToID:       p.ReplyToID,
+		Mentions:        result.MentionedMembers,
+		ClientMsgID:     p.ClientMsgID,
 	})
 	if err == nil {
 		h.hub.SendToUsers(result.MemberIDs, receive)
@@ -506,20 +517,27 @@ func (h *Handler) handleRead(c *Client, env *Envelope) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
-	memberIDs, err := h.msgSvc.MarkRead(ctx, c.userID, p.ConversationID, p.Seq)
+	result, err := h.msgSvc.MarkRead(ctx, c.userID, p.ConversationID, p.Seq)
+	if errors.Is(err, service.ErrInvalidReadSeq) {
+		c.sendError(400, "invalid message.read seq", "")
+		return
+	}
 	if err != nil {
 		h.logger.Warn("mark read failed", zap.Error(err), zap.String("user_id", c.userID.String()))
 		return
 	}
 
-	// 推给全部成员（含读者自己的其他设备，用于多端未读数同步）
-	receipt, err := Encode(TypeMessageRead, ReadReceiptPayload{
-		ConversationID: p.ConversationID,
-		UserID:         c.userID,
-		Seq:            p.Seq,
-	})
-	if err == nil {
-		h.hub.SendToUsers(memberIDs, receipt)
+	// 按接收者水位分组投递到账号的全部连接，含读者自己的其他设备。
+	for _, audience := range result.Audiences {
+		receipt, err := Encode(TypeMessageRead, ReadReceiptPayload{
+			ConversationID:   p.ConversationID,
+			UserID:           c.userID,
+			Seq:              result.Seq,
+			OthersMinReadSeq: audience.OthersMinReadSeq,
+		})
+		if err == nil {
+			h.hub.SendToUsers(audience.UserIDs, receipt)
+		}
 	}
 }
 

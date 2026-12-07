@@ -7,14 +7,20 @@ import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@yuanchat/ui";
 import { listUsers, banUser, unbanUser, resetUserAvatar, type AdminUser } from "../api";
 import { usePagedQuery } from "../hooks/usePagedQuery";
-import { SearchBox, DataTable, Pager, EmptyRow, SkeletonRows } from "../components/Table";
+import { SearchBox, DataTable, Pager } from "../components/Table";
 
+/** 检索用户并执行账号治理操作。 */
 export function UsersPage() {
   const { t } = useTranslation();
   // 举报列表深链 /users?q=<target_id>：初始搜索词取 URL 参数（后端支持按 ID 精确匹配）
   const [searchParams] = useSearchParams();
-  const { q, search, page, setPage, list, total, totalPages, loading, refresh } =
-    usePagedQuery<AdminUser>((query, p) => listUsers(query, p), 20, 0, searchParams.get("q") ?? "");
+  const query = usePagedQuery<AdminUser>(
+    (query, p) => listUsers(query, p),
+    20,
+    0,
+    searchParams.get("q") ?? "",
+  );
+  const { q, search, page, setPage, list, total, totalPages, loading, refresh } = query;
   const [banTarget, setBanTarget] = useState<AdminUser | null>(null);
   const [avatarTarget, setAvatarTarget] = useState<AdminUser | null>(null);
 
@@ -42,10 +48,7 @@ export function UsersPage() {
         <SearchBox value={q} onChange={search} placeholder={t("admin.users.searchPlaceholder")} />
       </div>
 
-      <DataTable headers={headers}>
-        {/* 翻页 / 搜索时旧行留在原位，只有首屏（还没有任何行）才上骨架 */}
-        {loading && list.length === 0 && <SkeletonRows cols={headers.length} lines={2} />}
-        {!loading && list.length === 0 && <EmptyRow colSpan={headers.length} />}
+      <DataTable headers={headers} query={query} skeletonLines={2}>
         {list.map((u) => (
           <tr
             key={u.id}
@@ -105,7 +108,13 @@ export function UsersPage() {
         ))}
       </DataTable>
 
-      <Pager page={page} totalPages={totalPages} total={total} onPage={setPage} />
+      <Pager
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        onPage={setPage}
+        disabled={loading && total === null}
+      />
 
       <ConfirmDialog
         open={banTarget !== null}

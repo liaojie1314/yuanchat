@@ -51,6 +51,7 @@ const (
 	TypeFriendRemoved       = "friend.removed"
 	TypeRoleChanged         = "conversation.role_changed"
 	TypePong                = "pong" // 应用层心跳响应
+	TypeUserProfileUpdated  = "user.profile_updated"
 
 	// ---- 通话信令 ----
 	TypeCallIncoming = "call.incoming"
@@ -60,6 +61,13 @@ const (
 	// TypeMomentsActivity 朋友圈互动推送
 	TypeMomentsActivity = "moments.activity"
 )
+
+// UserProfileUpdatedPayload 只广播公开昵称与头像，空头像必须显式发送以清除旧图。
+type UserProfileUpdatedPayload struct {
+	ID        uuid.UUID `json:"id"`
+	Nickname  string    `json:"nickname"`
+	AvatarURL *string   `json:"avatar_url"`
+}
 
 // FriendRemovedPayload 好友关系解除推送（删好友双向下发）。
 // FriendID 为被删好友的用户 ID；接收端据此清理本地联系人 + 隐藏相关单聊会话。
@@ -321,6 +329,8 @@ type ReceivePayload struct {
 	ReplyToID      *uuid.UUID     `json:"reply_to_id,omitempty"`
 	Mentions       []uuid.UUID    `json:"mentions,omitempty"`
 	ClientMsgID    string         `json:"client_msg_id,omitempty"`
+	// SenderAvatarURL 供尚未加载联系人资料的接收端渲染头像；旧客户端可忽略。
+	SenderAvatarURL *string `json:"sender_avatar_url,omitempty"`
 }
 
 // ReadReceiptPayload 已读进度推送，推给会话其他成员。
@@ -328,6 +338,8 @@ type ReadReceiptPayload struct {
 	ConversationID uuid.UUID `json:"conversation_id"`
 	UserID         uuid.UUID `json:"user_id"`
 	Seq            int64     `json:"seq"`
+	// OthersMinReadSeq 是群聊中排除接收者后的最小已读水位，0 与缺省含义不同。
+	OthersMinReadSeq *int64 `json:"others_min_read_seq,omitempty"`
 }
 
 // TypingEventPayload 正在输入推送，推给会话其他成员。
