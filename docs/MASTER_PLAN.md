@@ -1362,6 +1362,11 @@ OTA版本优先级已按标准SemVer修复：预发布可升级到同号稳定�
 
 同日完成 Android 启动画面。Android 35 x86_64 调试 APK 的明暗两种冷启动均从系统启动屏进入 WebView，再进入登录页。旧 Android 启动资源通过编译，iOS 仅有共享页面回归。见[移动端冷启动机制](FEATURE_MECHANISMS.md#163-移动端冷启动画面)。
 
+2026-12-07 正式发布 v0.7.2。合入 `main` 的 `dev` 提交 `2347819` 已通过全量本地和远端 CI，
+发版前已在本地构建 Linux Deb、AppImage、RPM 和 Android ARM64 包。`release-it` 发布的标签和
+远端 `main` 指向 `217cb72`。GitHub 五项打包均通过，20 个发布附件及七项桌面更新条目的地址
+和签名已核对。生产服务待迁移。[开发分支 CI](https://github.com/liaojie1314/yuanchat/actions/runs/47331512234) · [发布作业](https://github.com/liaojie1314/yuanchat/actions/runs/47776383860) · [安装包](https://github.com/liaojie1314/yuanchat/releases/tag/v0.7.2)
+
 2026-11-25 收尾：按用户最新决定，字号调整已整体移除，侧栏字形裁剪已修复源码及 Web 回归；字体与本轮停止边界见[默认排版及验收暂停记录](superpowers/research/2026-11-25-typography-and-vault-pause.md)。保险库接线已在 `923e749` 完整提交，真实普通/E2EE收发与浏览器冷开、200MiB分块和本地保留窗口资源测量已验；冻结接管、新 Native 迁移/系统钥匙及生产 SW 等 Task5 出口仍未完成，保险库与多标签债不核销。用户要求在当前子 agent 收口后汇报并停止，未继续管理、下载等后续组，未合并、推送、发版或部署。
 
 2026-11-14 续作：本节已核销 6 项（认证 3 项、Linux Opus 1 项、改密弹窗与遮罩 1 项、桌面默认右键菜单 1 项）。

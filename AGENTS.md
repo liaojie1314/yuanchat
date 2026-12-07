@@ -38,7 +38,11 @@
 
 已实现的能力（代码路径与协议细节见 `docs/CHAT_API.md`、`docs/ARCHITECTURE.md`）：
 
-最新正式交付（2026-11-07）：v0.7.1 已通过 release-it 发布，GitHub 五个平台打包作业及
+最新正式交付（2026-12-07）为 v0.7.2。release-it 发版提交、远端 `main` 与标签一致。
+GitHub 五项打包、20 个发布附件和七项桌面更新条目均已核对，生产服务待迁移。
+详见 `docs/MASTER_PLAN.md` 技术债集中复核的发版记录。
+
+2026-11-07 正式交付：v0.7.1 已通过 release-it 发布，GitHub 五个平台打包作业及
 `dev` 的 `f3df364` CI 均通过，生产三类应用镜像为 0.7.1、数据库迁移到 023。
 Linux 官方 AppImage 与 Android 官方 0.7.0 → 0.7.1 的服务器 OTA 安装已完成；
 Android GitHub 兜底另以修复源码的本地 0.7.0 QA 包验证两次主源失败、真实下载、
