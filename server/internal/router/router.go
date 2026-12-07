@@ -100,6 +100,7 @@ func Setup(
 	msgH := handler.NewMessageHandler(msgSvc, hub, logger)
 	contactH := handler.NewContactHandler(contactSvc, hub, logger)
 	convH := handler.NewConversationHandler(convSvc, hub, logger)
+	draftH := handler.NewConversationDraftHandler(convRepo, hub, logger)
 	fileH := handler.NewFileHandler(st, cfg.Upload, logger)
 	// 对象级读授权（download-url）：key 必须被请求者可见的消息或其可用贴纸引用。
 	// 未注入时 handler 对私有对象一律拒绝（fail closed），故这里必须接上。
@@ -138,7 +139,7 @@ func Setup(
 	// 版本分发：未注入时相关端点明确返 503，不静默把发布关掉
 	adminSvc.SetReleaseRepo(releaseRepo)
 
-	e2eeH := handler.NewE2EEHandler(repository.NewE2EERepository(db), logger)
+	e2eeH := handler.NewE2EEHandler(repository.NewE2EERepository(db), hub, logger)
 
 	// 贴纸发送校验：WS 帧里的 sticker_id 必须属于发送者收藏，或属于一个可用表情包
 	//（未下架、未被打标，且为官方包或发送者已添加的包），
@@ -405,6 +406,8 @@ func Setup(
 		chat.GET("/conversations/:id/members", convH.Members)
 		chat.PATCH("/conversations/:id", convH.Rename)
 		chat.PUT("/conversations/:id/settings", convH.UpdateSettings)
+		chat.GET("/conversations/:id/draft", draftH.Get)
+		chat.PUT("/conversations/:id/draft", draftH.Put)
 		chat.POST("/conversations/:id/members", convH.Invite)
 		chat.DELETE("/conversations/:id/members/:userId", convH.Kick)
 		chat.POST("/conversations/:id/leave", convH.Leave)

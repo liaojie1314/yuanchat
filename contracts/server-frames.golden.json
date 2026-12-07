@@ -13,6 +13,18 @@
   ],
   "cases": [
     {
+      "name": "conversation.draft_updated 本人草稿版本变更",
+      "frame": {
+        "type": "conversation.draft_updated",
+        "payload": {
+          "conversation_id": "22222222-2222-4222-8222-222222222222",
+          "member_id": "55555555-5555-4555-8555-555555555555",
+          "revision": 2,
+          "cloud_allowed": false
+        }
+      }
+    },
+    {
       "name": "message.edited 文本消息编辑",
       "frame": {
         "type": "message.edited",

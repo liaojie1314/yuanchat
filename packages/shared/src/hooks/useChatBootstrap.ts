@@ -27,6 +27,7 @@ import { useAuthStore } from "../store/authStore";
 import { useContactStore } from "../store/contactStore";
 import { useConversationStore, type Conversation } from "../store/conversationStore";
 import { useMomentsStore } from "../store/momentsStore";
+import { applyComposerDraftUpdate, reconcileComposerDrafts } from "../store/draftStore";
 import { setE2EEContext, setMessageMockMode, useMessageStore } from "../store/messageStore";
 import { decryptFrom } from "../crypto/e2eeManager";
 import { captureException } from "../observability/sentry";
@@ -313,6 +314,10 @@ function wireSocket() {
         .updateConversation(p.conversation_id, conversationUpdatePatch(p));
     },
 
+    "conversation.draft_updated": (p) => {
+      applyComposerDraftUpdate(p.conversation_id, p.member_id, p.revision, p.cloud_allowed);
+    },
+
     "conversation.removed": async (p) => {
       const ctx = currentVault();
       await useConversationStore.getState().removeConversation(p.conversation_id);
@@ -392,6 +397,7 @@ function wireSocket() {
     await flushOutbox(ctx, (payload) =>
       chatSocket.send("message.send", payload as ClientFrames["message.send"]),
     );
+    void reconcileComposerDrafts(ctx, useConversationStore.getState().activeId ?? undefined);
   };
   chatSocket.onFrameError = (error) => reportVaultFailure(error);
   chatSocket.onForeground = reconcileOnForeground;
