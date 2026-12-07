@@ -1,5 +1,52 @@
 # 更新日志
 
+## [0.7.2](https://github.com/liaojie1314/yuanchat/compare/v0.7.1...v0.7.2) (2026-12-07)
+
+### Bug Fixes
+
+- **admin:** show media and separate list and rollout failures ([d3273b5](https://github.com/liaojie1314/yuanchat/commit/d3273b5795cfbe5d4310abe9d0d18d04b66777fc))
+- **android:** locate downloads and select compatible APKs ([cf0773a](https://github.com/liaojie1314/yuanchat/commit/cf0773a5c686aa54c7a14d83012a7358e22631bc))
+- **auth:** preserve offline sessions and platform navigation ([4690b56](https://github.com/liaojie1314/yuanchat/commit/4690b5660b07964b16adb55c5994c23d29628203))
+- **auth:** revoke stale sessions and serialize verification codes ([516ba4e](https://github.com/liaojie1314/yuanchat/commit/516ba4e85587a54085bbca1f4c84656300baeadb))
+- **calls:** adapt Linux VP8 bitrate to receiver loss ([5cbe10f](https://github.com/liaojie1314/yuanchat/commit/5cbe10fb692e0eb379a38666ff2cb4873ab4ab69))
+- **calls:** declare Opus RTP channel parameters before negotiation ([3b3a3bd](https://github.com/liaojie1314/yuanchat/commit/3b3a3bdaf7e3ad9d14b03491dd371b2876d49b74))
+- **calls:** load system GStreamer in AppImage helper ([2c2c8fe](https://github.com/liaojie1314/yuanchat/commit/2c2c8fe6dbbd83629939bb34c58791d7f42f78a7))
+- **calls:** release the Linux camera when disabled ([fee3e80](https://github.com/liaojie1314/yuanchat/commit/fee3e802c3bccfa1a89a35d099728e05db359d2d))
+- **chat:** synchronize group read receipts ([a505d97](https://github.com/liaojie1314/yuanchat/commit/a505d97d0db9533e5493111bbeebeb2e794ac342))
+- **ci:** avoid shared coverage worker contention ([4f9546c](https://github.com/liaojie1314/yuanchat/commit/4f9546c5d575627bc5685d46a2f7318bad354194))
+- **desktop:** suppress default webview context menus ([32f660f](https://github.com/liaojie1314/yuanchat/commit/32f660fd4c918dab9cb87158b153bd7134543882))
+- **dialog:** cover the full app viewport ([2664ee1](https://github.com/liaojie1314/yuanchat/commit/2664ee1ee4ee8beb102c2d2c2ad594f326389ca3))
+- **download:** keep attachment feedback and installer rows compact ([be292fd](https://github.com/liaojie1314/yuanchat/commit/be292fdad5d08e7987a2dcb9ddf9cf2f1d0a69dd))
+- **mobile:** synchronize keyboard layout and extend immersive headers ([a3f4e21](https://github.com/liaojie1314/yuanchat/commit/a3f4e21a881d3b0e66d236491e8e6005626acad7))
+- **moderation:** handle profile status text ([b7f3e46](https://github.com/liaojie1314/yuanchat/commit/b7f3e467dc1d334730636cf290ad5999aaaf4f5c))
+- **moments:** anchor unread count beside the bell ([d3e13ce](https://github.com/liaojie1314/yuanchat/commit/d3e13cee467c1a6573c73459bc865fa137691718))
+- **moments:** show the complete unread badge ([e71bf7d](https://github.com/liaojie1314/yuanchat/commit/e71bf7dac9a41320a100feee5c2a1dfcb5a049c8))
+- **profile:** synchronize current avatars and order concurrent updates ([57bed24](https://github.com/liaojie1314/yuanchat/commit/57bed245c6cf281bb3848db31409f77aad40c7a1))
+- **search:** focus the existing conversation window ([c8427f5](https://github.com/liaojie1314/yuanchat/commit/c8427f5b8b07144357b01bcde43d7125e38c09df))
+- **settings:** align the local protection cards ([f7b23b8](https://github.com/liaojie1314/yuanchat/commit/f7b23b89e20ef00f37ef8475bf4d05af9380f5a2))
+- **stickers:** keep pagination stable across equal timestamps ([4e97c55](https://github.com/liaojie1314/yuanchat/commit/4e97c55131402c055735dd349d87ac02a32b98c6))
+- **theme:** apply scrim colors and numeric font scales ([6574232](https://github.com/liaojie1314/yuanchat/commit/65742329d3d1170d1cd9e53cd652930b5933bec8))
+- **ui:** calibrate font sizes and preserve typography scaling ([0a8c686](https://github.com/liaojie1314/yuanchat/commit/0a8c6864a087753b86c2781d8343232fc35e4cd9))
+- **ui:** restore fixed typography and unclipped sidebar labels ([a74973d](https://github.com/liaojie1314/yuanchat/commit/a74973d6bd7b0a393531f428897f5f0ee565d70c))
+- **updates:** render safe release notes across clients ([3ef5c49](https://github.com/liaojie1314/yuanchat/commit/3ef5c497db8c561871ae6cae51c09e8c1890a74d))
+- **vault:** move legacy data choices into account settings ([3af8b91](https://github.com/liaojie1314/yuanchat/commit/3af8b910b5e890dba821f79fce097d96d8f266b8))
+- **vault:** preserve legacy data during desktop migration ([ee8727f](https://github.com/liaojie1314/yuanchat/commit/ee8727f79fd2bde1e2e3142ad881d5c64057e344))
+- **vault:** release native storage locks when guards drop ([8478d01](https://github.com/liaojie1314/yuanchat/commit/8478d01a07192985c46579b36115f161eaaa7df1))
+
+### Features
+
+- **calls:** choose a Linux camera with app controls ([059d463](https://github.com/liaojie1314/yuanchat/commit/059d4633848cd3f7a0c44770f9e5d3a47735b481))
+- **mobile:** add Android cold-start screen ([83d422c](https://github.com/liaojie1314/yuanchat/commit/83d422cdf24ca3ec1d70cf96142d6157d0f42926))
+- **vault:** add authenticated storage and fenced writes ([5122f0d](https://github.com/liaojie1314/yuanchat/commit/5122f0d22a2121b37a665887ffb29b437b7f0394))
+- **vault:** integrate protected messaging and lifecycle ([923e749](https://github.com/liaojie1314/yuanchat/commit/923e74928fdb025bc697b0a82809f69eb405c9ba))
+- **vault:** migrate legacy storage without data loss ([1ec1c5d](https://github.com/liaojie1314/yuanchat/commit/1ec1c5d9b9eb7abf86a995a52a8bd1b920871f58))
+- **vault:** protect native keys and staged file chunks ([795adc5](https://github.com/liaojie1314/yuanchat/commit/795adc5afb86dd483392ad465ef78820332bd629))
+
+### Performance Improvements
+
+- **chat:** batch conversation peers and message previews ([12504e1](https://github.com/liaojie1314/yuanchat/commit/12504e1c1610eea0f0b7e64dc6665cec70e00c4b))
+- **stickers:** freeze marketplace previews and unload distant covers ([fb18ac4](https://github.com/liaojie1314/yuanchat/commit/fb18ac43db44696cc14aee329b3046f74cffb2ac))
+
 ## [0.7.1](https://github.com/liaojie1314/yuanchat/compare/v0.7.0...v0.7.1) (2026-11-07)
 
 ### Bug Fixes
