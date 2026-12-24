@@ -197,7 +197,7 @@
   "chat.filter.mentions": "@나",
   "chat.section.pinned": "고정됨",
   "chat.section.all": "모든 대화",
-  "chat.draft.conflict": "다른 기기에서 초안이 변경되었습니다. 유지할 버전을 선택하세요.",
+  "chat.draft.conflict": "다른 기기에서 초안이 변경되었습니다.",
   "chat.draft.useCloud": "클라우드 버전 사용",
   "chat.draft.keepLocal": "이 기기의 버전 유지",
   "chat.draft.localOnly": "초안은 이 기기에만 저장됩니다.",

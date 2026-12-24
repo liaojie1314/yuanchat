@@ -197,7 +197,7 @@
   "chat.filter.mentions": "@我",
   "chat.section.pinned": "置顶",
   "chat.section.all": "全部会话",
-  "chat.draft.conflict": "另一台设备更新了这份草稿。请选择要保留的版本。",
+  "chat.draft.conflict": "另一台设备更新了这份草稿",
   "chat.draft.useCloud": "使用云端版本",
   "chat.draft.keepLocal": "保留本机版本",
   "chat.draft.localOnly": "草稿仅保存在当前设备。",

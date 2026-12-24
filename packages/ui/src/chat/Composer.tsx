@@ -18,9 +18,11 @@
  * @param onCancelEdit - 退出编辑态（提示条的取消按钮与 Esc 键触发）
  * @param onSaveEdit - 保存编辑（编辑态下替代 onSend；回车与发送按钮两条入口都走这里）
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AtSign,
+  CloudAlert,
+  CloudOff,
   Image as ImageIcon,
   Images,
   Mic,
@@ -58,6 +60,7 @@ import {
   mentionTokenBefore,
   repairMentionDeletion,
 } from "@yuanchat/shared/utils";
+import { Button } from "../primitives/Button";
 import { EmojiPicker } from "./EmojiPicker";
 import { MentionPicker } from "./MentionPicker";
 import { VoiceRecorderBar } from "./VoiceRecorderBar";
@@ -570,15 +573,26 @@ export function Composer({
     </div>
   );
 
-  /** 编辑态提示条（两种布局共用）：说明正在编辑 + 取消入口 */
+  // 两个版本始终成组换行，避免窄窗只把第二个操作挤到下一行。编辑已发消息时隐藏普通草稿。
+  const draftHintId = useId();
+  const draftActionClass = cn(
+    "min-w-0 rounded-md px-3 py-1 text-[13px] leading-5",
+    compact ? "min-h-[44px]" : "min-h-[32px]",
+  );
   const draftBar = !editingMessageId &&
     draft &&
     (draft.conflict || draft.failed || (draft.localOnly && draft.text)) && (
       <div
-        className="text-on-surface-variant flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pt-2 text-xs"
-        aria-live="polite"
+        role="group"
+        aria-labelledby={draftHintId}
+        className="text-on-surface-variant mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 px-2 text-[13px] leading-5"
       >
-        <span>
+        <span id={draftHintId} role="status" className="flex min-w-0 items-center gap-2">
+          {draft.conflict ? (
+            <CloudAlert aria-hidden="true" size={18} className="text-primary shrink-0" />
+          ) : (
+            <CloudOff aria-hidden="true" size={16} className="shrink-0" />
+          )}
           {draft.conflict
             ? t("chat.draft.conflict")
             : draft.failed
@@ -586,35 +600,42 @@ export function Composer({
               : t("chat.draft.localOnly")}
         </span>
         {draft.conflict && activeId && (
-          <>
-            <button
+          <div className={cn("grid min-w-0 grid-cols-2 gap-2", compact && "w-full")}>
+            <Button
               type="button"
-              className="text-primary"
+              variant="secondary"
+              className={draftActionClass}
               onClick={() => void resolveComposerDraft(activeId, false)}
             >
               {t("chat.draft.useCloud")}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="text-primary"
+              variant="ghost"
+              className={cn(
+                draftActionClass,
+                "bg-primary-container text-primary-on-container hover:bg-primary-container/75",
+              )}
               onClick={() => void resolveComposerDraft(activeId, true)}
             >
               {t("chat.draft.keepLocal")}
-            </button>
-          </>
+            </Button>
+          </div>
         )}
         {!draft.conflict && draft.failed && activeId && (
-          <button
+          <Button
             type="button"
-            className="text-primary"
+            variant="secondary"
+            className={draftActionClass}
             onClick={() => void openComposerDraft(activeId)}
           >
             {t("common.retry")}
-          </button>
+          </Button>
         )}
       </div>
     );
 
+  /** 编辑态提示条（两种布局共用）：说明正在编辑 + 取消入口 */
   const editingBar = editingMessageId && (
     <div
       data-testid="composer-editing-hint"

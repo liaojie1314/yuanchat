@@ -197,7 +197,7 @@
   "chat.filter.mentions": "@自分",
   "chat.section.pinned": "ピン留め",
   "chat.section.all": "すべての会話",
-  "chat.draft.conflict": "別の端末で下書きが更新されました。残すバージョンを選んでください。",
+  "chat.draft.conflict": "別の端末で下書きが更新されました。",
   "chat.draft.useCloud": "クラウド版を使用",
   "chat.draft.keepLocal": "この端末の版を残す",
   "chat.draft.localOnly": "下書きはこの端末にのみ保存されます。",
