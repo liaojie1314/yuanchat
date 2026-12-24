@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Android 12 起由系统决定启动画面何时退场。 -->
+    <!-- Android 12 起由系统绘制启动标识，首屏可绘制后由活动移除启动视图。 -->
     <style name="Theme.yuanchat_desktop.Starting" parent="Theme.yuanchat_desktop">
         <item name="android:windowSplashScreenBackground">@color/startup_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>

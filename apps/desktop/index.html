@@ -32,6 +32,20 @@
         }
       }
     </style>
+  </head>
+  <body
+    class="bg-neutral-50 text-neutral-900 antialiased dark:bg-neutral-950 dark:text-neutral-100"
+  >
+    <!-- 路由重定向或懒加载可能先提交空树，启动标识独立于 React 根节点。 -->
+    <div id="root"></div>
+    <div id="mobile-startup" aria-hidden="true">
+      <img
+        src="../../packages/design-system/assets/brand/app-icon.svg?inline"
+        alt=""
+        width="128"
+        height="128"
+      />
+    </div>
     <script>
       (function () {
         var os = window.__TAURI_OS_PLUGIN_INTERNALS__;
@@ -39,24 +53,22 @@
         var mobile = os
           ? os.platform === "android" || os.platform === "ios"
           : /Android|iPhone|iPad|iPod/.test(navigator.userAgent);
-        if (mobile) document.documentElement.classList.add("mobile-startup");
+        if (!mobile) return;
+        document.documentElement.classList.add("mobile-startup");
+
+        // 登录页、保险库或错误边界都能结束启动。仅监听根节点首次出现页面，
+        // 之后的路由切换不再触发启动画面，也不等待任何网络响应。
+        var root = document.getElementById("root");
+        var observer = new MutationObserver(function () {
+          if (!root.firstElementChild) return;
+          observer.disconnect();
+          document.getElementById("mobile-startup").remove();
+          var startup = window.__yuanchatStartup__;
+          if (startup) startup.ready();
+        });
+        observer.observe(root, { childList: true });
       })();
     </script>
-  </head>
-  <body
-    class="bg-neutral-50 text-neutral-900 antialiased dark:bg-neutral-950 dark:text-neutral-100"
-  >
-    <!-- React 首次提交时替换占位内容。图标内联进发布版 HTML，首帧无需下载。 -->
-    <div id="root">
-      <div id="mobile-startup" aria-hidden="true">
-        <img
-          src="../../packages/design-system/assets/brand/app-icon.svg?inline"
-          alt=""
-          width="128"
-          height="128"
-        />
-      </div>
-    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

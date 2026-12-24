@@ -34,9 +34,23 @@
 
 ## 界面预览
 
-截图均来自本机真实运行（真实后端 `:8085`/`:8086`，非 Mock）。Web 端与管理后台视口 1920×1080；
-桌面端与安卓端按应用/设备自身尺寸（Tauri 窗口由应用控制：登录 540×640、主界面 1200×800）。
-同端预览统一宽度、保留原始比例；离线页展示断网整页重载后由本地消息库恢复的内容。
+截图来自连接本机后端的客户端。Web 端与管理后台视口为 1920×1080，Tauri 登录窗口为 540×640，主窗口为 1200×800，安卓端保留设备原始分辨率。
+离线页展示断网后重新加载页面时从本地消息库恢复的内容。
+
+### 贴纸制作与发布
+
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      Web 端 · 裁剪图片并加字<br />
+      <img src="docs/screenshots/web-sticker-diy.png" width="480" alt="Web 端在收藏面板中制作贴纸，预览配字和裁剪效果" />
+    </td>
+    <td width="50%" valign="top">
+      Linux 桌面端 · 从 ZIP 发布的表情包<br />
+      <img src="docs/screenshots/desktop-sticker-pack.png" width="480" alt="Linux 桌面端展示从 ZIP 发布到商城的 24 张贴纸" />
+    </td>
+  </tr>
+</table>
 
 ### Web 端
 
@@ -53,8 +67,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      聊天窗口<br />
-      <img src="docs/screenshots/web-chat-detail.png" width="480" alt="Web 聊天窗口" />
+      聊天窗口 · 草稿版本选择<br />
+      <img src="docs/screenshots/web-chat-detail.png" width="480" alt="Web 群聊中另一台设备更新草稿，可使用云端版本或保留本机版本" />
     </td>
     <td width="50%" valign="top">
       通讯录<br />
@@ -108,8 +122,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      聊天窗口<br />
-      <img src="docs/screenshots/desktop-chat-detail.png" width="480" alt="桌面端聊天窗口" />
+      聊天窗口 · 跨设备续写<br />
+      <img src="docs/screenshots/desktop-chat-detail.png" width="480" alt="桌面端会话列表标注草稿，群聊输入框恢复在 Web 端写下的内容" />
     </td>
     <td width="50%" valign="top">
       朋友圈<br />
@@ -169,6 +183,7 @@
   <img src="docs/screenshots/android-login.png" width="240" alt="安卓端登录" />
   <img src="docs/screenshots/android-chat-list.png" width="240" alt="安卓端会话列表" />
   <img src="docs/screenshots/android-chat-detail.png" width="240" alt="安卓端聊天窗口" />
+  <img src="docs/screenshots/android-sticker-zip.png" width="240" alt="安卓端重新导入 ZIP，识别出 134 张已收藏的贴纸，未重复添加" />
   <img src="docs/screenshots/android-moments.png" width="240" alt="安卓端朋友圈" />
   <img src="docs/screenshots/android-search.png" width="240" alt="安卓端消息搜索" />
   <img src="docs/screenshots/android-general-settings.png" width="240" alt="安卓端通用设置" />
@@ -193,6 +208,8 @@
 
 - 会话列表（未读数 / 置顶 / 免打扰）+ 三端响应式布局（桌面四栏 / 平板抽屉 / 手机栈式）
 - 文本消息 WebSocket 实时收发 + 已读回执（双勾）+ 正在输入指示
+- **草稿云同步**支持在同一账号的不同设备上续写。遇到版本冲突时可选择保留本机或云端内容。发送成功后只清除已发送的版本。端到端加密单聊的草稿仅保存在本机。[同步与清除规则](docs/FEATURE_MECHANISMS.md#45-个人草稿与多端续写)
+- 新建或编辑文本消息时，超过 4,000 个 Unicode 码点会提示并保留输入。
 - 历史消息游标分页、断线自动重连、失败重试
 - **消息撤回**：发送后 2 分钟内可撤回；自己文本 5 分钟内可「重新编辑」回填输入框
 - **图片消息**：canvas 压缩 → MinIO 预签名直传，Lightbox 全屏查看，粘贴/选图发送，PNG 保 alpha
@@ -201,7 +218,8 @@
 - **视频消息**：文件选择发送（≤120s / ≤100MB），封面由客户端 canvas 抽帧生成（0.5s 处取帧，避开纯黑首帧），气泡显示封面 + 时长角标，点开全屏播放
 - **会话媒体相册**：按类型聚合本会话的图片 / 文件 / 语音 / 视频 / 贴纸（`GET /conversations/:id/media`），seq 游标分页 + 滚动续页，图片复用 Lightbox、视频复用播放浮层、语音复用单例播放器；可见性口径与历史消息完全一致（成员校验 + 撤回排除 + 本人清空水位）
 - **表情回应 Reactions**：右键菜单快捷 6 emoji 条 + 气泡点击 toggle，全员实时同步 + 历史聚合回填（mine 相对请求者）
-- **贴纸/收藏表情**：官方表情包 + 图片一键转收藏（blob 内容寻址去重），贴纸消息独立 content type，前后端共用 golden 契约
+- **贴纸与收藏表情**可使用官方表情包、收藏聊天图片，或从 ZIP 批量收藏和发布到商城。重复收藏会自动跳过，GIF 和 WebP 动图保留动画。[三端导入与收发验收](docs/superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md#zip-到收藏与商城)
+- **贴纸 DIY**可裁剪静态图片、加字并预览，制作的 512×512 PNG 保留透明区域，可收藏或加入待发布的表情包。[制作与导入流程](docs/FEATURE_MECHANISMS.md#131-zip-导入与贴纸制作)
 - **消息菜单**：桌面右键 / 移动端长按 500ms 呼出（位移容差 12px，抬手后的合成事件与 WebView 补发的 `contextmenu` 一并豁免）
 - **消息转发**：单条消息一次转发到最多 9 个会话，来源与目标会话都校验操作者身份
 - **@提及**：群聊 `@` 选人面板，命中成员落 `mention_unread` 标记 → 会话列表提及角标

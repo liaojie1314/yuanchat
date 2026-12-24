@@ -197,7 +197,7 @@
   "chat.filter.mentions": "@Me",
   "chat.section.pinned": "Pinned",
   "chat.section.all": "All chats",
-  "chat.draft.conflict": "Another device updated this draft. Choose which version to keep.",
+  "chat.draft.conflict": "Another device updated this draft.",
   "chat.draft.useCloud": "Use cloud version",
   "chat.draft.keepLocal": "Keep this version",
   "chat.draft.localOnly": "This draft is saved on this device only.",

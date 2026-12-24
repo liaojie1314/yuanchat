@@ -383,8 +383,10 @@ pnpm --filter @yuanchat/desktop tauri android build
 `apps/desktop/src-tauri/gen/android` **纳入版本控制**（不整体忽略），因为它含手改源码：
 
 - `app/src/main/java/.../MainActivity.kt` — 用户扩展点，Tauri **只生成一次、构建不覆盖**
-  （被覆盖的是 `generated/TauriActivity.kt`）。当前含**软键盘适配**：API 30+ 用 IME inset
-  调整内容区 padding，并通过 `WindowInsetsAnimationCompat` 跟随动画，避免提前套用
+  （被覆盖的是 `generated/TauriActivity.kt`）。这里接收移动页面的首屏通知，等待 WebView
+  可绘制后结束系统启动画面。[启动与超时](FEATURE_MECHANISMS.md#163-移动端冷启动画面)
+  API 30+ 从 IME inset 计算键盘上方的可用高度，保持 WebView 实体高度稳定。
+  通过 `WindowInsetsAnimationCompat` 跟随动画，避免提前套用
   终态；旧系统保留 `adjustResize`。共享 `useKeyboardAwareViewport` 在 resize 同步写
   CSS 高度，rAF 仅合并聚焦滚动。原生动画修订已通过本机 Android 35 模拟器复核，详见
   [TROUBLESHOOTING「软键盘遮挡输入框」](TROUBLESHOOTING.md#软键盘遮挡输入框--点输入框内容不上移)。
@@ -394,7 +396,7 @@ pnpm --filter @yuanchat/desktop tauri android build
 `gen/android/.gitignore` 与 `gen/android/app/.gitignore` 精确排除，**勿**手动 `git add -f` 这些目录。
 
 > ⚠️ 不要对已有工程重跑 `tauri android init`（会覆盖脚手架）。若必须重跑，在干净分支上做，
-> 再 diff 回填 `MainActivity.kt` 的软键盘改动。
+> 再 diff 回填 `MainActivity.kt` 的首屏交接、系统返回键、安全区与软键盘适配。
 
 ---
 
@@ -913,20 +915,22 @@ Playwright 启动的 MSW 开发实例运行。UI 和 debug 入口复用同一构
 
 #### 覆盖范围
 
-| 测试文件                            | 覆盖内容                                                                        |
-| ----------------------------------- | ------------------------------------------------------------------------------- |
-| `e2e/login.spec.ts`                 | 登录成功/失败、表单校验错误、API 错误、Enter 快捷键                             |
-| `e2e/register.spec.ts`              | 注册成功/失败、表单校验、邮箱验证码发送/冷却、Enter 快捷键                      |
-| `e2e/logout.spec.ts`                | 登出跳转、localStorage 清除、登出后路由守卫                                     |
-| `e2e/route-guards.spec.ts`          | 未登录重定向（/ → /login）、已登录重定向（/login → /chat）                      |
-| `e2e/navigation.spec.ts`            | 登录/注册页间跳转、表单状态独立                                                 |
-| `e2e/authenticated-nav.spec.ts`     | 已登录状态下聊天/通讯录/朋友圈/表情商城/设置可访问、侧边栏导航链接              |
-| `e2e/search.spec.ts`                | Ctrl/Meta+K 打开搜索弹窗、输入框自动聚焦、Escape/关闭按钮关闭                   |
-| `e2e/favorites.spec.ts`             | 收藏页可访问、四个分类 Tab 按钮可见且可点击                                     |
-| `e2e/moments.spec.ts`               | 朋友圈可达且渲染 feed、发布页与互动消息页可进入、导航含朋友圈不含收藏           |
-| `e2e/stickers.spec.ts`              | 贴纸两 tab 渲染、官方/收藏列表数量、发贴纸、图片→收藏、删除收藏、缩略图真实出图 |
-| `e2e/chat-experience.spec.ts`       | 清空聊天记录（确认后消息流清空）、群公告横幅点开全文、群内昵称编辑并保存        |
-| `e2e/conversation-settings.spec.ts` | 右键会话菜单置顶/取消置顶、免打扰开关的状态翻转                                 |
+| 测试文件                            | 覆盖内容                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------ |
+| `e2e/login.spec.ts`                 | 登录成功/失败、表单校验错误、API 错误、Enter 快捷键                      |
+| `e2e/register.spec.ts`              | 注册成功/失败、表单校验、邮箱验证码发送/冷却、Enter 快捷键               |
+| `e2e/logout.spec.ts`                | 登出跳转、localStorage 清除、登出后路由守卫                              |
+| `e2e/route-guards.spec.ts`          | 未登录重定向（/ → /login）、已登录重定向（/login → /chat）               |
+| `e2e/navigation.spec.ts`            | 登录/注册页间跳转、表单状态独立                                          |
+| `e2e/authenticated-nav.spec.ts`     | 已登录状态下聊天/通讯录/朋友圈/表情商城/设置可访问、侧边栏导航链接       |
+| `e2e/search.spec.ts`                | Ctrl/Meta+K 打开搜索弹窗、输入框自动聚焦、Escape/关闭按钮关闭            |
+| `e2e/favorites.spec.ts`             | 收藏页可访问、四个分类 Tab 按钮可见且可点击                              |
+| `e2e/moments.spec.ts`               | 朋友圈可达且渲染 feed、发布页与互动消息页可进入、导航含朋友圈不含收藏    |
+| `e2e/stickers.spec.ts`              | ZIP 预检、收藏与重导去重，官方与收藏列表、发送和删除贴纸                 |
+| `e2e/sticker-market.spec.ts`        | ZIP 发布、贴纸制作、商城详情与添加表情包                                 |
+| `e2e/conversation-draft.spec.ts`    | 会话草稿恢复、桌面与窄屏的版本选择和输入保留                             |
+| `e2e/chat-experience.spec.ts`       | 清空聊天记录（确认后消息流清空）、群公告横幅点开全文、群内昵称编辑并保存 |
+| `e2e/conversation-settings.spec.ts` | 右键会话菜单置顶/取消置顶、免打扰开关的状态翻转                          |
 
 #### 测试文件结构
 

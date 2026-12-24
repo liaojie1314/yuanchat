@@ -210,6 +210,8 @@ iOS 打包与分发见未做清单。
 
 #### 客户端体验与版本分发
 
+- Android 冷启动曾在系统图标退场和登录页出现之间短暂白闪。改为首屏可绘制后交接，Android 13 真机三次冷启动共 736 帧未检出空白帧。[真机复验](superpowers/research/2026-12-24-client-acceptance.md#android-冷启动)
+- 登录页的服务器地址弹窗缺少完整遮罩并出现滚动条，草稿版本选择紧贴输入框。已修正弹窗层级、键盘可用高度与版本按钮间距，Linux 540×640 原生窗口和 Web 窄屏均已复验。[客户端验收](superpowers/research/2026-12-24-client-acceptance.md)
 - 桌面重复点击会话内搜索可复用并聚焦已打开的窗口。WebView 默认右键菜单已关闭，消息菜单和键盘复制粘贴仍可用。托盘唤回已同步未读状态。[Linux 原生验收](superpowers/research/2026-11-14-desktop-fixes-acceptance.md#真实界面结果) · [搜索和托盘记录](superpowers/plans/2026-10-11-tray-palette-ota.md#执行进度)
 - 桌面改密弹窗恢复遮罩。保险库与端到端加密卡片统一样式及间距，保险库锁定确认框的遮罩覆盖整个应用视口。[改密弹窗验收](superpowers/plans/2026-11-07-auth-reliability.md#执行记录) · [保险库设置验收](superpowers/research/2026-12-04-local-vault-acceptance.md#设置入口)
 - Android 修复输入区随键盘开合回弹闪动、聊天与资料等页面状态栏留白，以及早期发送后未滚底和窄屏气泡溢出。桌面贴纸商城使用静态首帧、预取和离屏卸载改善滚动。移除应用内字号偏好后，侧栏标签按默认排版完整显示。[移动端与商城实测](superpowers/research/2026-11-24-mobile-layout-and-sticker-scroll.md#真实平台证据) · [窄屏历史验收](https://github.com/liaojie1314/yuanchat/blob/v0.7.2/docs/MASTER_PLAN.md#L721-L756) · [默认排版验收](superpowers/research/2026-11-25-typography-and-vault-pause.md#默认排版与侧栏)
@@ -267,7 +269,7 @@ iOS 打包与分发见未做清单。
 
 #### 16. 贴纸工具与草稿同步
 
-贴纸 ZIP 可批量加入个人收藏或直接发布到商城，保留 GIF 和 WebP 动画。贴纸 DIY 支持裁剪、加字与透明 PNG。个人草稿在符合条件的会话按版本跨设备续写，端到端加密单聊留在设备本地。[执行计划](superpowers/plans/2026-12-07-sticker-tools-and-drafts.md) · [三端验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md)
+贴纸 ZIP 可批量加入个人收藏或直接发布到商城，保留 GIF 和 WebP 动画。贴纸 DIY 支持裁剪、加字与透明 PNG。个人草稿在符合条件的会话按版本跨设备续写，端到端加密单聊留在设备本地。[执行计划](superpowers/plans/2026-12-07-sticker-tools-and-drafts.md) · [三端验收](superpowers/research/2026-12-07-sticker-tools-and-drafts-acceptance.md) · [草稿版本选择复验](superpowers/research/2026-12-24-client-acceptance.md#草稿冲突与项目截图)
 
 其他已交付能力的细节见[认证设计](superpowers/specs/2026-08-23-auth-completion-design.md)、[贴纸商城记录](superpowers/plans/2026-08-09-h1b-sticker-market.md)、[会话媒体设计](superpowers/specs/2026-09-02-media-album-video-design.md)、[消息编辑设计](superpowers/specs/2026-09-05-message-edit-design.md)、[通话设计](superpowers/specs/2026-09-06-voice-video-call-design.md)和[朋友圈设计](superpowers/specs/2026-09-13-moments-design.md)。
 

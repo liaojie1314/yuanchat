@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useId, type ReactNode } from "react";
+import { useRef, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./Button";
+import { useDialogFocus } from "./useDialogFocus";
 
 /**
  * ConfirmDialog — 通用二次确认弹窗
@@ -50,50 +51,9 @@ export function ConfirmDialog({
 }) {
   const { t } = useTranslation();
   const titleId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
-  // 打开前的焦点主，关闭后还原
-  const previousFocusRef = useRef<Element | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    // 记录焦点来源
-    previousFocusRef.current = document.activeElement;
-    // 初始焦点：取消键，防止回车误触危险操作
-    (hideCancel ? confirmRef : cancelRef).current?.focus();
-    return () => {
-      // 弹窗关闭时焦点还原
-      (previousFocusRef.current as HTMLElement | null)?.focus?.();
-    };
-  }, [open, hideCancel]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onCancel();
-        return;
-      }
-      // 动态表单中的禁用控件不参与焦点环。
-      if (e.key === "Tab") {
-        const dialog = dialogRef.current;
-        const items = dialog?.querySelectorAll<HTMLElement>(
-          "button:enabled, select:enabled, input:enabled, textarea:enabled, a[href], [tabindex='0']",
-        );
-        const first = items?.[0];
-        const last = items?.[items.length - 1];
-        const active = document.activeElement;
-        if (!dialog || !first || !last) return;
-        if (!dialog.contains(active) || active === (e.shiftKey ? first : last)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onCancel, hideCancel]);
+  const dialogRef = useDialogFocus(open, hideCancel ? confirmRef : cancelRef, onCancel);
 
   if (!open) return null;
   // 遮罩挂到视口层，避免卡片间距或滚动容器移开遮罩边缘。
