@@ -2,8 +2,10 @@ package com.yuanchat.desktop
 
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -13,9 +15,53 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 
+// 首屏脚本或合成回调失效时也要放行绘制，让 WebView 的错误页可以显示。
+private const val STARTUP_TIMEOUT_MS = 4_000L
+
 class MainActivity : TauriActivity() {
   /** WebView 引用：返回键委托与安全区下发都要用它 */
   private var webView: WebView? = null
+
+  /** 仅主线程访问，页面准备好或启动超时后均不再拦截绘制。 */
+  private var startupFinished = false
+
+  /** 仅接受一次首屏就绪通知。桥线程不能直接调用 WebView。 */
+  private inner class StartupBridge(private val target: WebView) {
+    private var requested = false
+
+    @JavascriptInterface
+    fun ready() {
+      target.post {
+        if (requested || startupFinished || isDestroyed || target !== webView) return@post
+        requested = true
+        // DOM 已提交不代表合成器已有内容。等待下一次绘制能包含这次提交再交接。
+        target.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+          override fun onComplete(requestId: Long) {
+            startupFinished = true
+          }
+        })
+      }
+    }
+  }
+
+  /** 沿用系统启动窗口，避免标识在空白 WebView 和首个路由之间消失又重现。 */
+  private fun keepStartupUntilFirstFrame() {
+    // 部分系统默认先淡出图标、再淡出底色，两段之间仍会露出空帧。
+    // 首屏已经可以绘制时直接移除系统启动视图，让页面一次接管整个窗口。
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      splashScreen.setOnExitAnimationListener { it.remove() }
+    }
+    val decor = window.decorView
+    val deadline = SystemClock.uptimeMillis() + STARTUP_TIMEOUT_MS
+    decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+      override fun onPreDraw(): Boolean {
+        if (!startupFinished && SystemClock.uptimeMillis() < deadline) return false
+        startupFinished = true
+        decor.viewTreeObserver.removeOnPreDrawListener(this)
+        return true
+      }
+    })
+  }
 
   /** 最近一次量到的顶部安全区高度（CSS px），WebView 晚于 inset 回调创建时用它补发 */
   private var safeAreaTopCssPx = 0f
@@ -36,6 +82,7 @@ class MainActivity : TauriActivity() {
     this.webView = webView
     // 自定义协议的首份 HTML 到达前，WebView 先沿用原生启动底色。
     webView.setBackgroundColor(getColor(R.color.startup_background))
+    webView.addJavascriptInterface(StartupBridge(webView), "__yuanchatStartup__")
     // 通话保活桥，见 CallBridge 的说明（其它平台上前端拿到的是 undefined）
     webView.addJavascriptInterface(CallBridge(this), "__yuanchatCall__")
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -58,6 +105,7 @@ class MainActivity : TauriActivity() {
     if (edgeToEdge) enableEdgeToEdge()
     super.onCreate(savedInstanceState)
 
+    keepStartupUntilFirstFrame()
     registerBackHandler()
     if (!edgeToEdge) return
 
