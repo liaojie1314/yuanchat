@@ -54,3 +54,9 @@ Android 从 Linux 读到第 3 版云稿，写入第 4 版后 Web 与 Linux 均�
 Web、Linux 和 Android 模拟器均以中文与非 BMP 字符核对长度边界。4,001 个 Unicode 码点的新消息和编辑显示上限提示且保留完整输入。4,000 个码点的正文可正常发送和编辑，Web 与 Linux 另核对历史和编辑落库。已保存草稿在发送确认后推进一个版本并清空。
 
 同一贴纸对象以同一签名用途并发读取八次，Web 只发出一次真实 `download-url` 请求，返回的八个 URL 一致。自动化回归覆盖签名失败后重新请求。
+
+## 合并与后续复验
+
+功能分支 `ff43ae3` 与合并后的 `dev` 提交 `ebbe1ff` 均通过本地完整 CI，Chromium 各通过 152 项。
+合并提交的 [GitHub CI](https://github.com/liaojie1314/yuanchat/actions/runs/47830801153) 前端、后端和 E2E 作业均成功。
+后续的[草稿冲突、登录弹窗与 Android 真机冷启动](2026-12-24-client-acceptance.md)单独记录。
