@@ -1,5 +1,22 @@
 # 更新日志
 
+# [0.8.0](https://github.com/liaojie1314/yuanchat/compare/v0.7.2...v0.8.0) (2026-12-24)
+
+### Bug Fixes
+
+- **android:** 等待首屏可绘制后直接移除系统启动画面 ([e355a18](https://github.com/liaojie1314/yuanchat/commit/e355a180be8095c066fc5e619fe0f621b78968e2))
+- **auth:** 让切服遮罩覆盖整个窗口并适配键盘高度 ([4ad025f](https://github.com/liaojie1314/yuanchat/commit/4ad025f31c18850f03c95649d1863e704cc0a33d))
+- **chat:** 分组展示草稿版本操作并留出触控间距 ([3eb3e3b](https://github.com/liaojie1314/yuanchat/commit/3eb3e3b3acef71a12082b044da5162001d8a98a7))
+- **chat:** 提示正文超长并保留输入 ([dcf2f91](https://github.com/liaojie1314/yuanchat/commit/dcf2f91292d28fda6afcf5a0477a1a9207eded84))
+- **sticker:** 替换 ZIP 失败时撤销旧候选 ([c5cfa8f](https://github.com/liaojie1314/yuanchat/commit/c5cfa8fabc08a667737a4548bfef4e08a28a1452))
+- **sticker:** 校验贴纸上传来源与收藏权限 ([a4478c6](https://github.com/liaojie1314/yuanchat/commit/a4478c65a0591e9c8af1f4d94332570cee8cd662))
+
+### Features
+
+- **chat:** 同步会话草稿并保护跨设备编辑 ([e19aa5d](https://github.com/liaojie1314/yuanchat/commit/e19aa5dde048b8b37d11c707ce891f6a8ce7e141))
+- **sticker:** 支持 ZIP 收藏与商城发布 ([7393726](https://github.com/liaojie1314/yuanchat/commit/7393726d525eaf2524e57e220b6bfb60bc07e049))
+- **sticker:** 支持裁剪加字制作贴纸 ([7e6fb43](https://github.com/liaojie1314/yuanchat/commit/7e6fb4358bb5901d219d82d2c04911f4c714891f))
+
 ## [0.7.2](https://github.com/liaojie1314/yuanchat/compare/v0.7.1...v0.7.2) (2026-12-07)
 
 ### Bug Fixes
