@@ -40,6 +40,7 @@ import { getMessage, getRetentionFloor, prepareMessageWrite } from "../localdb/m
 import { mergeHistoryMessage } from "../vault/history";
 import { getConversation, prepareConversationPreview } from "../localdb/conversations";
 import { readProtectedRow } from "../localdb/db";
+import { prepareDraftSend, type DraftSendToken } from "../localdb/composerDrafts";
 import { VaultError, type PreparedWrite, type VaultContext } from "../vault/types";
 import { commitVaultBatch, withVaultWrite } from "../vault/writer";
 import { assertVaultCurrent } from "../vault/runtime";
@@ -53,6 +54,7 @@ export interface SendIntent {
   context: VaultContext;
   draft: ChatMessage;
   peerId?: string;
+  composerDraft?: DraftSendToken;
   payload: ClientFrames["message.send"];
 }
 /** 既有线上密文格式，来源/可用性标记只保留在本机投影。 */
@@ -294,6 +296,16 @@ export async function encryptFor(intent: SendIntent): Promise<ClientFrames["mess
       );
       const preview = await prepareConversationPreview(lease, [storedDraft]);
       if (preview) writes.push(preview);
+      // 待发失败时不能先清输入，只有同一事务接管正文后才收起原稿。
+      if (intent.composerDraft) {
+        const consumed = await prepareDraftSend(
+          lease,
+          draft.conversationId,
+          payload.client_msg_id,
+          intent.composerDraft,
+        );
+        if (consumed) writes.push(consumed);
+      }
       await commitVaultBatch(lease, writes);
       return payload;
     });

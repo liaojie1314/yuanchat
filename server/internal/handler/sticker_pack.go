@@ -41,6 +41,8 @@ func respondPackError(c *gin.Context, logger *zap.Logger, op string, err error) 
 		BadRequest(c, "invalid content hash")
 	case errors.Is(err, service.ErrInvalidStickerSize):
 		BadRequest(c, "invalid sticker dimensions")
+	case errors.Is(err, service.ErrStickerObjectForbidden):
+		Error(c, 403, 403, "object not accessible")
 	case errors.Is(err, service.ErrStickerObjectMissing):
 		// 对象不在存储里：重试无意义，前端据此提示"图片已失效"
 		NotFound(c, "sticker object does not exist")

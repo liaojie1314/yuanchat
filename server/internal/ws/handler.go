@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -18,12 +19,6 @@ import (
 
 // opTimeout 单条业务帧处理（DB 写入等）的超时。
 const opTimeout = 5 * time.Second
-
-// maxTextLen 文本消息最大长度（字符数）。
-//
-// 与 service.MaxEditTextLen 是同一口径的两处闸门（发送走这里，编辑走服务层），
-// 改动其中一个必须同步另一个，否则两条入口的上限会漂移。
-const maxTextLen = 4000
 
 // TokenVersionReader 读取用户当前的令牌吊销版本号。
 type TokenVersionReader interface {
@@ -350,8 +345,13 @@ func (h *Handler) handleSend(c *Client, env *Envelope) {
 func (h *Handler) buildContent(c *Client, p *SendPayload) (int16, string, bool) {
 	switch p.Content.Type {
 	case "text":
-		if p.Content.Text == "" || len([]rune(p.Content.Text)) > maxTextLen {
+		if p.Content.Text == "" {
 			c.sendError(400, "text content required (1-4000 chars)", p.ClientMsgID)
+			return 0, "", false
+		}
+		// 稳定标识让新客户端本地化提示，原错误码和待发消息关联继续有效。
+		if utf8.RuneCountInString(p.Content.Text) > service.MessageTextLimit {
+			c.sendError(400, service.TextTooLongReason, p.ClientMsgID)
 			return 0, "", false
 		}
 		raw, err := json.Marshal(model.MessageContentText{Text: p.Content.Text})

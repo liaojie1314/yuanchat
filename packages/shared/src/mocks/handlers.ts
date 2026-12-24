@@ -94,7 +94,7 @@ interface MockSticker {
   object_key: string;
   width: number;
   height: number;
-  /** 去重键，仅 mock 内部使用（真实接口不返回） */
+  /** 去重键，GET /stickers/mine 随收藏项返回。 */
   content_hash?: string;
 }
 
@@ -789,6 +789,31 @@ const MOCK_SEARCH_RESULTS = [
 ];
 
 /** 各领域开发与 CI 网络替身；保险库门禁仍使用正式实现。 */
+interface MockDraft {
+  member_id: string;
+  revision: number;
+  text: string;
+  cloud_allowed: boolean;
+  mutation_id?: string;
+}
+
+const mockDrafts = new Map<string, MockDraft>();
+
+/** 草稿四态仅测试环境可选，默认始终从已保存版本开始。 */
+async function draftScenario(request: Request, id: string) {
+  const scenario = new URL(request.url).searchParams.get("scenario");
+  if (scenario === "slow") await delay(1000);
+  const key = (request.headers.get("Authorization") ?? "") + "\n" + id;
+  const empty: MockDraft = {
+    member_id: "member-" + id,
+    revision: 0,
+    text: "",
+    cloud_allowed: true,
+  };
+  const draft = scenario === "empty" ? empty : (mockDrafts.get(key) ?? empty);
+  return { key, draft, error: scenario === "error" };
+}
+
 export const handlers = [
   ...e2eeHandlers,
   // --------------------------------------------------
@@ -897,6 +922,33 @@ export const handlers = [
 
   // --------------------------------------------------
   // 会话 — 清空聊天记录（单侧软清空）
+  http.get("http://localhost:8085/api/v1/conversations/:id/draft", async ({ params, request }) => {
+    const { draft, error } = await draftScenario(request, String(params.id));
+    return error ? apiError(500, "mock draft unavailable") : apiOk(draft);
+  }),
+  http.put("http://localhost:8085/api/v1/conversations/:id/draft", async ({ params, request }) => {
+    const { key, draft, error } = await draftScenario(request, String(params.id));
+    if (error) return apiError(500, "mock draft unavailable");
+    const body = (await request.json()) as {
+      member_id: string;
+      expected_revision: number;
+      text: string;
+      mutation_id?: string;
+    };
+    if (typeof body?.text !== "string") return apiError(400, "invalid draft");
+    if (body.member_id !== draft.member_id || body.expected_revision !== draft.revision) {
+      return HttpResponse.json({ code: 409, message: "draft revision conflict" }, { status: 409 });
+    }
+    const saved = {
+      ...draft,
+      revision: draft.revision + 1,
+      text: body.text,
+      mutation_id: body.mutation_id,
+    };
+    mockDrafts.set(key, saved);
+    return apiOk(saved);
+  }),
+
   // DELETE /api/v1/conversations/:id/messages
   // --------------------------------------------------
   http.delete("http://localhost:8085/api/v1/conversations/:id/messages", async () => {
@@ -1139,7 +1191,13 @@ export const handlers = [
   // --------------------------------------------------
   http.get("http://localhost:8085/api/v1/stickers/mine", async () => {
     await delay(150);
-    return apiOk({ stickers: mockMyStickers.map(toStickerDTO), has_more: false });
+    return apiOk({
+      stickers: mockMyStickers.map((sticker) => ({
+        ...toStickerDTO(sticker),
+        content_hash: sticker.content_hash,
+      })),
+      has_more: false,
+    });
   }),
 
   // --------------------------------------------------
@@ -1168,6 +1226,7 @@ export const handlers = [
     }
     const existing = mockMyStickers.find((s) => s.content_hash === body.content_hash);
     if (existing) return apiOk(toStickerDTO(existing));
+    if (mockMyStickers.length >= 500) return apiError(409, "too many favorited stickers");
 
     const created: MockSticker = {
       id: "fav_sticker_" + (mockMyStickers.length + 1) + "_" + Date.now(),

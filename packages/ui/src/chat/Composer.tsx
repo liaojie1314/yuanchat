@@ -18,9 +18,11 @@
  * @param onCancelEdit - 退出编辑态（提示条的取消按钮与 Esc 键触发）
  * @param onSaveEdit - 保存编辑（编辑态下替代 onSend；回车与发送按钮两条入口都走这里）
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AtSign,
+  CloudAlert,
+  CloudOff,
   Image as ImageIcon,
   Images,
   Mic,
@@ -39,18 +41,26 @@ import {
   fetchMembers,
   isMockEnabled,
   quoteExcerptOf,
+  showToast,
   useConversationStore,
   useMessageStore,
+  useDraftStore,
+  changeComposerDraft,
+  openComposerDraft,
+  resolveComposerDraft,
 } from "@yuanchat/shared";
 import type { ConversationMember, MentionRef } from "@yuanchat/shared";
 import {
   cn,
+  isMessageTextTooLong,
+  MESSAGE_TEXT_LIMIT,
   mentionSpanAfter,
   mentionSpanBefore,
   mentionTokenAfter,
   mentionTokenBefore,
   repairMentionDeletion,
 } from "@yuanchat/shared/utils";
+import { Button } from "../primitives/Button";
 import { EmojiPicker } from "./EmojiPicker";
 import { MentionPicker } from "./MentionPicker";
 import { VoiceRecorderBar } from "./VoiceRecorderBar";
@@ -81,7 +91,7 @@ export function Composer({
   onSaveEdit,
 }: {
   /** 发送回调：text 为去除首尾空白后的正文，mentions 为收集到的 @ 用户 ID+昵称 */
-  onSend: (text: string, mentions: MentionRef[]) => void;
+  onSend: (text: string, mentions: MentionRef[], onQueued: (accepted: boolean) => void) => void;
   compact?: boolean;
   /** 打开媒体相册（移动端「更多」面板入口；缺省时该项不渲染） */
   onOpenMedia?: () => void;
@@ -97,7 +107,9 @@ export function Composer({
   onSaveEdit?: (text: string) => void;
 }) {
   const { t } = useTranslation();
-  const [value, setValue] = useState("");
+  const [editValue, setEditValue] = useState("");
+  const [temporaryValue, setTemporaryValue] = useState("");
+  const pendingSend = useRef(false);
   const [showEmoji, setShowEmoji] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -112,6 +124,26 @@ export function Composer({
   const activeId = useConversationStore((s) => s.activeId);
   const activeConv = useConversationStore((s) => s.conversations.find((c) => c.id === s.activeId));
   const isGroup = activeConv?.type === "group";
+  const draft = useDraftStore((state) => (activeId ? state.byConversation[activeId] : undefined));
+  const value = editingMessageId ? editValue : (draft?.text ?? temporaryValue);
+
+  const setValue = useCallback(
+    (text: string) => {
+      if (editingMessageId) setEditValue(text);
+      else if (activeId) changeComposerDraft(activeId, text);
+      else setTemporaryValue(text);
+    },
+    [activeId, editingMessageId],
+  );
+
+  useEffect(() => {
+    if (activeId) void openComposerDraft(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (el) autoGrow(el);
+  }, [value]);
 
   // 群成员按需拉取（仅群聊，供 @ 匹配）；activeId 变化时重拉
   const [members, setMembers] = useState<ConversationMember[]>([]);
@@ -177,7 +209,7 @@ export function Composer({
       // 用户得在一行高的框里滚动着改；清空（编辑退出）时同理要缩回去
       autoGrow(el);
     });
-  }, [composerInsert]);
+  }, [composerInsert, setValue]);
 
   // 表情面板打开时，监听 document mousedown：点击面板外部即关闭
   // （面板根元素 onMouseDown 已 stopPropagation，故点内部不会触发）
@@ -217,7 +249,7 @@ export function Composer({
   const insertEmoji = (emoji: string) => {
     const el = textareaRef.current;
     if (!el) {
-      setValue((v) => v + emoji);
+      setValue(value + emoji);
       return;
     }
     const start = el.selectionStart ?? value.length;
@@ -255,6 +287,11 @@ export function Composer({
   const send = () => {
     const text = value.trim();
     if (!text) return;
+    // 在提交和清理输入之前拦截，原文、光标、引用与提及可继续修改。
+    if (isMessageTextTooLong(text)) {
+      showToast("error", t("chat.error.textTooLong", { limit: MESSAGE_TEXT_LIMIT }));
+      return;
+    }
     // 编辑态：回车与发送按钮共用这一个出口，必须整条改走保存，
     // 否则会出现「按钮能保存、回车却发出一条新消息」。清空输入框交给父层
     // （保存成功与失败都要退出编辑态，由父层统一收口）
@@ -262,13 +299,19 @@ export function Composer({
       onSaveEdit?.(text);
       return;
     }
-    // 只保留仍出现在正文里的 mentions（避免用户回删 @ 后仍上送）
+    if (pendingSend.current) return;
+    // 只有正文持久进入待发队列后才收起输入，等待期间仍允许继续撰写。
     const alive = pickedMentions.filter((m) => text.includes("@" + m.name));
-    onSend(text, alive);
-    setValue("");
-    setPickedMentions([]);
-    setMentionQuery(null);
-    if (textareaRef.current) textareaRef.current.style.height = "auto";
+    pendingSend.current = true;
+    onSend(text, alive, (accepted) => {
+      pendingSend.current = false;
+      if (!accepted || !textareaRef.current) return;
+      if (activeId && useDraftStore.getState().byConversation[activeId]?.text) return;
+      setTemporaryValue("");
+      setPickedMentions([]);
+      setMentionQuery(null);
+      textareaRef.current.style.height = "auto";
+    });
   };
 
   /** 处理 textarea 输入：检测 @ 触发点 */
@@ -530,6 +573,68 @@ export function Composer({
     </div>
   );
 
+  // 两个版本始终成组换行，避免窄窗只把第二个操作挤到下一行。编辑已发消息时隐藏普通草稿。
+  const draftHintId = useId();
+  const draftActionClass = cn(
+    "min-w-0 rounded-md px-3 py-1 text-[13px] leading-5",
+    compact ? "min-h-[44px]" : "min-h-[32px]",
+  );
+  const draftBar = !editingMessageId &&
+    draft &&
+    (draft.conflict || draft.failed || (draft.localOnly && draft.text)) && (
+      <div
+        role="group"
+        aria-labelledby={draftHintId}
+        className="text-on-surface-variant mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 px-2 text-[13px] leading-5"
+      >
+        <span id={draftHintId} role="status" className="flex min-w-0 items-center gap-2">
+          {draft.conflict ? (
+            <CloudAlert aria-hidden="true" size={18} className="text-primary shrink-0" />
+          ) : (
+            <CloudOff aria-hidden="true" size={16} className="shrink-0" />
+          )}
+          {draft.conflict
+            ? t("chat.draft.conflict")
+            : draft.failed
+              ? t("chat.draft.failed")
+              : t("chat.draft.localOnly")}
+        </span>
+        {draft.conflict && activeId && (
+          <div className={cn("grid min-w-0 grid-cols-2 gap-2", compact && "w-full")}>
+            <Button
+              type="button"
+              variant="secondary"
+              className={draftActionClass}
+              onClick={() => void resolveComposerDraft(activeId, false)}
+            >
+              {t("chat.draft.useCloud")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn(
+                draftActionClass,
+                "bg-primary-container text-primary-on-container hover:bg-primary-container/75",
+              )}
+              onClick={() => void resolveComposerDraft(activeId, true)}
+            >
+              {t("chat.draft.keepLocal")}
+            </Button>
+          </div>
+        )}
+        {!draft.conflict && draft.failed && activeId && (
+          <Button
+            type="button"
+            variant="secondary"
+            className={draftActionClass}
+            onClick={() => void openComposerDraft(activeId)}
+          >
+            {t("common.retry")}
+          </Button>
+        )}
+      </div>
+    );
+
   /** 编辑态提示条（两种布局共用）：说明正在编辑 + 取消入口 */
   const editingBar = editingMessageId && (
     <div
@@ -581,6 +686,7 @@ export function Composer({
           </div>
         )}
         {editingBar}
+        {draftBar}
         {replyBar}
         <div className="flex items-end gap-2">
           <textarea
@@ -751,6 +857,7 @@ export function Composer({
         </div>
       )}
       {editingBar}
+      {draftBar}
       {replyBar}
       {recording ? (
         voiceBar

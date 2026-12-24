@@ -49,8 +49,8 @@ type ObjectACL interface {
 	CanRead(ctx context.Context, userID uuid.UUID, objectKey string) (bool, error)
 }
 
-// objectKeyPattern 约束合法对象键，形如 images/2026/07/<uuid>.png。
-// download-url 用它拦截任意 key 探测：仅允许受控前缀 + 年月分区 + uuid + 小写扩展名。
+// objectKeyPattern 约束合法对象键。新图片对象的随机 UUID 后附上传账号 UUID。
+// download-url 用它拦截任意 key 探测：仅允许受控前缀 + 年月分区 + 标识 + 小写扩展名。
 // 必须与 buildObjectKey 生成的键自洽（上传签发的 key 必然能通过下载校验）。
 var objectKeyPattern = regexp.MustCompile(`^(images|avatars|files|sticker-covers)/[0-9]{4}/[0-9]{2}/[0-9a-f-]+\.[a-z0-9]+$`)
 
@@ -114,7 +114,12 @@ func (h *FileHandler) UploadURL(c *gin.Context) {
 	}
 
 	category := resolveCategory(req.ContentType, c.Query("category"))
-	objectKey := buildObjectKey(category, req.Filename)
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		Unauthorized(c, "unauthorized")
+		return
+	}
+	objectKey := buildObjectKey(category, req.Filename, userID)
 	// 3. 键自洽校验：文件名扩展名脏（含空格/缺失/非小写字母数字）会生成 download-url 拒收的键，
 	//    导致对象上传后永久取不回。此处提前拦成 4001，与类型白名单同族，保证上传签发的键必可下载。
 	//    属客户端输入错误，故置于存储可用性检查之前，与 4002 一同归为请求校验。
@@ -265,9 +270,12 @@ func resolveCategory(contentType, query string) string {
 	return "files"
 }
 
-// buildObjectKey 生成对象键：{category}/{yyyy/mm}/{uuid}{ext}。
-// 按年月分区避免单前缀对象过多；uuid 防碰撞并隐藏原始文件名；扩展名统一小写以匹配下载正则。
-func buildObjectKey(category, filename string) string {
+// buildObjectKey 按年月分区，使用随机 UUID 隐藏原始文件名。图片额外绑定上传账号。
+func buildObjectKey(category, filename string, userID uuid.UUID) string {
 	ext := strings.ToLower(filepath.Ext(filename))
-	return category + "/" + time.Now().Format("2006/01") + "/" + uuid.NewString() + ext
+	name := uuid.NewString()
+	if category == "images" {
+		name = storage.NewImageUploadID(userID)
+	}
+	return category + "/" + time.Now().Format("2006/01") + "/" + name + ext
 }

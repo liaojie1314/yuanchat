@@ -253,7 +253,7 @@ func TestResolveCategory(t *testing.T) {
 
 // TestBuildObjectKey 生成的 key 必须匹配下载正则（上传/下载契约自洽），且携带正确类别与小写扩展名。
 func TestBuildObjectKey(t *testing.T) {
-	key := buildObjectKey("images", "Photo.PNG")
+	key := buildObjectKey("images", "Photo.PNG", testUserID)
 	if !objectKeyPattern.MatchString(key) {
 		t.Fatalf("key %q does not match download pattern", key)
 	}
@@ -330,6 +330,9 @@ func TestUploadURL_RealPresignRoundTrip(t *testing.T) {
 			uploadURL, _ := resp.Data["upload_url"].(string)
 			if !objectKeyPattern.MatchString(objectKey) {
 				t.Fatalf("object_key %q invalid", objectKey)
+			}
+			if tc.contentType == "image/png" && (!storage.OwnsImageUpload(testUserID, objectKey) || storage.OwnsImageUpload(uuid.New(), objectKey)) {
+				t.Fatalf("object_key image upload must be scoped to its ticket user")
 			}
 			if _, ok := resp.Data["public_url"]; ok {
 				t.Fatalf("non-avatar response must not carry public_url: %v", resp.Data)

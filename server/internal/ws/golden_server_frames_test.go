@@ -54,6 +54,11 @@ func TestGoldenServerFramesDecodeIntoPayloadStructs(t *testing.T) {
 			dec.DisallowUnknownFields()
 
 			switch c.Frame.Type {
+			case TypeConversationDraftUpdated:
+				var p ConversationDraftUpdatedPayload
+				if err := dec.Decode(&p); err != nil {
+					t.Fatalf("decode into ConversationDraftUpdatedPayload: %v", err)
+				}
 			case TypeUserProfileUpdated:
 				var p UserProfileUpdatedPayload
 				if err := dec.Decode(&p); err != nil {
@@ -115,16 +120,17 @@ func TestGoldenServerFramesDecodeIntoPayloadStructs(t *testing.T) {
 // 新增服务端帧必须在这里登记，否则 TestGoldenServerFramesFieldSetsMatch 会失败。
 func payloadPrototypes() map[string]any {
 	return map[string]any{
-		TypeUserProfileUpdated: UserProfileUpdatedPayload{},
-		TypeMessageReceive:     ReceivePayload{},
-		TypeMessageEdited:      MessageEditedPayload{},
-		TypeMessageRecalled:    MessageRecalledPayload{},
-		TypeMessageRead:        ReadReceiptPayload{},
-		TypeCallIncoming:       CallIncomingPayload{},
-		TypeCallState:          CallStatePayload{},
-		TypeCallSignal:         CallSignalPayload{},
-		TypeCallEnded:          CallEndedPayload{},
-		TypeMomentsActivity:    MomentsActivityPayload{},
+		TypeConversationDraftUpdated: ConversationDraftUpdatedPayload{},
+		TypeUserProfileUpdated:       UserProfileUpdatedPayload{},
+		TypeMessageReceive:           ReceivePayload{},
+		TypeMessageEdited:            MessageEditedPayload{},
+		TypeMessageRecalled:          MessageRecalledPayload{},
+		TypeMessageRead:              ReadReceiptPayload{},
+		TypeCallIncoming:             CallIncomingPayload{},
+		TypeCallState:                CallStatePayload{},
+		TypeCallSignal:               CallSignalPayload{},
+		TypeCallEnded:                CallEndedPayload{},
+		TypeMomentsActivity:          MomentsActivityPayload{},
 	}
 }
 

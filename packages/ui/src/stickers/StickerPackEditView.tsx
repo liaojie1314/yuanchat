@@ -292,6 +292,7 @@ export function StickerPackEditView({ packId }: { packId: string }) {
             <StickerSourcePicker
               stickers={myStickers}
               selectedIds={[]}
+              disabled={mutatingStickerId !== null}
               excludedKeys={detail.stickers.map((s) => s.object_key)}
               onToggle={(id) => {
                 const st = myStickers.find((s) => s.id === id);

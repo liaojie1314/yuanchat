@@ -83,6 +83,8 @@ func Setup(
 
 	stickerRepo := repository.NewStickerRepository(db)
 	stickerSvc := service.NewStickerService(stickerRepo, logger)
+	objectACL := repository.NewObjectACLRepository(db)
+	stickerSvc.SetObjectAuthorizer(objectACL.CanRead)
 	// 收藏前校验对象真实存在（st 为 nil 时——MinIO 不可达——降级跳过该校验，
 	// 与 fileH 的 503 降级策略一致，不因存储不可达而整条链路 500）
 	if st != nil {
@@ -100,10 +102,11 @@ func Setup(
 	msgH := handler.NewMessageHandler(msgSvc, hub, logger)
 	contactH := handler.NewContactHandler(contactSvc, hub, logger)
 	convH := handler.NewConversationHandler(convSvc, hub, logger)
+	draftH := handler.NewConversationDraftHandler(convRepo, hub, logger)
 	fileH := handler.NewFileHandler(st, cfg.Upload, logger)
 	// 对象级读授权（download-url）：key 必须被请求者可见的消息或其可用贴纸引用。
 	// 未注入时 handler 对私有对象一律拒绝（fail closed），故这里必须接上。
-	fileH.SetObjectACL(repository.NewObjectACLRepository(db))
+	fileH.SetObjectACL(objectACL)
 	presenceH := handler.NewPresenceHandler(contactRepo, hub, logger)
 	blocklistH := handler.NewBlocklistHandler(blocklistSvc, logger)
 	forwardH := handler.NewForwardHandler(msgSvc, hub, logger)
@@ -138,7 +141,7 @@ func Setup(
 	// 版本分发：未注入时相关端点明确返 503，不静默把发布关掉
 	adminSvc.SetReleaseRepo(releaseRepo)
 
-	e2eeH := handler.NewE2EEHandler(repository.NewE2EERepository(db), logger)
+	e2eeH := handler.NewE2EEHandler(repository.NewE2EERepository(db), hub, logger)
 
 	// 贴纸发送校验：WS 帧里的 sticker_id 必须属于发送者收藏，或属于一个可用表情包
 	//（未下架、未被打标，且为官方包或发送者已添加的包），
@@ -405,6 +408,8 @@ func Setup(
 		chat.GET("/conversations/:id/members", convH.Members)
 		chat.PATCH("/conversations/:id", convH.Rename)
 		chat.PUT("/conversations/:id/settings", convH.UpdateSettings)
+		chat.GET("/conversations/:id/draft", draftH.Get)
+		chat.PUT("/conversations/:id/draft", draftH.Put)
 		chat.POST("/conversations/:id/members", convH.Invite)
 		chat.DELETE("/conversations/:id/members/:userId", convH.Kick)
 		chat.POST("/conversations/:id/leave", convH.Leave)

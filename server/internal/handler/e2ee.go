@@ -9,6 +9,7 @@ import (
 	"github.com/yuanchat/server/internal/middleware"
 	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/repository"
+	"github.com/yuanchat/server/internal/ws"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -21,12 +22,14 @@ const maxOneTimePreKeysPerUpload = 200
 // 服务端职责边界：只中转公钥与客户端加密好的密文，
 // 不持有任何可解密内容的私钥，也无法解密 backup blob（不知道用户 PIN）。
 type E2EEHandler struct {
-	repo   *repository.E2EERepository
-	logger *zap.Logger
+	repo       *repository.E2EERepository
+	dispatcher ws.Dispatcher
+	logger     *zap.Logger
 }
 
-func NewE2EEHandler(repo *repository.E2EERepository, logger *zap.Logger) *E2EEHandler {
-	return &E2EEHandler{repo: repo, logger: logger}
+// NewE2EEHandler 创建公钥和密钥备份端点。
+func NewE2EEHandler(repo *repository.E2EERepository, dispatcher ws.Dispatcher, logger *zap.Logger) *E2EEHandler {
+	return &E2EEHandler{repo: repo, dispatcher: dispatcher, logger: logger}
 }
 
 // UploadKeysBody 上传身份密钥 + signed prekey + 一次性预密钥。
@@ -73,10 +76,16 @@ func (h *E2EEHandler) UploadKeys(c *gin.Context) {
 		SignedPreKeyPublic:    body.SignedPreKeyPublic,
 		SignedPreKeySignature: body.SignedPreKeySignature,
 	}
-	if err := h.repo.UpsertIdentity(c.Request.Context(), identity); err != nil {
-		h.logger.Error("upsert e2ee identity failed", zap.Error(err))
+	revoked, err := h.repo.UpsertIdentity(c.Request.Context(), identity)
+	if err != nil {
+		// 该事务处理私密草稿，数据库错误不进入日志。
+		h.logger.Error("upsert e2ee identity failed")
 		InternalError(c, "upload keys failed")
 		return
+	}
+
+	for _, draft := range revoked {
+		pushDraftUpdate(h.dispatcher, draft.UserID, draft.ConversationID, draft.MemberID, draft.Revision, false)
 	}
 
 	if len(body.OneTimePreKeys) > 0 {

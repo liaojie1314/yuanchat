@@ -30,6 +30,7 @@ import {
 import type { StickerItem } from "@yuanchat/shared";
 import { EMOJI_CATEGORIES } from "./emojiData";
 import { StickerThumb } from "../stickers/StickerThumb";
+import { StickerZipFavorites } from "../stickers/StickerZipFavorites";
 
 /** localStorage key：最近使用 emoji（JSON string[]） */
 const RECENT_KEY = "yuanchat-recent-emojis";
@@ -289,6 +290,22 @@ function EmojiPickerContent({ onPick, compact = false, onPickSticker }: EmojiPic
           />
         ))}
       </div>
+
+      {activeKey === "favorites" && (
+        <StickerZipFavorites
+          onCollected={(added) => {
+            const ids = new Set(added.map((sticker) => sticker.id));
+            setMyStickers((current) =>
+              added
+                .slice()
+                .reverse()
+                .concat(current.filter((sticker) => !ids.has(sticker.id))),
+            );
+            setFavState("done");
+          }}
+          onRefreshNeeded={() => setFavState("loading")}
+        />
+      )}
 
       {/* 贴纸网格（收藏 / 官方）或 emoji 网格 */}
       {isStickerTab ? (

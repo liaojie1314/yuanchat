@@ -6,6 +6,8 @@ export interface StickerItem {
   object_key: string;
   width: number;
   height: number;
+  /** 本人收藏列表返回的字节摘要，单张收藏响应可省略。 */
+  content_hash?: string;
 }
 
 /** 表情包元信息 */

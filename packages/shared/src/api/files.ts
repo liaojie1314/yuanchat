@@ -595,6 +595,18 @@ export async function cropAvatar(file: Blob, edge: number = AVATAR_EDGE): Promis
   return { blob: blob ?? file, width: out, height: out };
 }
 
+/** 读取 Blob 字节，兼容尚未提供 Blob.arrayBuffer 的旧 WebView。 */
+export function readBlobBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.onabort = () => reject(new DOMException("", "AbortError"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 /**
  * Blob 内容 SHA-256 摘要（十六进制小写），用于贴纸收藏去重。
  *
@@ -606,7 +618,7 @@ export async function cropAvatar(file: Blob, edge: number = AVATAR_EDGE): Promis
  *   `@noble/hashes` 早已是 shared 的既有依赖，换过来零新增依赖。
  */
 export async function hashBlob(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer();
+  const buf = await readBlobBuffer(blob);
   const digest = sha256(new Uint8Array(buf));
   let hex = "";
   // 不用 Array.from(...).map(...).join("")：热路径上逐字节拼接更省一次数组分配，

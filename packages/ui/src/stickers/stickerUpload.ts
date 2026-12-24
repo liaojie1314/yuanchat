@@ -16,6 +16,7 @@ import {
   getUploadUrl,
   hashBlob,
   uploadToTicket,
+  useAuthStore,
 } from "@yuanchat/shared";
 import type { StickerItem } from "@yuanchat/shared";
 
@@ -56,8 +57,11 @@ export async function uploadStickerCover(
   objectKey: string,
   width: number,
   height: number,
+  guard?: () => void,
 ): Promise<{ objectKey: string; width: number; height: number }> {
+  guard?.();
   const url = await getDownloadUrl(objectKey);
+  guard?.();
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error("cover source fetch failed: HTTP " + res.status);
@@ -67,7 +71,44 @@ export async function uploadStickerCover(
   // 服务端 upload-url 只用文件名提取扩展名；沿用源贴纸的扩展名最稳
   const dot = objectKey.lastIndexOf(".");
   const ext = dot >= 0 ? objectKey.slice(dot) : ".png";
+  guard?.();
   const ticket = await getUploadUrl("cover" + ext, contentType, blob.size, "sticker-covers");
+  guard?.();
   await uploadToTicket(ticket, blob, contentType);
+  guard?.();
   return { objectKey: ticket.objectKey, width, height };
+}
+
+/** 捕获一次贴纸写入的登录身份，防止预签名流程中途切换账号。 */
+export function captureStickerUploadSession(signal?: AbortSignal): () => void {
+  const auth = useAuthStore.getState();
+  const identity = auth.sessionId ?? auth.accessToken;
+  const userId = auth.user?.id;
+  return () => {
+    const current = useAuthStore.getState();
+    if (signal?.aborted || userId !== current.user?.id || !current.isCurrentSession(identity)) {
+      throw new DOMException("", "AbortError");
+    }
+  };
+}
+
+/** 原样上传已验证的贴纸字节，维持 GIF/WebP 动画及正确的扩展名。 */
+export async function uploadRawStickerImage(
+  blob: Blob,
+  filename: string,
+  category: "images" | "sticker-covers",
+  guard: () => void,
+): Promise<string> {
+  const extension = filename.slice(filename.lastIndexOf(".")).toLowerCase();
+  guard();
+  const ticket = await getUploadUrl(
+    filename.slice(0, -extension.length) + extension,
+    blob.type,
+    blob.size,
+    category,
+  );
+  guard();
+  await uploadToTicket(ticket, blob, blob.type);
+  guard();
+  return ticket.objectKey;
 }

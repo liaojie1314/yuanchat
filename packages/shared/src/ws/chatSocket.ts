@@ -233,6 +233,12 @@ export interface ServerFrames {
     announcement?: string | null;
     announcement_updated_at?: string;
   };
+  "conversation.draft_updated": {
+    conversation_id: string;
+    member_id: string;
+    revision: number;
+    cloud_allowed: boolean;
+  };
   "conversation.removed": { conversation_id: string; reason: "kicked" | "left" | "dissolved" };
   "conversation.role_changed": {
     conversation_id: string;

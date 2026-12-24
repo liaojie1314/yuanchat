@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
@@ -23,13 +24,14 @@ const EditWindow = 5 * time.Minute
 // MaxEditCount 单条消息累计可编辑次数上限（防滥用软护栏）。
 const MaxEditCount int16 = 20
 
-// MaxEditTextLen 编辑后正文的字符（rune）上限，与发送路径的文本上限对齐。
-//
-// 发送侧的 4000 字上限只落在 ws 帧解析层（ws.maxTextLen），服务层没有兜底。
-// 编辑若不自己拦，就能把远超上限的正文写进 messages.content 并向全会话扇出，
-// 等于绕开发送侧的长度限制 —— 与「编辑绕过敏感词审核」同一类缺口。
-// 取值必须与 ws.maxTextLen 保持一致，改一处要同步另一处。
-const MaxEditTextLen = 4000
+// MessageTextLimit 是发送与编辑共用的正文 Unicode 码点上限。
+const MessageTextLimit = 4000
+
+// MaxEditTextLen 是编辑路径的正文上限。
+const MaxEditTextLen = MessageTextLimit
+
+// TextTooLongReason 是正文超长时 REST 与 WebSocket 共同返回的稳定标识。
+const TextTooLongReason = "TEXT_TOO_LONG"
 
 var (
 	// ErrEditWindowExpired 已超出可编辑时间窗口。
@@ -80,7 +82,7 @@ func (s *MessageService) Edit(
 	if strings.TrimSpace(text) == "" {
 		return nil, ErrEditEmptyText
 	}
-	if len([]rune(text)) > MaxEditTextLen {
+	if utf8.RuneCountInString(text) > MaxEditTextLen {
 		return nil, ErrEditTextTooLong
 	}
 

@@ -29,6 +29,8 @@ import { ApiError } from "../api/client";
 import { asServerMessageId, chatSocket } from "../ws/chatSocket";
 import type { ClientFrames } from "../ws/chatSocket";
 import { type E2EEContent } from "../crypto/e2eeManager";
+import type { DraftSendToken } from "../localdb/composerDrafts";
+import { changeComposerDraft, reloadComposerDraft, waitComposerDraftWrite } from "./draftStore";
 import type { ChunkManifest, VaultContext } from "../vault/types";
 import { currentVault, assertVaultCurrent } from "../vault/runtime";
 import { readVaultRow } from "../vault/writer";
@@ -239,7 +241,7 @@ interface MessageState {
   sendText: (
     conversationId: string,
     text: string,
-    opts?: { quote?: QuoteRef; mentions?: MentionRef[] },
+    opts?: ComposerSendOptions & { quote?: QuoteRef; mentions?: MentionRef[] },
   ) => string;
   /**
    * 发送一张图片：本地压缩 → 乐观插入（本地预览）→ 申请上传 URL → 直传 → WS image 帧。
@@ -555,6 +557,10 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
     }));
 
     if (mockMode) {
+      if (opts?.onQueued) {
+        changeComposerDraft(conversationId, "");
+        opts.onQueued(true);
+      }
       setTimeout(() => get().setStatus(conversationId, clientMsgId, "sent"), 700);
       setTimeout(() => get().setStatus(conversationId, clientMsgId, "read"), 1600);
       return clientMsgId;
@@ -563,6 +569,8 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
     dispatchSend(currentVault(), conversationId, text, clientMsgId, get, {
       replyToId: quote?.messageId,
       mentionIds: mentions?.map((m) => m.id),
+      composerDraft: opts?.composerDraft,
+      onQueued: opts?.onQueued,
     });
     return clientMsgId;
   },
@@ -865,6 +873,8 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
         vaultFile: undefined,
       };
       await settleSend(ctx, clientMsgId, confirmed);
+      if (base.kind === "text")
+        void reloadComposerDraft(ctx, convId).catch((error) => reportVaultFailure(error, ctx));
       const actual = await getMessage(ctx, messageId);
       await assertMessageContext(ctx);
       const timer = ackTimers.get(clientMsgId);
@@ -1049,6 +1059,11 @@ export const useMessageStore = create<MessageState>()((set, get) => ({
   },
 }));
 
+interface ComposerSendOptions {
+  composerDraft?: DraftSendToken;
+  onQueued?: (accepted: boolean) => void;
+}
+
 /** 经 WebSocket 发出 message.send 并挂 ack 超时（超时 → failed） */
 function dispatchSend(
   ctx: VaultContext,
@@ -1056,7 +1071,7 @@ function dispatchSend(
   text: string,
   clientMsgId: string,
   _get: () => MessageState,
-  extras?: { replyToId?: string; mentionIds?: string[] },
+  extras?: ComposerSendOptions & { replyToId?: string; mentionIds?: string[] },
 ) {
   // 帧结构由 ClientFrames["message.send"] 约束（原先是 Record<string, unknown>，
   // 字段名写错/漏字段编译期无人管——reply_to_id 误填 clientMsgId 就是这么漏出去的）。
@@ -1070,17 +1085,20 @@ function dispatchSend(
   if (extras?.replyToId) payload.reply_to_id = asServerMessageId(extras.replyToId);
   if (extras?.mentionIds && extras.mentionIds.length > 0) payload.mentions = extras.mentionIds;
 
-  void sendWithOutbox(ctx, payload);
+  void sendWithOutbox(ctx, payload, extras);
 }
 
 /** 草稿和精确帧完成认证提交之后才发送，旧账号/锁定/已清空不继续发送。 */
 async function sendWithOutbox(
   ctx: VaultContext,
   payload: ClientFrames["message.send"],
+  options?: ComposerSendOptions,
 ): Promise<void> {
   const convId = payload.conversation_id;
   const cid = payload.client_msg_id;
+  let accepted = false;
   try {
+    if (options?.composerDraft) await waitComposerDraftWrite(ctx, convId);
     await assertMessageContext(ctx);
     const draft = useMessageStore
       .getState()
@@ -1091,12 +1109,15 @@ async function sendWithOutbox(
       context: ctx,
       draft,
       peerId: getPeerId?.(convId),
+      composerDraft: options?.composerDraft,
       payload,
     });
     await assertMessageContext(ctx);
     const queued = await getOutbox(ctx, cid);
     await assertMessageContext(ctx);
     if (!queued?.payload) return;
+    accepted = true;
+    if (options?.composerDraft) await reloadComposerDraft(ctx, convId);
     const current = useMessageStore
       .getState()
       .messagesByConv[convId]?.find((message) => message.clientMsgId === cid);
@@ -1106,6 +1127,8 @@ async function sendWithOutbox(
     chatSocket.send("message.send", prepared);
   } catch (error) {
     failOperation(ctx, convId, cid, error, useMessageStore.getState);
+  } finally {
+    options?.onQueued?.(accepted);
   }
 }
 

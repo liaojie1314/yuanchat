@@ -28,6 +28,34 @@ test.describe("Login Flow", () => {
     expect(page.url()).toContain("/chat");
   });
 
+  test("服务器地址遮罩覆盖整个登录窗口，放大字体后弹窗仍无滚动条", async ({ page }) => {
+    const viewport = { width: 540, height: 640 };
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "18px";
+    });
+    await page.getByRole("button", { name: /^服务器地址/ }).click();
+    const dialog = page.getByRole("dialog", { name: "服务器地址" });
+    const backdrop = dialog.locator("..");
+    await expect(backdrop).toHaveCSS("background-color", "rgba(0, 0, 0, 0.4)");
+    expect(await backdrop.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+    for (const element of [dialog, backdrop]) {
+      expect(await element.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+    }
+
+    // 原生键盘打开时视口尺寸不变，仅应用可用高度收缩。底部操作仍要能滚到键盘上方。
+    await page.evaluate(() => document.documentElement.style.setProperty("--app-height", "245px"));
+    const save = dialog.getByRole("button", { name: "保存并重载" });
+    await save.scrollIntoViewIfNeeded();
+    expect(await save.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(245);
+    expect(await dialog.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+    await page.evaluate(() => document.documentElement.style.removeProperty("--app-height"));
+
+    // 在登录卡片以外点击也应关闭弹窗，不能穿透到背景。
+    await page.mouse.click(5, 5);
+    await expect(dialog).toHaveCount(0);
+  });
+
   test("shows error for empty 账号", async ({ page }) => {
     await loginPage.passwordInput.fill("Abc1234!");
     await loginPage.loginButton.click();

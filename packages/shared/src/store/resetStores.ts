@@ -1,6 +1,7 @@
 import { useBlocklistStore } from "./blocklistStore";
 import { useCallStore } from "./callStore";
 import { useContactStore } from "./contactStore";
+import { clearComposerDraftMemory } from "./draftStore";
 import { useConversationStore } from "./conversationStore";
 import { clearMessageTimers, useMessageStore } from "./messageStore";
 import { useMomentsStore } from "./momentsStore";
@@ -14,6 +15,7 @@ import { clearSavedFileCache } from "../download/fileSink";
 /** 清除画面、下载任务、签名和 blob 缓存；磁盘生命周期由捕获旧上下文的保险库操作处理。 */
 export function clearChatMemory(): void {
   clearMessageTimers();
+  clearComposerDraftMemory();
   resetDownloads();
   clearFileCaches();
   clearSavedFileCache();

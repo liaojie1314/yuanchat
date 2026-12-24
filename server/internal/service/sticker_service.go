@@ -12,17 +12,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/yuanchat/server/internal/model"
 	"github.com/yuanchat/server/internal/repository"
+	"github.com/yuanchat/server/internal/storage"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
-// stickerObjectKeyPattern 贴纸对象键必须是 images/ 前缀下、由服务端 buildObjectKey
-// 生成的形态（年月分区 + uuid + 小写扩展名）。
-//
-// 注意：这不是"防止绕过下载权限模型"的那道防线——真正拦截路径穿越的是
-// handler/file.go 的 objectKeyPattern（download-url 与上传两处都用它，且贴纸表
-// 从来不是预签名的信任来源）。此处是数据卫生 + 长度约束：弱前缀检查会放过
-// `images/` + 任意 300 字符，撞 varchar(255) 后变成可控 500。
+// stickerObjectKeyPattern 限制图片键的前缀、年月和扩展名。两种写入在形态校验后再检查权限。
 var stickerObjectKeyPattern = regexp.MustCompile(`^images/[0-9]{4}/[0-9]{2}/[0-9a-f-]+\.[a-z0-9]+$`)
 
 // stickerHashPattern content_hash 须为 64 位小写十六进制（SHA-256）。
@@ -85,6 +80,9 @@ var ErrStickerNotFound = errors.New("sticker not found")
 // ErrStickerObjectMissing object_key 指向的对象在存储里不存在。
 var ErrStickerObjectMissing = errors.New("sticker object does not exist")
 
+// ErrStickerObjectForbidden 表示请求人没有将此图片登记为贴纸的权限。
+var ErrStickerObjectForbidden = errors.New("sticker object not accessible")
+
 // ErrTooManyStickers 收藏数已达上限。
 var ErrTooManyStickers = errors.New("too many favorited stickers")
 
@@ -123,9 +121,10 @@ type objectChecker interface {
 
 // StickerService 表情收藏（个人）、表情包商城与自主发布。
 type StickerService struct {
-	repo   *repository.StickerRepository
-	st     objectChecker
-	logger *zap.Logger
+	repo          *repository.StickerRepository
+	st            objectChecker
+	logger        *zap.Logger
+	canReadObject func(context.Context, uuid.UUID, string) (bool, error)
 	// moderation 包名敏感词审核（router 注入，nil 表示跳过审核）。
 	// 与消息审核共享同一实例（无状态，可安全复用）。
 	moderation *ModerationService
@@ -140,6 +139,11 @@ func NewStickerService(repo *repository.StickerRepository, logger *zap.Logger) *
 
 // SetObjectChecker 注入对象存在性检查（router 装配时调用；nil 表示跳过该校验）。
 func (s *StickerService) SetObjectChecker(st objectChecker) { s.st = st }
+
+// SetObjectAuthorizer 复用对象读取授权，以继续支持从可见消息收藏图片。
+func (s *StickerService) SetObjectAuthorizer(canRead func(context.Context, uuid.UUID, string) (bool, error)) {
+	s.canReadObject = canRead
+}
 
 // SetModeration 注入敏感词审核服务（与消息审核共享同一实例）。
 func (s *StickerService) SetModeration(m *ModerationService) { s.moderation = m }
@@ -160,6 +164,19 @@ func (s *StickerService) Add(ctx context.Context, userID uuid.UUID, objectKey st
 	// 负尺寸行入库后将永远发不出去，故在此统一口径。
 	if width <= 0 || height <= 0 || width > maxStickerEdge || height > maxStickerEdge {
 		return nil, ErrInvalidStickerSize
+	}
+	// 只有本人新上传或已有权读取的图片可以建立收藏引用。
+	if !storage.OwnsImageUpload(userID, objectKey) {
+		if s.canReadObject == nil {
+			return nil, ErrStickerObjectForbidden
+		}
+		allowed, err := s.canReadObject(ctx, userID, objectKey)
+		if err != nil {
+			return nil, fmt.Errorf("check sticker object access: %w", err)
+		}
+		if !allowed {
+			return nil, ErrStickerObjectForbidden
+		}
 	}
 
 	// 对象必须真实存在：PresignGet 只签名不校验存在性，少了这一步就会把
@@ -550,7 +567,7 @@ func (s *StickerService) RemovePack(ctx context.Context, userID, packID uuid.UUI
 // StickerSource 发布/追加贴纸时的单张来源：
 //   - collection：从本人收藏复制（sticker_id 必须属于本人收藏）；
 //     新行指向同一 MinIO 对象（object_key 复用），原收藏不受影响。
-//   - upload：直传的新贴纸（object_key 须为 images/ 前缀的服务端签发键）。
+//   - upload：发布账号使用自己取得的图片上传票据直传的新贴纸。
 type StickerSource struct {
 	Source      string    `json:"source"`
 	StickerID   uuid.UUID `json:"sticker_id"`
@@ -658,7 +675,7 @@ func (s *StickerService) buildStickersFromSources(ctx context.Context, userID uu
 				ContentHash: fav.ContentHash,
 			})
 		case "upload":
-			// 直传新贴纸：与个人收藏 Add 同一套校验口径（键形态、hash、尺寸、对象在库）
+			// 商城直传要求发布者拥有上传票据；旧素材可通过本人收藏继续使用。
 			if len(src.ObjectKey) > maxObjectKeyLen || !stickerObjectKeyPattern.MatchString(src.ObjectKey) {
 				return nil, ErrInvalidObjectKey
 			}
@@ -667,6 +684,9 @@ func (s *StickerService) buildStickersFromSources(ctx context.Context, userID uu
 			}
 			if src.Width <= 0 || src.Height <= 0 || src.Width > maxStickerEdge || src.Height > maxStickerEdge {
 				return nil, ErrInvalidStickerSize
+			}
+			if !storage.OwnsImageUpload(userID, src.ObjectKey) {
+				return nil, ErrStickerObjectForbidden
 			}
 			if s.st != nil {
 				exists, err := s.st.ObjectExists(ctx, src.ObjectKey)

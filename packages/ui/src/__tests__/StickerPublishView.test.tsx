@@ -7,18 +7,20 @@
  *
  * jsdom 默认 locale 为 en-US，故文案断言用英文。
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { StickerPublishView } from "../stickers/StickerPublishView";
 import * as shared from "@yuanchat/shared";
 import type { PackDetail, StickerItem } from "@yuanchat/shared";
+import { gifHash, stickerZipFixture, stubStickerImageDecoder } from "./stickerZipFixture";
 
 vi.mock("@yuanchat/shared", async (importOriginal) => {
   const mod = await importOriginal<typeof import("@yuanchat/shared")>();
   return {
     ...mod,
     listMyStickers: vi.fn(),
+    addSticker: vi.fn(),
     publishStickerPack: vi.fn(),
     getDownloadUrl: vi.fn(),
     getUploadUrl: vi.fn(),
@@ -60,6 +62,7 @@ function renderPublish() {
 }
 
 describe("StickerPublishView", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(shared.listMyStickers).mockResolvedValue(FAVS);
@@ -161,5 +164,63 @@ describe("StickerPublishView", () => {
     vi.mocked(shared.listMyStickers).mockResolvedValue(FAVS);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findAllByRole("button", { name: "Add to Stickers" })).toHaveLength(2);
+  });
+
+  it("uploads selected ZIP entries on Publish and never adds them to Favorites", async () => {
+    stubStickerImageDecoder();
+    vi.mocked(shared.getUploadUrl).mockImplementation(async (_name, _type, _size, category) => ({
+      objectKey: category + "/2026/08/beef0001.gif",
+      uploadUrl: "http://mock/put",
+    }));
+    renderPublish();
+    fireEvent.change(screen.getByLabelText("ZIP file"), {
+      target: { files: [await stickerZipFixture()] },
+    });
+    expect(await screen.findByText("2 images ready")).toBeInTheDocument();
+    expect(shared.getUploadUrl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "跳.webp" }));
+    await waitFor(() => expect(screen.getByLabelText("Pack name")).toHaveValue("表情包"));
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() => expect(shared.publishStickerPack).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(shared.publishStickerPack).mock.calls[0][0]).toMatchObject({
+      name: "表情包",
+      cover_object_key: "sticker-covers/2026/08/beef0001.gif",
+      sticker_sources: [
+        {
+          source: "upload",
+          object_key: "images/2026/08/beef0001.gif",
+          width: 2,
+          height: 3,
+          content_hash: gifHash,
+        },
+      ],
+    });
+    expect(shared.addSticker).not.toHaveBeenCalled();
+    expect(shared.getDownloadUrl).not.toHaveBeenCalledWith("images/2026/08/beef0001.gif");
+  });
+
+  it("discards an invalid replacement ZIP while preserving manually selected stickers", async () => {
+    stubStickerImageDecoder();
+    const zip = await stickerZipFixture();
+    renderPublish();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add to Stickers" }))[0]);
+    const name = screen.getByLabelText("Pack name");
+    fireEvent.change(name, { target: { value: "Manual pack" } });
+    const input = screen.getByLabelText("ZIP file");
+    fireEvent.change(input, { target: { files: [zip] } });
+    expect(await screen.findByRole("checkbox", { name: "跳.webp" })).toBeChecked();
+
+    fireEvent.change(input, { target: { files: [new File(["x"], "bad.zip")] } });
+    expect(await screen.findByText("Could not read this ZIP")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "跳.webp" })).not.toBeInTheDocument();
+    expect(name).toHaveValue("Manual pack");
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() => expect(shared.publishStickerPack).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(shared.publishStickerPack).mock.calls[0][0].sticker_sources).toEqual([
+      { source: "collection", sticker_id: "s1" },
+    ]);
+    expect(shared.getUploadUrl).toHaveBeenCalledTimes(1);
   });
 });

@@ -458,7 +458,7 @@ func TestStickerPublishUploadSource(t *testing.T) {
 	detail, err := svc.Publish(ctx, alice.ID, PublishInput{
 		Name: "上传包",
 		StickerSources: []StickerSource{
-			{Source: "upload", ObjectKey: "images/2026/08/deadbeef.png", Width: 64, Height: 64, ContentHash: hash},
+			{Source: "upload", ObjectKey: imageUploadFixture(alice.ID), Width: 64, Height: 64, ContentHash: hash},
 		},
 	})
 	if err != nil {
@@ -483,7 +483,7 @@ func TestStickerPublishGuards(t *testing.T) {
 	ctx := context.Background()
 
 	const hash = "5b6642cf4331eb911b475ea8fb19d09cbc073c73b55a10134928984daee7fc41"
-	src := StickerSource{Source: "upload", ObjectKey: "images/2026/08/fe001d.png", Width: 96, Height: 96, ContentHash: hash}
+	src := StickerSource{Source: "upload", ObjectKey: imageUploadFixture(alice.ID), Width: 96, Height: 96, ContentHash: hash}
 
 	// 封面键非 sticker-covers 前缀
 	if _, err := svc.Publish(ctx, alice.ID, PublishInput{
@@ -509,6 +509,7 @@ func TestStickerPublishGuards(t *testing.T) {
 	// 敏感词命中：发布不阻塞，flagged 落库（用另一个未满仓的用户验证）
 	svc.SetModeration(NewModerationService([]string{"违禁词"}))
 	bob := newTestUser(t, db, "pub-flag")
+	src.ObjectKey = imageUploadFixture(bob.ID)
 	detail, err := svc.Publish(ctx, bob.ID, PublishInput{
 		Name: "含违禁词的包", StickerSources: []StickerSource{src},
 	})
@@ -538,7 +539,7 @@ func TestStickerPublishCoverURL(t *testing.T) {
 		Name:           "有封面包",
 		CoverObjectKey: "sticker-covers/2026/08/abc.png",
 		StickerSources: []StickerSource{
-			{Source: "upload", ObjectKey: "images/2026/08/c.png", Width: 96, Height: 96, ContentHash: hash},
+			{Source: "upload", ObjectKey: imageUploadFixture(alice.ID), Width: 96, Height: 96, ContentHash: hash},
 		},
 	})
 	if err != nil {

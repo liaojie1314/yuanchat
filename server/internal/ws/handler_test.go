@@ -85,6 +85,26 @@ func TestBuildContentTextEmptyRejected(t *testing.T) {
 	}
 }
 
+func TestBuildContentTextCodePointLimit(t *testing.T) {
+	client := newTestClient(uuid.Nil)
+	payload := &SendPayload{
+		Content:     ContentPayload{Type: "text", Text: strings.Repeat("🚀", 4000)},
+		ClientMsgID: "text-limit",
+	}
+	if _, _, ok := new(Handler).buildContent(client, payload); !ok {
+		t.Fatal("4000 个码点应通过")
+	}
+	assertNoFrame(t, client)
+
+	payload.Content.Text += "🚀"
+	if _, _, ok := new(Handler).buildContent(client, payload); ok {
+		t.Fatal("4001 个码点应拒绝")
+	}
+	if e := decodeErr(t, client); e.Code != 400 || e.Message != "TEXT_TOO_LONG" || e.ClientMsgID != payload.ClientMsgID {
+		t.Fatalf("超长错误帧不正确: %+v", e)
+	}
+}
+
 func TestBuildContentImageValid(t *testing.T) {
 	c := newTestClient(uuid.Nil)
 	p := &SendPayload{

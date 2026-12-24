@@ -510,7 +510,7 @@ func TestPublishEndpoint(t *testing.T) {
 		"cover_width":      300,
 		"cover_height":     300,
 		"sticker_sources": []gin.H{
-			{"source": "upload", "object_key": "images/2026/08/abcd1234.png", "width": 96, "height": 96, "content_hash": hash},
+			{"source": "upload", "object_key": buildObjectKey("images", "fixture.png", alice.ID), "width": 96, "height": 96, "content_hash": hash},
 		},
 	}
 	w, resp := doPackJSON(t, r, http.MethodPost, "/api/v1/sticker-packs", body)
@@ -582,7 +582,7 @@ func TestPublishEndpointLimit(t *testing.T) {
 	w, resp := doPackJSON(t, r, http.MethodPost, "/api/v1/sticker-packs", gin.H{
 		"name": "超限包",
 		"sticker_sources": []gin.H{
-			{"source": "upload", "object_key": "images/2026/08/abcd1234.png", "width": 96, "height": 96, "content_hash": hash},
+			{"source": "upload", "object_key": buildObjectKey("images", "fixture.png", alice.ID), "width": 96, "height": 96, "content_hash": hash},
 		},
 	})
 	if w.Code != http.StatusBadRequest {
@@ -701,7 +701,7 @@ func TestAddRemovePackStickerEndpoint(t *testing.T) {
 
 	packRouterState.current = stranger.ID
 	w, _ := doPackJSON(t, r, http.MethodPost, "/api/v1/sticker-packs/"+pack.ID.String()+"/stickers", gin.H{
-		"source": "upload", "object_key": "images/2026/08/abcd1234.png", "width": 96, "height": 96, "content_hash": hash,
+		"source": "upload", "object_key": buildObjectKey("images", "fixture.png", stranger.ID), "width": 96, "height": 96, "content_hash": hash,
 	})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("stranger add sticker status = %d, want 403", w.Code)
@@ -709,7 +709,7 @@ func TestAddRemovePackStickerEndpoint(t *testing.T) {
 
 	packRouterState.current = owner.ID
 	w, _ = doPackJSON(t, r, http.MethodPost, "/api/v1/sticker-packs/"+pack.ID.String()+"/stickers", gin.H{
-		"source": "upload", "object_key": "images/2026/08/abcd1234.png", "width": 96, "height": 96, "content_hash": hash,
+		"source": "upload", "object_key": buildObjectKey("images", "fixture.png", owner.ID), "width": 96, "height": 96, "content_hash": hash,
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("owner add sticker status = %d", w.Code)
